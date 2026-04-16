@@ -61,11 +61,13 @@ type jiraIssue struct {
 }
 
 type jiraIssueFields struct {
-	Summary   string         `json:"summary"`
-	Status    *jiraStatus    `json:"status,omitempty"`
-	Labels    []string       `json:"labels"`
-	Comment   *jiraComments  `json:"comment,omitempty"`
-	IssueType *jiraIssueType `json:"issuetype,omitempty"`
+	Summary string `json:"summary"`
+	// Description accepts plain text and Atlassian Document Format objects.
+	Description interface{}    `json:"description,omitempty"`
+	Status      *jiraStatus    `json:"status,omitempty"`
+	Labels      []string       `json:"labels"`
+	Comment     *jiraComments  `json:"comment,omitempty"`
+	IssueType   *jiraIssueType `json:"issuetype,omitempty"`
 }
 
 type jiraStatus struct {
@@ -113,6 +115,7 @@ func (s *JiraSource) Discover(ctx context.Context) ([]WorkItem, error) {
 			ID:       issue.Key,
 			Number:   number,
 			Title:    issue.Fields.Summary,
+			Body:     commentBodyToString(issue.Fields.Description),
 			URL:      fmt.Sprintf("%s/browse/%s", strings.TrimRight(s.BaseURL, "/"), issue.Key),
 			Labels:   issue.Fields.Labels,
 			Comments: comments,
@@ -213,7 +216,7 @@ func (s *JiraSource) fetchIssuesPage(ctx context.Context, nextPageToken string, 
 	} else if nextPageToken != "" {
 		params.Set("nextPageToken", nextPageToken)
 	}
-	params.Set("fields", "summary,status,labels,comment,issuetype")
+	params.Set("fields", "summary,description,status,labels,comment,issuetype")
 	u.RawQuery = params.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -285,8 +288,7 @@ func extractComments(comments *jiraComments) string {
 	return strings.Join(parts, "\n---\n")
 }
 
-// commentBodyToString handles Jira comment bodies which can be a plain string
-// (Jira Server/Data Center) or an Atlassian Document Format object (Jira Cloud).
+// commentBodyToString extracts text from Jira descriptions and comments in string or ADF form.
 func commentBodyToString(body interface{}) string {
 	switch v := body.(type) {
 	case string:

@@ -7,9 +7,7 @@ import (
 	"testing"
 )
 
-// TestTaskConcurrencyGroupMaxLengthMatchesMarker pins the exported bound that
-// conversion and Task rendering mirror against the marker on Group, so the two
-// cannot drift apart.
+// Task rendering must use the same length limit as the API server.
 func TestTaskConcurrencyGroupMaxLengthMatchesMarker(t *testing.T) {
 	source, err := os.ReadFile("task_types.go")
 	if err != nil {

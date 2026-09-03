@@ -134,8 +134,7 @@ jobs:
         run: make build WHAT=cmd/kelos
 
       - name: Install cert-manager
-        # kelos serves a CRD conversion webhook whose serving certificate is
-        # issued by cert-manager, so it is a hard prerequisite for kelos install.
+        # cert-manager issues the serving certificate for the admission webhook.
         run: |
           kubectl apply -f https://github.com/cert-manager/cert-manager/releases/latest/download/cert-manager.yaml
           kubectl wait --for=condition=Available --timeout=300s -n cert-manager \

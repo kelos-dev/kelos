@@ -115,8 +115,8 @@ func newCreateAgentConfigCommand(cfg *ClientConfig) *cobra.Command {
 				return printYAML(os.Stdout, acObj)
 			}
 
-			if err := createAgentConfig(context.Background(), cl, acObj); err != nil {
-				return fmt.Errorf("creating agentconfig: %w", err)
+			if err := cl.Create(context.Background(), acObj); err != nil {
+				return fmt.Errorf("creating agentconfig %s: %w", name, err)
 			}
 			fmt.Fprintf(os.Stdout, "agentconfig/%s created\n", name)
 			return nil

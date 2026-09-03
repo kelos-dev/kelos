@@ -1106,6 +1106,40 @@ func TestDeploymentBuilder_JiraNoJQL(t *testing.T) {
 
 func boolPtr(v bool) *bool { return &v }
 
+func TestUpdateSpawnerWorkloadOwnerVersion(t *testing.T) {
+	ts := &kelos.TaskSpawner{
+		ObjectMeta: metav1.ObjectMeta{Name: "spawner", Namespace: "default", UID: "spawner-uid"},
+		Spec:       kelos.TaskSpawnerSpec{When: kelos.When{Cron: &kelos.Cron{Schedule: "0 9 * * *"}}},
+	}
+	builder := NewDeploymentBuilder()
+	deploy := builder.Build(ts, nil, false)
+	cronJob := builder.BuildCronJob(ts, nil, false)
+	cronJob.Spec.Suspend = boolPtr(false)
+	owner := *metav1.NewControllerRef(ts, kelos.GroupVersion.WithKind("TaskSpawner"))
+	owner.APIVersion = "kelos.dev/v1"
+	deploy.OwnerReferences = []metav1.OwnerReference{owner}
+	cronJob.OwnerReferences = []metav1.OwnerReference{owner}
+
+	scheme := newTestScheme()
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ts, deploy, cronJob).Build()
+	r := &TaskSpawnerReconciler{Client: cl, Scheme: scheme, DeploymentBuilder: builder}
+	if err := r.updateDeployment(t.Context(), ts, deploy, nil, false, builder.Replicas); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.updateCronJob(t.Context(), ts, cronJob, nil, false, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, workload := range []client.Object{&appsv1.Deployment{}, &batchv1.CronJob{}} {
+		if err := cl.Get(t.Context(), client.ObjectKeyFromObject(ts), workload); err != nil {
+			t.Fatal(err)
+		}
+		ref := metav1.GetControllerOf(workload)
+		if ref == nil || ref.APIVersion != kelos.GroupVersion.String() || ref.UID != ts.UID {
+			t.Errorf("%T controller reference = %+v, want current TaskSpawner version and UID", workload, ref)
+		}
+	}
+}
+
 func TestUpdateDeployment_SuspendScalesDown(t *testing.T) {
 	builder := NewDeploymentBuilder()
 	ts := &kelos.TaskSpawner{

@@ -6,7 +6,10 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
 )
 
 func newDeleteAgentConfigCommand(cfg *ClientConfig) *cobra.Command {
@@ -39,24 +42,25 @@ func newDeleteAgentConfigCommand(cfg *ClientConfig) *cobra.Command {
 			ctx := context.Background()
 
 			if all {
-				items, _, err := listAgentConfigs(ctx, cl, client.InNamespace(ns))
-				if err != nil {
+				list := &kelos.AgentConfigList{}
+				if err := cl.List(ctx, list, client.InNamespace(ns)); err != nil {
 					return fmt.Errorf("listing agent configs: %w", err)
 				}
-				if len(items) == 0 {
+				if len(list.Items) == 0 {
 					fmt.Fprintln(os.Stdout, "No agent configs found")
 					return nil
 				}
-				for i := range items {
-					if err := deleteAgentConfig(ctx, cl, items[i].Name, items[i].Namespace); err != nil {
-						return fmt.Errorf("deleting agent config %s: %w", items[i].Name, err)
+				for i := range list.Items {
+					if err := cl.Delete(ctx, &list.Items[i]); err != nil {
+						return fmt.Errorf("deleting agent config %s: %w", list.Items[i].Name, err)
 					}
-					fmt.Fprintf(os.Stdout, "agentconfig/%s deleted\n", items[i].Name)
+					fmt.Fprintf(os.Stdout, "agentconfig/%s deleted\n", list.Items[i].Name)
 				}
 				return nil
 			}
 
-			if err := deleteAgentConfig(ctx, cl, args[0], ns); err != nil {
+			ac := &kelos.AgentConfig{ObjectMeta: metav1.ObjectMeta{Name: args[0], Namespace: ns}}
+			if err := cl.Delete(ctx, ac); err != nil {
 				return fmt.Errorf("deleting agent config %s: %w", args[0], err)
 			}
 			fmt.Fprintf(os.Stdout, "agentconfig/%s deleted\n", args[0])

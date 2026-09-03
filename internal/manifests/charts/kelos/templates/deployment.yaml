@@ -19,11 +19,7 @@ spec:
       labels:
         app.kubernetes.io/name: kelos
         app.kubernetes.io/component: manager
-        # Marks pods that serve the CRD conversion webhook on 9443. The
-        # kelos-webhook Service selects on this so that during an upgrade from a
-        # release whose controller did not serve the webhook, the old manager
-        # pods (which lack this label and do not listen on 9443) never become
-        # conversion endpoints.
+        # The webhook Service selects only manager pods that listen on 9443.
         kelos.dev/conversion-webhook: "true"
     spec:
       {{- include "kelos.nodeSpread" "manager" | nindent 6 }}

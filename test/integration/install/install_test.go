@@ -3,8 +3,6 @@ package install
 import (
 	"context"
 	"encoding/base64"
-	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"time"
@@ -31,46 +29,8 @@ import (
 )
 
 // controllerSettleTimeout bounds Eventually blocks that wait for the in-process
-// controller to reconcile after install re-applies the CRDs and re-points their
-// conversion config. The informers re-establish their watches, so reconciles
-// need more headroom than a stable resource would.
+// controller to reconcile after install reapplies the CRDs.
 const controllerSettleTimeout = 60 * time.Second
-
-// kelosCRDNames are the kelos CRDs that serve two versions with a conversion
-// webhook.
-var kelosCRDNames = []string{
-	"agentconfigs.kelos.dev",
-	"tasks.kelos.dev",
-	"taskspawners.kelos.dev",
-	"workspaces.kelos.dev",
-}
-
-// pointConversionToEnvtest rewrites every kelos CRD conversion to the local
-// webhook envtest serves, so conversion works regardless of any service-based
-// config left by install.
-func pointConversionToEnvtest() {
-	crdGVK := schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}
-	url := fmt.Sprintf("https://%s/convert", net.JoinHostPort(webhookHost, fmt.Sprintf("%d", webhookPort)))
-	conversion := map[string]interface{}{
-		"strategy": "Webhook",
-		"webhook": map[string]interface{}{
-			"conversionReviewVersions": []interface{}{"v1"},
-			"clientConfig": map[string]interface{}{
-				"url":      url,
-				"caBundle": base64.StdEncoding.EncodeToString(webhookCA),
-			},
-		},
-	}
-	for _, name := range kelosCRDNames {
-		crd := &unstructured.Unstructured{}
-		crd.SetGroupVersionKind(crdGVK)
-		if err := k8sClient.Get(ctx, types.NamespacedName{Name: name}, crd); err != nil {
-			continue
-		}
-		Expect(unstructured.SetNestedMap(crd.Object, conversion, "spec", "conversion")).To(Succeed())
-		_ = k8sClient.Update(ctx, crd)
-	}
-}
 
 // clearNamespaceFinalizers removes finalizers from the kelos-system namespace
 // so it can be deleted in envtest (which has no namespace controller).
@@ -214,7 +174,6 @@ func ensureKelosWebhookFixtureState() {
 	ensureKelosWebhookCertificateSecret()
 	ensureKelosControllerDeploymentAvailable()
 	ensureKelosWebhookEndpointSlices()
-	injectKelosCRDConversionCABundles()
 }
 
 func ensureKelosWebhookCertificateSecret() {
@@ -310,104 +269,6 @@ func ensureKelosWebhookEndpointSlices() {
 	_ = k8sClient.Update(ctx, current)
 }
 
-func injectKelosCRDConversionCABundles() {
-	crdGVK := schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}
-	caBundle := base64.StdEncoding.EncodeToString(webhookFixtureCAData())
-	for _, name := range kelosCRDNames {
-		crd := &unstructured.Unstructured{}
-		crd.SetGroupVersionKind(crdGVK)
-		if err := k8sClient.Get(ctx, types.NamespacedName{Name: name}, crd); err != nil {
-			continue
-		}
-		if err := unstructured.SetNestedField(crd.Object, caBundle, "spec", "conversion", "webhook", "clientConfig", "caBundle"); err != nil {
-			continue
-		}
-		_ = k8sClient.Update(ctx, crd)
-	}
-}
-
-// normalizeKelosConversion rewrites every live kelos CRD conversion to the
-// service-based form that `kelos install` applies, clearing any url that
-// envtest's WebhookInstallOptions injected. Without this, install's server-side
-// apply (which sets clientConfig.service) leaves the envtest-injected
-// clientConfig.url in place, and the API server rejects the CRD because exactly
-// one of url or service is allowed. This is an envtest-only concern: a real
-// cluster never has the local url. No-op for CRDs that do not exist yet.
-func normalizeKelosConversion() {
-	crdGVK := schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}
-	conversion := map[string]interface{}{
-		"strategy": "Webhook",
-		"webhook": map[string]interface{}{
-			"conversionReviewVersions": []interface{}{"v1"},
-			"clientConfig": map[string]interface{}{
-				"service": map[string]interface{}{
-					"name":      "kelos-webhook",
-					"namespace": "kelos-system",
-					"path":      "/convert",
-					"port":      int64(443),
-				},
-			},
-		},
-	}
-	for _, name := range kelosCRDNames {
-		crd := &unstructured.Unstructured{}
-		crd.SetGroupVersionKind(crdGVK)
-		if err := k8sClient.Get(ctx, types.NamespacedName{Name: name}, crd); err != nil {
-			continue
-		}
-		if err := unstructured.SetNestedMap(crd.Object, conversion, "spec", "conversion"); err != nil {
-			continue
-		}
-		_ = k8sClient.Update(ctx, crd)
-	}
-}
-
-// restoreCRDs re-applies CRDs by running install followed by cleanup of
-// non-CRD resources. This restores the envtest environment after uninstall
-// removes CRDs that were originally loaded by the BeforeSuite.
-func restoreCRDs(kubeconfigPath string) {
-	// Wait for namespace termination to complete before re-installing.
-	clearNamespaceFinalizers()
-	Eventually(func() bool {
-		err := k8sClient.Get(ctx, types.NamespacedName{Name: "kelos-system"}, &corev1.Namespace{})
-		return apierrors.IsNotFound(err)
-	}, 30*time.Second, 100*time.Millisecond).Should(BeTrue())
-
-	// Wait for all CRDs to be fully deleted before reinstalling. If install's
-	// server-side apply patches a CRD that still has a deletionTimestamp, the
-	// patch succeeds but the CRD is still deleted, leaving the API unavailable.
-	crdGVK := schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}
-	for _, name := range kelosCRDNames {
-		Eventually(func() bool {
-			crd := &unstructured.Unstructured{}
-			crd.SetGroupVersionKind(crdGVK)
-			err := k8sClient.Get(ctx, types.NamespacedName{Name: name}, crd)
-			return apierrors.IsNotFound(err)
-		}, 30*time.Second, 100*time.Millisecond).Should(BeTrue())
-	}
-
-	reinstall := cli.NewRootCommand()
-	reinstall.SetArgs([]string{"install", "--kubeconfig", kubeconfigPath})
-	Expect(reinstall.Execute()).To(Succeed())
-	// Leave conversion pointing at the envtest webhook so the controller can
-	// reconcile converted resources in subsequent specs.
-	pointConversionToEnvtest()
-
-	// Wait for all CRDs to be fully established before subsequent tests
-	// can create custom resources. We verify by attempting to list each type.
-	Eventually(func() error {
-		return k8sClient.List(ctx, &kelos.TaskList{})
-	}, 30*time.Second, 100*time.Millisecond).Should(Succeed())
-	Eventually(func() error {
-		return k8sClient.List(ctx, &kelos.TaskSpawnerList{})
-	}, 30*time.Second, 100*time.Millisecond).Should(Succeed())
-	Eventually(func() error {
-		return k8sClient.List(ctx, &kelos.WorkspaceList{})
-	}, 30*time.Second, 100*time.Millisecond).Should(Succeed())
-
-	deleteControllerResources()
-}
-
 func clusterRoleHasVerbs(clusterRole *rbacv1.ClusterRole, apiGroup, resource string, verbs ...string) bool {
 	for _, rule := range clusterRole.Rules {
 		if !containsString(rule.APIGroups, apiGroup) || !containsString(rule.Resources, resource) {
@@ -443,15 +304,11 @@ var _ = Describe("Install/Uninstall", Ordered, func() {
 		kubeconfigPath = writeEnvtestKubeconfig()
 		ensureCertManagerReadyFixture()
 		startKelosWebhookReadinessFixture()
-		// Reconcile each kelos CRD conversion with what install applies so
-		// server-side apply does not collide with envtest's injected url.
-		normalizeKelosConversion()
 	})
 
 	Context("kelos install", func() {
 		AfterEach(func() {
 			deleteControllerResources()
-			pointConversionToEnvtest()
 		})
 
 		It("Should create kelos-system namespace and controller resources", func() {
@@ -632,6 +489,62 @@ var _ = Describe("Install/Uninstall", Ordered, func() {
 			}, controllerSettleTimeout, 100*time.Millisecond).Should(BeTrue())
 		})
 
+		It("Should retire a conversion webhook with a CA bundle owned by cert-manager", func() {
+			key := client.ObjectKey{Name: "agentconfigs.kelos.dev"}
+			crd := &unstructured.Unstructured{}
+			crd.SetGroupVersionKind(schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"})
+			Expect(k8sClient.Get(ctx, key, crd)).To(Succeed())
+			versions, _, err := unstructured.NestedSlice(crd.Object, "spec", "versions")
+			Expect(err).NotTo(HaveOccurred())
+			versions = append(versions, map[string]interface{}{
+				"name": "v1", "served": true, "storage": false,
+				"schema": map[string]interface{}{"openAPIV3Schema": map[string]interface{}{"type": "object"}},
+			})
+			manifest := &unstructured.Unstructured{Object: map[string]interface{}{
+				"apiVersion": crd.GetAPIVersion(), "kind": crd.GetKind(),
+				"metadata": map[string]interface{}{
+					"name": key.Name,
+					"annotations": map[string]interface{}{
+						"cert-manager.io/inject-ca-from": "kelos-system/kelos-serving-cert",
+					},
+				},
+				"spec": map[string]interface{}{
+					"versions": versions,
+					"conversion": map[string]interface{}{
+						"strategy": "Webhook",
+						"webhook": map[string]interface{}{
+							"conversionReviewVersions": []interface{}{"v1"},
+							"clientConfig": map[string]interface{}{
+								"service": map[string]interface{}{"name": "kelos-webhook", "namespace": "kelos-system", "path": "/convert"},
+							},
+						},
+					},
+				},
+			}}
+			Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(manifest), client.FieldOwner("kelos"), client.ForceOwnership)).To(Succeed())
+			ca := base64.StdEncoding.EncodeToString(webhookFixtureCAData())
+			patch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"conversion":{"webhook":{"clientConfig":{"caBundle":"`+ca+`"}}}}}`))
+			Expect(k8sClient.Patch(ctx, crd, patch, client.FieldOwner("cert-manager-cainjector"))).To(Succeed())
+			stored := client.RawPatch(types.MergePatchType, []byte(`{"status":{"storedVersions":["v1","v1alpha2"]}}`))
+			Expect(k8sClient.Status().Patch(ctx, crd, stored)).To(Succeed())
+
+			root := cli.NewRootCommand()
+			root.SetArgs([]string{"install", "--kubeconfig", kubeconfigPath})
+			Expect(root.Execute()).To(Succeed())
+
+			Expect(k8sClient.Get(ctx, key, crd)).To(Succeed())
+			versions, _, err = unstructured.NestedSlice(crd.Object, "spec", "versions")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(versions).To(ConsistOf(HaveKeyWithValue("name", "v1alpha2")))
+			storedVersions, _, err := unstructured.NestedStringSlice(crd.Object, "status", "storedVersions")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(storedVersions).To(Equal([]string{"v1alpha2"}))
+			conversion, _, err := unstructured.NestedMap(crd.Object, "spec", "conversion")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(conversion).To(Equal(map[string]interface{}{"strategy": "None"}))
+			Expect(crd.GetAnnotations()).NotTo(HaveKey("cert-manager.io/inject-ca-from"))
+		})
+
 		It("Should be idempotent", func() {
 			root := cli.NewRootCommand()
 			root.SetArgs([]string{"install", "--kubeconfig", kubeconfigPath})
@@ -758,9 +671,6 @@ var _ = Describe("Install/Uninstall", Ordered, func() {
 			root := cli.NewRootCommand()
 			root.SetArgs([]string{"install", "--kubeconfig", kubeconfigPath})
 			Expect(root.Execute()).To(Succeed())
-			// Restore reachable (envtest) conversion so the controller can
-			// process custom-resource finalizers during uninstall.
-			pointConversionToEnvtest()
 
 			By("Uninstalling")
 			root2 := cli.NewRootCommand()
@@ -800,9 +710,6 @@ var _ = Describe("Install/Uninstall", Ordered, func() {
 			root := cli.NewRootCommand()
 			root.SetArgs([]string{"install", "--kubeconfig", kubeconfigPath})
 			Expect(root.Execute()).To(Succeed())
-			// Restore reachable (envtest) conversion so the controller can
-			// process custom-resource finalizers during uninstall.
-			pointConversionToEnvtest()
 
 			By("Creating a Task with required fields")
 			task := &kelos.Task{

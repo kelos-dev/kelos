@@ -17,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
@@ -579,13 +580,28 @@ func (r *TaskSpawnerReconciler) createDeployment(ctx context.Context, ts *kelos.
 	return ctrl.Result{Requeue: true}, nil
 }
 
+// Garbage collection needs a served API version, even when the owner UID
+// and the workload spec have not changed.
+func refreshSpawnerOwnerVersion(ts *kelos.TaskSpawner, workload metav1.Object) bool {
+	ref := metav1.GetControllerOfNoCopy(workload)
+	if ref == nil || ref.UID != ts.UID || ref.Name != ts.Name || ref.Kind != "TaskSpawner" || ref.APIVersion == kelos.GroupVersion.String() {
+		return false
+	}
+	gv, err := schema.ParseGroupVersion(ref.APIVersion)
+	if err != nil || gv.Group != kelos.GroupVersion.Group {
+		return false
+	}
+	ref.APIVersion = kelos.GroupVersion.String()
+	return true
+}
+
 // updateDeployment updates the Deployment to match the desired spec if it has drifted.
 func (r *TaskSpawnerReconciler) updateDeployment(ctx context.Context, ts *kelos.TaskSpawner, deploy *appsv1.Deployment, workspace *kelos.WorkspaceSpec, isGitHubApp bool, desiredReplicas int32) error {
 	logger := log.FromContext(ctx)
 
 	desired := r.DeploymentBuilder.Build(ts, workspace, isGitHubApp)
 
-	needsUpdate := false
+	needsUpdate := refreshSpawnerOwnerVersion(ts, deploy)
 	if !reflect.DeepEqual(deploy.Spec.Template.Spec.TopologySpreadConstraints, desired.Spec.Template.Spec.TopologySpreadConstraints) {
 		deploy.Spec.Template.Spec.TopologySpreadConstraints = desired.Spec.Template.Spec.TopologySpreadConstraints
 		needsUpdate = true
@@ -697,6 +713,7 @@ func (r *TaskSpawnerReconciler) updateCronJob(ctx context.Context, ts *kelos.Tas
 	desired.Spec.Suspend = &isSuspended
 	candidate := cronJob.DeepCopy()
 	candidate.Spec = *desired.Spec.DeepCopy()
+	ownerChanged := refreshSpawnerOwnerVersion(ts, candidate)
 
 	// Prefer server normalization so defaulted and admission-managed fields can
 	// be compared exactly. Some admission webhooks cannot process dry runs; in
@@ -705,10 +722,10 @@ func (r *TaskSpawnerReconciler) updateCronJob(ctx context.Context, ts *kelos.Tas
 		if !isDryRunUnsupported(err) {
 			return fmt.Errorf("dry-run updating CronJob %q: %w", cronJob.Name, err)
 		}
-		if apiequality.Semantic.DeepDerivative(desired.Spec, cronJob.Spec) {
+		if !ownerChanged && apiequality.Semantic.DeepDerivative(desired.Spec, cronJob.Spec) {
 			return nil
 		}
-	} else if apiequality.Semantic.DeepEqual(cronJob.Spec, candidate.Spec) {
+	} else if !ownerChanged && apiequality.Semantic.DeepEqual(cronJob.Spec, candidate.Spec) {
 		return nil
 	}
 
@@ -743,7 +760,8 @@ func (r *TaskSpawnerReconciler) deleteStaleResource(ctx context.Context, key typ
 	ownerRefs := obj.GetOwnerReferences()
 	isOwnedByTaskSpawner := false
 	for _, ref := range ownerRefs {
-		if (ref.APIVersion == "kelos.dev/v1alpha1" || ref.APIVersion == "kelos.dev/v1alpha2") && ref.Kind == "TaskSpawner" && ref.Controller != nil && *ref.Controller {
+		ownerGroupVersion, err := schema.ParseGroupVersion(ref.APIVersion)
+		if err == nil && ownerGroupVersion.Group == kelos.GroupVersion.Group && ref.Kind == "TaskSpawner" && ref.Controller != nil && *ref.Controller {
 			isOwnedByTaskSpawner = true
 			break
 		}

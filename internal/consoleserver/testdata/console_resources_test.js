@@ -26,6 +26,7 @@ vm.runInThisContext(applicationSlice('const allResourceKind', 'async function lo
 vm.runInThisContext(applicationSlice('async function loadResources', 'async function refreshConsole'), {filename: 'app.js'});
 vm.runInThisContext(applicationSlice('async function refreshConsole', 'async function openResourceDetail'), {filename: 'app.js'});
 vm.runInThisContext(applicationSlice('function resourceDetailTabs', 'const pendingCompletionReads'), {filename: 'app.js'});
+vm.runInThisContext(applicationSlice('const taskLogFormatStorageKey', 'let browserNotificationRegistration'), {filename: 'app.js'});
 
 vm.runInThisContext(applicationSlice('function addOption', 'function credentialTypeLabel'), {filename: 'app.js'});
 
@@ -265,7 +266,7 @@ function setupResourceInspector() {
   global.formatSessionRecency = () => '5m ago';
   global.state = {
     consoleView: 'resources', namespace: 'default', namespaceGeneration: 0, resourceListGeneration: 0, resourceGroups: [], resourceRelationships: [],
-    resourceDetail: null, resourceDetailGeneration: 0, resourceDetailLogGeneration: 0,
+    resourceDetail: null, resourceDetailGeneration: 0, resourceDetailLogGeneration: 0, resourceLogFormat: 'raw',
   };
   global.elements = Object.fromEntries([
     'overviewView', 'sessionsView', 'resourcesView', 'adminView', 'sessionSidebar',
@@ -278,7 +279,7 @@ function setupResourceInspector() {
     'resourceDetailRelationshipsTab', 'resourceDetailLogsTab', 'resourceDetailManifestTab',
     'resourceDetailSummaryPanel', 'resourceDetailRelationshipsPanel', 'resourceDetailLogsPanel',
     'resourceDetailManifestPanel', 'resourceDetailSummary', 'resourceDetailMessage', 'resourceDetailRelationships',
-    'refreshResourceLogs', 'resourceDetailLogs', 'resourceDetailYAML', 'resourceDetailPanel',
+    'refreshResourceLogs', 'resourceDetailLogs', 'resourceDetailFormattedLogs', 'resourceDetailYAML', 'resourceDetailPanel',
     'taskSpawnerRunForm', 'taskSpawnerRunValues', 'taskSpawnerRunError', 'taskSpawnerRunButton',
     'taskSpawnerLifecycle', 'taskSpawnerLifecycleButton', 'taskSpawnerLifecycleStatus', 'taskSpawnerLifecycleError',
   ].map(name => [name, resourceElement()]));
@@ -476,18 +477,16 @@ function testResourceInventoryFilteringSortingAndColumns() {
 
 async function testResourceDetailsIgnoreStaleResponses() {
   setupResourceInspector();
+  state.resourceLogFormat = 'formatted';
+  global.renderMessageMarkdown = (element, text) => { element.textContent = text; };
   const manifestRequests = [];
+  const logRequests = [];
   global.api = requestPath => {
     const request = deferred();
-    manifestRequests.push({path: requestPath, ...request});
+    (requestPath.includes('/logs?') ? logRequests : manifestRequests).push({path: requestPath, ...request});
     return request.promise;
   };
-  const logRequests = [];
-  global.apiText = requestPath => {
-    const request = deferred();
-    logRequests.push({path: requestPath, ...request});
-    return request.promise;
-  };
+  const shownLogs = () => elements.resourceDetailFormattedLogs.children.map(row => row.textContent);
 
   const first = openResourceDetail(
     {resource: 'tasks', kind: 'Task'},
@@ -501,19 +500,177 @@ async function testResourceDetailsIgnoreStaleResponses() {
   assert.equal(elements.resourceDetailTitle.textContent, 'Task second');
   assert.equal(elements.resourceDetailSummaryPanel.hidden, false);
   assert.equal(elements.resourceDetailLogsTab.hidden, false);
-  assert.equal(logRequests[1].path, '/api/resources/tasks/default/second/logs');
+  assert.equal(logRequests[1].path, '/api/resources/tasks/default/second/logs?format=formatted');
   manifestRequests[1].resolve({yaml: 'name: second'});
-  logRequests[1].resolve('second logs');
+  logRequests[1].resolve([{kind: 'text', text: 'second logs'}]);
   await second;
   assert.equal(elements.resourceDetailYAML.textContent, 'name: second');
-  assert.equal(elements.resourceDetailLogs.textContent, 'second logs');
+  assert.deepEqual(shownLogs(), ['second logs']);
   assert.equal(elements.refreshResourceLogs.disabled, false);
 
   manifestRequests[0].resolve({yaml: 'name: first'});
-  logRequests[0].resolve('first logs');
+  logRequests[0].resolve([{kind: 'text', text: 'first logs'}]);
   await first;
   assert.equal(elements.resourceDetailYAML.textContent, 'name: second');
-  assert.equal(elements.resourceDetailLogs.textContent, 'second logs');
+  assert.deepEqual(shownLogs(), ['second logs']);
+}
+
+async function testTaskLogFormatToggle() {
+  const previous = {window: global.window, api: global.api, apiText: global.apiText, state: global.state, elements: global.elements};
+  const formatButton = () => ({attributes: {}, setAttribute(name, value) { this.attributes[name] = value; }});
+  const stored = {'kelos-console-task-log-format': 'raw'};
+  global.window = {localStorage: {
+    getItem(key) { return stored[key] ?? null; },
+    setItem(key, value) { stored[key] = value; },
+  }};
+  global.elements = {
+    resourceLogFormatFormatted: formatButton(),
+    resourceLogFormatRaw: formatButton(),
+    refreshResourceLogs: {disabled: false},
+    resourceDetailLogs: resourceElement('pre'),
+    resourceDetailFormattedLogs: resourceElement(),
+  };
+  global.state = {
+    resourceDetailGeneration: 1,
+    resourceDetailLogGeneration: 0,
+    resourceDetailTask: {namespace: 'default', name: 'task'},
+    resourceLogFormat: 'formatted',
+  };
+  const logRequests = [];
+  global.apiText = async requestPath => {
+    logRequests.push(requestPath);
+    return '[tool] raw logs';
+  };
+  global.api = async requestPath => {
+    logRequests.push(requestPath);
+    return [{kind: 'status', text: '[tool] Skill\n'}];
+  };
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  try {
+    loadTaskLogFormat();
+    assert.equal(state.resourceLogFormat, 'raw');
+    assert.equal(elements.resourceLogFormatRaw.attributes['aria-pressed'], 'true');
+    assert.equal(elements.resourceLogFormatFormatted.attributes['aria-pressed'], 'false');
+
+    setTaskLogFormat('formatted');
+    await settle();
+    assert.equal(elements.resourceDetailLogs.hidden, true);
+    assert.equal(elements.resourceDetailFormattedLogs.hidden, false);
+    assert.equal(elements.resourceDetailFormattedLogs.children[0].className, 'task-log-tool');
+    assert.deepEqual(logRequests, ['/api/resources/tasks/default/task/logs?format=formatted']);
+    assert.equal(stored['kelos-console-task-log-format'], 'formatted');
+    assert.equal(elements.resourceLogFormatFormatted.attributes['aria-pressed'], 'true');
+    assert.equal(elements.resourceLogFormatRaw.attributes['aria-pressed'], 'false');
+
+    setTaskLogFormat('formatted');
+    assert.equal(logRequests.length, 1, 'Selecting the active format must not reload logs');
+
+    setTaskLogFormat('raw');
+    await settle();
+    assert.equal(elements.resourceDetailLogs.textContent, '[tool] raw logs');
+    assert.equal(elements.resourceDetailLogs.hidden, false);
+    assert.equal(elements.resourceDetailFormattedLogs.hidden, true);
+    assert.deepEqual(elements.resourceDetailFormattedLogs.children, []);
+    assert.deepEqual(logRequests.slice(1), ['/api/resources/tasks/default/task/logs?format=raw']);
+    assert.equal(stored['kelos-console-task-log-format'], 'raw');
+    assert.equal(elements.resourceLogFormatRaw.attributes['aria-pressed'], 'true');
+    assert.equal(elements.resourceLogFormatFormatted.attributes['aria-pressed'], 'false');
+
+    global.window = {localStorage: {getItem() { throw new Error('storage disabled'); }}};
+    state.resourceLogFormat = 'raw';
+    loadTaskLogFormat();
+    assert.equal(state.resourceLogFormat, 'formatted');
+  } finally {
+    Object.assign(global, previous);
+  }
+}
+
+function testFormattedTaskLogRows() {
+  setupResourceInspector();
+  global.renderMessageMarkdown = (element, text) => { element.textContent = text; };
+  state.resourceDetail = {item: {phase: 'Succeeded'}};
+  const rows = entries => {
+    renderFormattedTaskLogs(entries);
+    return elements.resourceDetailFormattedLogs.children.map(row => [
+      row.className, row.children.length ? row.children.map(child => child.textContent) : row.textContent,
+    ]);
+  };
+  const status = text => rows([{kind: 'status', text}]);
+
+  assert.deepEqual(rows([
+    {kind: 'status', text: '[init] model=test-model\n\n--- Turn 1 ---\n[tool] Bash: echo a: b\n[tool] Skill\n\n--- Turn 2 ---\n\n--- Turn 3 ---\n'},
+    {kind: 'text', text: '[tool] Bash: not a tool\n--- Turn 9 ---\n'},
+    {kind: 'status', text: '\n--- Turn 4 ---\n\n[result] completed (4 turns, $0.0123)\n'},
+  ]), [
+    ['task-log-result', ['Completed', ' 4 turns, $0.0123']],
+    ['task-log-note', 'Model: test-model'],
+    ['task-log-turn', 'Turn 1'],
+    ['task-log-tool', ['Bash', 'echo a: b']],
+    ['task-log-tool', ['Skill']],
+    ['task-log-turn', 'Turn 3'],
+    ['message-bubble', '[tool] Bash: not a tool\n--- Turn 9 ---\n'],
+    ['task-log-result', ['Completed', ' 4 turns, $0.0123']],
+  ], 'Turns without output must be hidden and agent text must not become status rows');
+
+  for (const [line, state, text] of [
+    ['[result] completed', 'completed', ['Completed', '']],
+    ['[result] incomplete (stop_reason=max_tokens) (3 turns, $0.0100)', 'incomplete', ['Incomplete', ' stop_reason=max_tokens · 3 turns, $0.0100']],
+    ['[result] error (exit=1)', 'error', ['Error', ' exit=1']],
+  ]) {
+    assert.deepEqual(status(line), [['task-log-result', text], ['task-log-result', text]]);
+    assert.deepEqual(elements.resourceDetailFormattedLogs.children.map(row => row.dataset.state), [state, state]);
+  }
+
+  const steps = '[result] completed (input=1, output=2)\n\n[result] completed (input=3, output=4)\n';
+  assert.deepEqual(status(steps), [
+    ['task-log-result', ['Completed', ' input=3, output=4']],
+    ['task-log-note', ['Completed', ' input=1, output=2']],
+    ['task-log-result', ['Completed', ' input=3, output=4']],
+  ], 'Only the last of several results is the Task result');
+  for (const phase of ['Running', 'Failed', undefined]) {
+    state.resourceDetail.item.phase = phase;
+    assert.deepEqual(status(steps).map(([className]) => className), ['task-log-note', 'task-log-note'],
+      `A ${phase} Task must not be shown as completed`);
+  }
+  assert.deepEqual(rows([
+    {kind: 'status', text: '[result] error (1 turns, $0.0000)\n'},
+    {kind: 'text', text: 'Invalid API key\n---KELOS_OUTPUTS_START---\nbranch: main\n---KELOS_OUTPUTS_END---\nlater text\n'},
+  ]), [
+    ['task-log-result', ['Error', ' 1 turns, $0.0000']],
+    ['task-log-result', ['Error', ' 1 turns, $0.0000']],
+    ['task-log-error', ['Reason', ' Invalid API key']],
+    ['task-log-outputs', ['Task outputs', 'branch: main']],
+    ['message-bubble', '\nlater text\n'],
+  ]);
+  state.resourceDetail.item.phase = 'Succeeded';
+
+  assert.deepEqual(status('[command] bash -lc "a: b"'), [['task-log-tool', ['Command', 'bash -lc "a: b"']]]);
+  assert.deepEqual(status('[command]'), [['task-log-tool', ['Command']]]);
+  assert.deepEqual(status('[tool] Bash: a\rb\u2028c'), [['task-log-tool', ['Bash', 'a\rb\u2028c']]]);
+  assert.deepEqual(status('[error] Invalid request'), [['task-log-error', ['Error', ' Invalid request']]]);
+  assert.deepEqual(status('[error] {"type":"error","message":"stream disconnected"}'), [['task-log-error', ['Error', ' stream disconnected']]]);
+  assert.deepEqual(status('[error] {"type":"error"}'), [['task-log-error', ['Error', ' {"type":"error"}']]]);
+  assert.deepEqual(status('[usage] input=1 cached=0 output=2'), [['task-log-note', 'Usage: input=1 cached=0 output=2']]);
+  assert.deepEqual(status('[file_change]\nunexpected line'), [['task-log-tool', ['File change']], ['task-log-note', 'unexpected line']]);
+
+  assert.deepEqual(rows([
+    {kind: 'text', text: '[... earlier log output omitted ...]\nbefore\n---KELOS_OUTPUTS_START---\nbranch: main\ncommit: abc\n---KELOS_OUTPUTS_END---\nafter\n'},
+  ]), [
+    ['task-log-note', 'Earlier log output omitted'],
+    ['message-bubble', 'before\n'],
+    ['task-log-outputs', ['Task outputs', 'branch: main\ncommit: abc']],
+    ['message-bubble', '\nafter\n'],
+  ]);
+  assert.deepEqual(rows([{kind: 'text', text: '---KELOS_OUTPUTS_START---\nbranch: main\n'}]), [
+    ['message-bubble', '---KELOS_OUTPUTS_START---\nbranch: main\n'],
+  ], 'An unfinished outputs block must stay visible');
+
+  for (const entries of [[], [{kind: 'status', text: '\n--- Turn 1 ---\n'}]]) {
+    assert.deepEqual(rows(entries), []);
+    assert.equal(elements.resourceDetailLogs.textContent, 'No formatted output yet. Select Raw to see the container output.');
+    assert.equal(elements.resourceDetailLogs.hidden, false);
+    assert.equal(elements.resourceDetailFormattedLogs.hidden, true);
+  }
 }
 
 async function testTaskSpawnerRun() {
@@ -830,6 +987,8 @@ testResourceRelationshipHelpersResolveExistingAndMissingResources();
 testResourceViewTabsSupportKeyboardNavigation();
 testResourceDetailsIgnoreStaleResponses()
   .then(() => testResourceInspectorRefresh())
+  .then(() => testTaskLogFormatToggle())
+  .then(() => testFormattedTaskLogRows())
   .then(() => testTaskSpawnerRun())
   .then(() => testTaskSpawnerRunIgnoresStaleResponses())
   .then(() => testTaskSpawnerSuspension())

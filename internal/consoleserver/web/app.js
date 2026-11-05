@@ -116,7 +116,10 @@
         resourceDetailLogsPanel: document.querySelector('#resource-detail-logs-panel'),
         resourceDetailManifestPanel: document.querySelector('#resource-detail-manifest-panel'),
         refreshResourceLogs: document.querySelector('#refresh-resource-logs'),
+        resourceLogFormatFormatted: document.querySelector('#resource-log-format-formatted'),
+        resourceLogFormatRaw: document.querySelector('#resource-log-format-raw'),
         resourceDetailLogs: document.querySelector('#resource-detail-logs'),
+        resourceDetailFormattedLogs: document.querySelector('#resource-detail-formatted-logs'),
         resourceDetailYAML: document.querySelector('#resource-detail-yaml'),
         taskSpawnerRunForm: document.querySelector('#taskspawner-run-form'),
         taskSpawnerRunValues: document.querySelector('#taskspawner-run-values'),
@@ -320,6 +323,7 @@
         resourceDetailGeneration: 0,
         resourceDetail: null,
         resourceDetailLogGeneration: 0,
+        resourceLogFormat: 'formatted',
         resourceDetailTask: null,
         resourceDetailSpawner: null,
         sourceStorageClassNamePresent: false,
@@ -394,6 +398,7 @@
         toastTimer = window.setTimeout(() => elements.toast.classList.remove('show'), 3200);
     }
     const browserAlertsStorageKey = 'kelos-console-browser-alerts';
+    const taskLogFormatStorageKey = 'kelos-console-task-log-format';
     let browserNotificationRegistration = null;
     let browserNotificationQueue = Promise.resolve();
     let browserAlertGeneration = -1;
@@ -2164,20 +2169,211 @@ ${specs[collection.resource]}`;
         focusResource({ resource: entry.collection.resource, name: entry.item.name });
         elements.resourceRelationshipFocus.focus();
     }
+    function loadTaskLogFormat() {
+        try {
+            state.resourceLogFormat = window.localStorage.getItem(taskLogFormatStorageKey) === 'raw' ? 'raw' : 'formatted';
+        }
+        catch (_) {
+            state.resourceLogFormat = 'formatted';
+        }
+        renderTaskLogFormat();
+    }
+    function renderTaskLogFormat() {
+        elements.resourceLogFormatFormatted.setAttribute('aria-pressed', String(state.resourceLogFormat === 'formatted'));
+        elements.resourceLogFormatRaw.setAttribute('aria-pressed', String(state.resourceLogFormat === 'raw'));
+    }
+    function setTaskLogFormat(format) {
+        if (state.resourceLogFormat === format)
+            return;
+        state.resourceLogFormat = format;
+        try {
+            window.localStorage.setItem(taskLogFormatStorageKey, format);
+        }
+        catch (_) { }
+        renderTaskLogFormat();
+        if (state.resourceDetailTask)
+            void loadResourceTaskLogs(state.resourceDetailTask, state.resourceDetailGeneration);
+    }
+    function showTaskLogText(text) {
+        elements.resourceDetailLogs.textContent = text;
+        elements.resourceDetailLogs.hidden = false;
+        elements.resourceDetailFormattedLogs.hidden = true;
+        elements.resourceDetailFormattedLogs.replaceChildren();
+    }
+    function createTaskLogError(title, body) {
+        let message = body.trim();
+        try {
+            // Codex errors are whole JSON events.
+            const parsed = JSON.parse(message);
+            if (typeof parsed?.message === 'string' && parsed.message)
+                message = parsed.message;
+        }
+        catch (_) { }
+        const element = document.createElement('div');
+        element.className = 'task-log-error';
+        const label = document.createElement('strong');
+        label.textContent = title;
+        const details = document.createElement('span');
+        details.textContent = ` ${message}`;
+        element.append(label, details);
+        return element;
+    }
+    function createTaskLogStatus(line) {
+        const [, tag = '', body = ''] = line.match(/^\[([^\]]+)\](?: (.*))?$/s) || [];
+        const element = document.createElement('div');
+        if (tag === 'tool' || tag === 'command') {
+            const [, toolName, toolSummary = ''] = body.match(/^(.*?)(?:: (.*))?$/s);
+            const summaryText = tag === 'command' ? body : toolSummary;
+            const name = document.createElement('strong');
+            name.textContent = tag === 'command' ? 'Command' : toolName;
+            element.className = 'task-log-tool';
+            element.append(name);
+            if (summaryText) {
+                const summary = document.createElement('span');
+                summary.textContent = summaryText;
+                element.append(summary);
+            }
+            return element;
+        }
+        const result = tag === 'result' && body.match(/^(completed|incomplete|error)(?: (.*))?$/s);
+        if (result) {
+            const label = document.createElement('strong');
+            label.textContent = result[1][0].toUpperCase() + result[1].slice(1);
+            const details = document.createElement('span');
+            details.textContent = result[2] ? ` ${result[2].replace(/^\(|\)$/g, '').replaceAll(') (', ' · ')}` : '';
+            element.className = 'task-log-result';
+            element.dataset.state = result[1];
+            element.append(label, details);
+            return element;
+        }
+        if (tag === 'error')
+            return createTaskLogError('Error', body);
+        if (/^[a-z_]+$/.test(tag) && !body) {
+            const name = document.createElement('strong');
+            name.textContent = tag[0].toUpperCase() + tag.slice(1).replaceAll('_', ' ');
+            element.className = 'task-log-tool';
+            element.append(name);
+            return element;
+        }
+        element.className = 'task-log-note';
+        if (tag === 'init')
+            element.textContent = body.replace(/^model=/, 'Model: ');
+        else if (tag === 'usage')
+            element.textContent = `Usage: ${body}`;
+        else
+            element.textContent = line;
+        return element;
+    }
+    function createTaskOutputs(outputs) {
+        const details = document.createElement('details');
+        details.className = 'task-log-outputs';
+        const summary = document.createElement('summary');
+        summary.textContent = 'Task outputs';
+        const content = document.createElement('pre');
+        content.textContent = outputs.trim();
+        details.append(summary, content);
+        return details;
+    }
+    function renderFormattedTaskLogs(entries) {
+        const rows = [];
+        const results = [];
+        let lastResultLine = '';
+        let expectReason = false;
+        // Held back until the turn has output, so empty turns are not shown.
+        let turn = null;
+        const addRow = (row) => {
+            if (turn)
+                rows.push(turn);
+            turn = null;
+            rows.push(row);
+        };
+        for (const entry of entries) {
+            if (entry.kind === 'text') {
+                // The capture group puts the Task outputs block at odd indexes.
+                const omitted = '[... earlier log output omitted ...]\n';
+                let entryText = entry.text;
+                if (!rows.length && entryText.startsWith(omitted)) {
+                    const note = document.createElement('div');
+                    note.className = 'task-log-note';
+                    note.textContent = 'Earlier log output omitted';
+                    addRow(note);
+                    entryText = entryText.slice(omitted.length);
+                }
+                entryText.split(/^---KELOS_OUTPUTS_START---\n(.*?)^---KELOS_OUTPUTS_END---$/ms).forEach((part, index) => {
+                    if (!part.trim())
+                        return;
+                    if (index % 2) {
+                        addRow(createTaskOutputs(part));
+                        return;
+                    }
+                    if (expectReason) {
+                        expectReason = false;
+                        addRow(createTaskLogError('Reason', part));
+                        return;
+                    }
+                    const text = document.createElement('div');
+                    text.className = 'message-bubble';
+                    renderMessageMarkdown(text, part);
+                    addRow(text);
+                });
+                continue;
+            }
+            for (const line of entry.text.split('\n')) {
+                if (!line.trim())
+                    continue;
+                const turnNumber = line.match(/^--- Turn (\d+) ---$/);
+                if (turnNumber) {
+                    turn = document.createElement('h3');
+                    turn.className = 'task-log-turn';
+                    turn.textContent = `Turn ${turnNumber[1]}`;
+                    continue;
+                }
+                const row = createTaskLogStatus(line);
+                if (row.className === 'task-log-result') {
+                    turn = null;
+                    results.push(row);
+                    lastResultLine = line;
+                    expectReason = row.dataset.state === 'error';
+                }
+                addRow(row);
+            }
+        }
+        if (!rows.length) {
+            showTaskLogText('No formatted output yet. Select Raw to see the container output.');
+            return;
+        }
+        // OpenCode reports "completed" after every step, so only the last result
+        // counts, and only once the Task itself has succeeded.
+        const result = results.at(-1);
+        const final = result && (result.dataset.state !== 'completed' || state.resourceDetail?.item.phase === 'Succeeded') ? result : null;
+        for (const row of results) {
+            if (row !== final)
+                row.className = 'task-log-note';
+        }
+        if (final)
+            rows.unshift(createTaskLogStatus(lastResultLine));
+        elements.resourceDetailFormattedLogs.replaceChildren(...rows);
+        elements.resourceDetailFormattedLogs.hidden = false;
+        elements.resourceDetailLogs.hidden = true;
+    }
     async function loadResourceTaskLogs(item, detailGeneration) {
         const logGeneration = ++state.resourceDetailLogGeneration;
         elements.refreshResourceLogs.disabled = true;
-        elements.resourceDetailLogs.textContent = 'Loading logs…';
+        showTaskLogText('Loading logs…');
+        const path = `/api/resources/tasks/${encodeURIComponent(item.namespace)}/${encodeURIComponent(item.name)}/logs?format=${state.resourceLogFormat}`;
         try {
-            const logs = await apiText(`/api/resources/tasks/${encodeURIComponent(item.namespace)}/${encodeURIComponent(item.name)}/logs`);
+            const logs = state.resourceLogFormat === 'raw' ? await apiText(path) : await api(path);
             if (detailGeneration !== state.resourceDetailGeneration || logGeneration !== state.resourceDetailLogGeneration)
                 return;
-            elements.resourceDetailLogs.textContent = logs || 'No logs yet.';
+            if (typeof logs === 'string')
+                showTaskLogText(logs || 'No logs yet.');
+            else
+                renderFormattedTaskLogs(logs);
         }
         catch (error) {
             if (detailGeneration !== state.resourceDetailGeneration || logGeneration !== state.resourceDetailLogGeneration)
                 return;
-            elements.resourceDetailLogs.textContent = errorMessage(error);
+            showTaskLogText(errorMessage(error));
         }
         finally {
             if (detailGeneration === state.resourceDetailGeneration && logGeneration === state.resourceDetailLogGeneration) {
@@ -2211,7 +2407,7 @@ ${specs[collection.resource]}`;
         if (!showTaskLogs) {
             state.resourceDetailLogGeneration++;
             elements.refreshResourceLogs.disabled = true;
-            elements.resourceDetailLogs.textContent = '';
+            showTaskLogText('');
         }
         elements.resourceDetailYAML.textContent = 'Loading manifest…';
         setResourceDetailView('summary');
@@ -8135,6 +8331,9 @@ spec:
         if (state.resourceDetailTask)
             void loadResourceTaskLogs(state.resourceDetailTask, state.resourceDetailGeneration);
     });
+    elements.resourceLogFormatFormatted.addEventListener('click', () => setTaskLogFormat('formatted'));
+    elements.resourceLogFormatRaw.addEventListener('click', () => setTaskLogFormat('raw'));
+    loadTaskLogFormat();
     requiredElement('#refresh-console').addEventListener('click', () => {
         void refreshConsole();
     });

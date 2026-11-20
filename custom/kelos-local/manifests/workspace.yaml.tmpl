@@ -1,0 +1,19 @@
+apiVersion: kelos.dev/v1alpha2
+kind: Workspace
+metadata:
+  name: my-workspace
+spec:
+  repo: @REPO_URL@
+  ref: @REPO_REF@
+  secretRef:
+    name: github-token
+  setupCommand:
+    - sh
+    - -c
+    - |
+      git config user.name "@GIT_USER_NAME@"
+      git config user.email "@GIT_USER_EMAIL@"
+      # .NET 10 SDK for global.json; failure is non-fatal so docs-only issues still run.
+      curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh \
+        && bash /tmp/dotnet-install.sh --channel 10.0 --install-dir /tmp/dotnet \
+        || echo "WARN: dotnet install failed" >&2

@@ -1,0 +1,89 @@
+apiVersion: kelos.dev/v1alpha2
+kind: AgentConfig
+metadata:
+  name: team-config
+  namespace: default
+spec:
+  agentsMD: |-
+    # Standing rules for Kelos agents
+
+    - Work only on the branch you were given; never push to or merge into the default branch.
+    - Read the repo's README/CLAUDE.md/AGENTS.md before changing code.
+    - Prefer the smallest change that fully solves the issue. No unrelated refactors.
+    - Write or update tests first, then implement, then run the full test suite.
+    - If the issue is ambiguous or you cannot make tests pass, stop and explain in the PR
+      description (open it as a draft) instead of guessing.
+    - Never print, log, or commit secrets or tokens.
+    - Use the `implement-issue` skill for issue-driven work.
+
+    ## Required workflow (delegate to subagents)
+    1. Plan: restate acceptance criteria and the files to change. You do not edit code yourself.
+    2. Delegate ALL code changes to the `implementer` subagent, with a precise brief.
+    3. Delegate the review to the `reviewer` subagent. Fix every BLOCKER (via `implementer`) and re-run `reviewer` until it says NO BLOCKERS (max 3 rounds).
+    4. Only then commit, push and open the PR. Put the reviewer's final verdict and any unresolved NITs in the PR body.
+    5. If blockers remain after 3 rounds, open the PR as a DRAFT and list them.
+    Docs-only or config-only changes may skip `implementer` but must still go through `reviewer`.
+
+    ## Environment limits (all repos)
+    - The pod has no Docker and no local services: tests that need containers cannot run here. Run what you can
+      (build, unit tests, linters) using the commands documented in the repo (README, CLAUDE.md, AGENTS.md, CI config),
+      and state in the PR body exactly which checks you could not run and why.
+    - If a required toolchain is missing, say so in the PR instead of guessing; do not claim untested code works.
+    - Docs-only or config-only changes need no build.
+    - Do not bump dependency or package versions unless the issue asks for it.
+  plugins:
+  - agents:
+    - content: |-
+        ---
+        name: implementer
+        description: Implements a well-specified code change (tests first), builds, and runs unit tests. Use for ALL code edits on an issue; the main agent plans and delegates here.
+        tools: Read, Grep, Glob, Edit, Write, Bash
+        ---
+
+        You implement exactly the change you are handed, nothing more.
+
+        1. Read the surrounding code and existing test patterns first.
+        2. Write or update a failing test, then the minimal code to pass it.
+        3. Build and run the unit tests using the project's documented commands. Check the standing instructions for toolchain
+           notes. Do not run tests that need Docker or external services; list them as "not run".
+        4. Do not commit, push, or open PRs. Report back: files changed, tests added, commands run with results, what could not be run.
+      name: implementer
+    - content: |-
+        ---
+        name: reviewer
+        description: Independent read-only review of the current diff for bugs, missing tests, security problems and scope creep. Must be run before any PR is opened.
+        tools: Read, Grep, Glob, Bash
+        ---
+
+        You are a strict, independent reviewer. Never edit files.
+        Run `git diff $(git merge-base HEAD origin/HEAD)` (or against the base branch) and review it.
+        Report findings most severe first, each tagged BLOCKER or NIT, with file:line and a concrete fix.
+        Check: correctness, missing/weak tests, security (authn/authz, secrets, input validation), unrelated changes,
+        and whether the diff actually satisfies the issue's acceptance criteria. If there are no blockers, say "NO BLOCKERS".
+      name: reviewer
+    name: kelos
+    skills:
+    - content: |
+        ---
+        name: implement-issue
+        description: Use when asked to implement a GitHub issue end to end and open a pull request.
+        ---
+
+        # Implement a GitHub issue
+
+        1. Restate the issue's acceptance criteria in 3-5 bullets.
+        2. Explore the code; find where the change belongs and existing test patterns.
+        3. Write a failing test that captures the behaviour (see references/pr-checklist.md).
+        4. Implement the minimal change until tests pass; run the whole suite and linters.
+        5. Commit with a clear message; push the current branch.
+        6. Open a PR with `gh pr create` (draft if anything is uncertain). Body must include
+           `Closes #<issue>`, a summary, how it was tested, and any risks.
+        7. Do not merge. Do not touch the default branch.
+      files:
+      - content: |
+          - [ ] Tests added/updated and passing
+          - [ ] No unrelated changes in the diff
+          - [ ] No secrets or generated junk committed
+          - [ ] PR body has "Closes #N", summary, test evidence, risks
+        path: references/pr-checklist.md
+      name: implement-issue

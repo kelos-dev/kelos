@@ -1,0 +1,4 @@
+- [ ] Tests added/updated and passing
+- [ ] No unrelated changes in the diff
+- [ ] No secrets or generated junk committed
+- [ ] PR body has "Closes #N", summary, test evidence, risks

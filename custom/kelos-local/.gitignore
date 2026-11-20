@@ -1,0 +1,6 @@
+secrets/*.env
+!secrets/*.env.example
+runs/
+secrets/*.token
+config.mk
+manifests/workspace.yaml

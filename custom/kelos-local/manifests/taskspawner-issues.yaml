@@ -1,0 +1,66 @@
+# Comment "/kelos go" on a GitHub issue -> agent implements it, opens a PR,
+# and Kelos posts status back on the same issue. Polling-based: no tunnel needed.
+apiVersion: kelos.dev/v1alpha2
+kind: TaskSpawner
+metadata:
+  name: issue-agent
+spec:
+  when:
+    githubIssues:
+      state: open
+      pollInterval: 1m              # lower = faster pickup, more API calls
+      commentPolicy:
+        triggerComment: "/kelos go"
+        excludeComments: ["/kelos stop"]
+        minimumPermission: write    # only repo collaborators/owner can trigger
+      reporting:
+        comments:
+          mode: Sticky              # one status comment per issue, updated in place
+  taskTemplate:
+    worker:
+      type: claude-code
+      credentials:
+        type: none                  # Bedrock: no built-in Anthropic credential
+      # Bedrock inference-profile ID. List yours: aws bedrock list-inference-profiles --region <r>
+      model: us.anthropic.claude-sonnet-5-5
+      podOverrides:
+        env:
+          - { name: CLAUDE_CODE_USE_BEDROCK, value: "1" }
+          - { name: DOTNET_SYSTEM_GLOBALIZATION_INVARIANT, value: "1" }
+          - { name: DOTNET_ROOT, value: "/tmp/dotnet" }
+          - { name: DOTNET_CLI_TELEMETRY_OPTOUT, value: "1" }
+          - { name: DOTNET_NOLOGO, value: "1" }
+          - { name: ANTHROPIC_DEFAULT_HAIKU_MODEL, value: "us.anthropic.claude-haiku-5-5" }   # small/background model
+          - name: AWS_REGION
+            valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_REGION } }
+          - name: AWS_ACCESS_KEY_ID
+            valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_ACCESS_KEY_ID } }
+          - name: AWS_SECRET_ACCESS_KEY
+            valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_SECRET_ACCESS_KEY } }
+          - name: AWS_SESSION_TOKEN          # only present for temporary credentials
+            valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_SESSION_TOKEN, optional: true } }
+      workspaceRef:
+        name: my-workspace
+      agentConfigRefs:
+        - name: team-config      # generic rules, workflow, subagents
+        - name: dotnet-config    # stack notes (order matters: concatenated)
+    branch: "kelos-issue-{{.Number}}"
+    nameTemplate: "issue-{{.Number}}"
+    ttlSecondsAfterFinished: 86400
+    promptTemplate: |
+      Implement a solution for GitHub issue #{{.Number}}: {{.Title}}
+
+      {{.Body}}
+
+      Comments so far:
+      {{.Comments}}
+
+      Requirements:
+      - Follow the workflow in your standing instructions: plan, delegate code to the
+        `implementer` subagent, get `reviewer` to say NO BLOCKERS, then open the PR.
+      - Work on branch {{.Branch}} (already checked out for you).
+      - Commit, push, and open a pull request with `gh pr create`; the PR body
+        must say "Closes #{{.Number}}" and summarise the change and test results.
+      - Do NOT merge the PR or push to the default branch.
+  maxConcurrency: 1                 # one agent at a time; matches the 4 GiB cluster
+  maxTotalTasks: 20                 # lifetime cost cap; raise deliberately

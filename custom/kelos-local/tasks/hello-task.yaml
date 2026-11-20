@@ -1,0 +1,31 @@
+# Applied on demand (`make task`), not part of the base kustomization.
+apiVersion: kelos.dev/v1alpha2
+kind: Task
+metadata:
+  name: hello
+spec:
+  prompt: "Add a hello world program in Python, commit it on a new branch and open a pull request."
+  worker:
+    type: claude-code
+    credentials:
+      type: none                  # Bedrock: no built-in Anthropic credential
+    # Bedrock inference-profile ID. List yours: aws bedrock list-inference-profiles --region <r>
+    model: us.anthropic.claude-sonnet-5-5
+    podOverrides:
+      env:
+        - { name: CLAUDE_CODE_USE_BEDROCK, value: "1" }
+        - { name: DOTNET_SYSTEM_GLOBALIZATION_INVARIANT, value: "1" }
+        - { name: DOTNET_ROOT, value: "/tmp/dotnet" }
+        - { name: DOTNET_CLI_TELEMETRY_OPTOUT, value: "1" }
+        - { name: DOTNET_NOLOGO, value: "1" }
+        - { name: ANTHROPIC_DEFAULT_HAIKU_MODEL, value: "us.anthropic.claude-haiku-5-5" }   # small/background model
+        - name: AWS_REGION
+          valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_REGION } }
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_ACCESS_KEY_ID } }
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_SECRET_ACCESS_KEY } }
+        - name: AWS_SESSION_TOKEN          # only present for temporary credentials
+          valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_SESSION_TOKEN, optional: true } }
+    workspaceRef:
+      name: my-workspace

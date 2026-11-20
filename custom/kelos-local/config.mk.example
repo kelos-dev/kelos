@@ -1,0 +1,6 @@
+# Copy to config.mk (git-ignored) and edit. Keep personal values out of the repo.
+REPO_URL       = https://github.com/<you>/<your-repo>.git
+REPO_REF       = main
+GIT_USER_NAME  = Kelos Agent
+GIT_USER_EMAIL = <id>+<login>@users.noreply.github.com
+# AWS SSO profile used by `make bedrock-sso`:  AWS_PROFILE=<your-sso-profile> make bedrock-sso

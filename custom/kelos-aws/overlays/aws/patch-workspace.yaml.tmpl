@@ -1,0 +1,9 @@
+# The image already contains .NET + ICU, so the per-run SDK download is dropped; keep the git identity.
+- op: replace
+  path: /spec/setupCommand
+  value:
+    - sh
+    - -c
+    - |
+      git config user.name "@GIT_USER_NAME@"
+      git config user.email "@GIT_USER_EMAIL@"

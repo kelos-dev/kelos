@@ -1,0 +1,5 @@
+region       = "us-east-1"
+cluster_name = "kelos"
+# endpoint_public_access_cidrs = ["203.0.113.4/32"]
+# monthly_budget_usd = 150
+# budget_email       = "you@example.com"

@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: default
+resources:
+  - ../../../kelos-local/manifests   # needs: make -C ../kelos-local workspace (rendered, git-ignored)
+  - serviceaccount.yaml              # rendered from serviceaccount.yaml.tmpl
+patches:
+  - path: patch-spawner.yaml         # rendered from patch-spawner.yaml.tmpl
+    target: { kind: TaskSpawner, name: issue-agent }
+  - path: patch-workspace.yaml       # rendered from patch-workspace.yaml.tmpl
+    target: { kind: Workspace, name: my-workspace }

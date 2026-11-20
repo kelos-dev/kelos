@@ -1,0 +1,18 @@
+# JSON6902 patch: Bedrock through IRSA (no stored AWS keys), ECR image, resources, concurrency.
+- op: replace
+  path: /spec/taskTemplate/worker/podOverrides
+  value:
+    serviceAccountName: @SERVICE_ACCOUNT@
+    resources:
+      requests: { cpu: "1", memory: 4Gi }
+      limits: { memory: 8Gi }
+    env:
+      - { name: CLAUDE_CODE_USE_BEDROCK, value: "1" }
+      - { name: AWS_REGION, value: "@AWS_REGION@" }
+      - { name: ANTHROPIC_DEFAULT_HAIKU_MODEL, value: "us.anthropic.claude-haiku-5-5" }
+- op: add
+  path: /spec/taskTemplate/worker/image
+  value: @ECR_IMAGE@
+- op: replace
+  path: /spec/maxConcurrency
+  value: @MAX_CONCURRENCY@

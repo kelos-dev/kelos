@@ -10,6 +10,7 @@ const (
 	EventHistoryEnd         = "history.end"
 	EventPromptSuggestion   = "prompt.suggestion"
 	EventPrompts            = "prompts"
+	EventSearch             = "search"
 	EventSubsessions        = "subsessions"
 	EventRuntimeStatus      = "runtime.status"
 	EventRequestAccepted    = "request.accepted"

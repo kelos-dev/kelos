@@ -76,6 +76,8 @@
         overviewView: document.querySelector('#overview-view'),
         sessionsView: document.querySelector('#sessions-view'),
         resourcesView: document.querySelector('#resources-view'),
+        sessionSearchForm: document.querySelector('#session-search-form'),
+        sessionSearchInput: document.querySelector('#session-search'),
         sessionSidebar: document.querySelector('#session-sidebar'),
         summaryGrid: document.querySelector('#resource-summary-grid'),
         recentResources: document.querySelector('#recent-resources'),
@@ -292,6 +294,7 @@
         namespaces: [],
         namespaceGeneration: 0,
         namespaceRefresh: null,
+        sessionSearch: null,
         sessionListGeneration: 0,
         options: { credentials: [], workspaces: [], agentConfigs: [], sessions: [] },
         selectedAgentConfigs: [],
@@ -3234,12 +3237,118 @@ ${specs[collection.resource]}`;
         link.title = checks ? `${pullRequest.url} · ${checks.label}` : pullRequest.url;
         return link;
     }
+    function clearSessionSearch() {
+        const search = state.sessionSearch;
+        if (!search)
+            return;
+        state.sessionSearch = null;
+        for (const socket of search.sockets)
+            socket.close();
+        renderSessions();
+    }
+    async function searchSessionMessages(session, query, search) {
+        const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const socket = new WebSocket(`${protocol}//${location.host}/api/sessions/${encodeURIComponent(session.namespace)}/${encodeURIComponent(session.name)}/connect`);
+        search.sockets.add(socket);
+        let timeout;
+        try {
+            return await new Promise((resolve, reject) => {
+                timeout = window.setTimeout(reject, 15000);
+                socket.onopen = () => socket.send(JSON.stringify({ type: 'search', text: query }));
+                socket.onmessage = event => {
+                    try {
+                        const response = JSON.parse(event.data);
+                        if (response.type === 'search')
+                            resolve(response.subsessions || []);
+                        else
+                            reject();
+                    }
+                    catch (error) {
+                        reject(error);
+                    }
+                };
+                socket.onerror = socket.onclose = reject;
+            });
+        }
+        finally {
+            window.clearTimeout(timeout);
+            search.sockets.delete(socket);
+            socket.close();
+        }
+    }
+    async function searchSessions() {
+        clearSessionSearch();
+        const query = elements.sessionSearchInput.value.trim().toLowerCase();
+        if (!query)
+            return;
+        const search = { sockets: new Set(), matches: new Map(), pending: true, unavailable: 0 };
+        state.sessionSearch = search;
+        const ready = [];
+        for (const session of state.sessions) {
+            if ([session.name, sessionDisplayName(session)].some(name => name.toLowerCase().includes(query))) {
+                search.matches.set(sessionViewKey(session), [{ id: '', name: 'Main conversation' }]);
+            }
+            if (session.phase === 'Ready' && !session.resetting)
+                ready.push(session);
+            else
+                search.unavailable++;
+        }
+        renderSessions();
+        const queue = ready.values();
+        async function worker() {
+            for (const session of queue) {
+                if (state.sessionSearch !== search)
+                    return;
+                try {
+                    const matches = await searchSessionMessages(session, query, search);
+                    const key = sessionViewKey(session);
+                    const nameMatch = search.matches.get(key) || [];
+                    search.matches.set(key, [...nameMatch, ...matches.filter(match => match.id || !nameMatch.length)]);
+                }
+                catch {
+                    search.unavailable++;
+                }
+                if (state.sessionSearch === search)
+                    renderSessions();
+            }
+        }
+        await Promise.all(Array.from({ length: Math.min(3, ready.length) }, worker));
+        if (state.sessionSearch !== search)
+            return;
+        search.pending = false;
+        renderSessions();
+    }
+    function renderSessionSearch(search) {
+        let count = 0;
+        for (const session of state.sessions) {
+            for (const match of search.matches.get(sessionViewKey(session)) || []) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'session-search-result';
+                button.textContent = sessionDisplayName(session) + (match.id ? ` · ${match.name}` : '');
+                button.addEventListener('click', () => selectSession(session, true, { subsessionID: match.id }));
+                elements.list.append(button);
+                count++;
+            }
+        }
+        const status = document.createElement('div');
+        status.className = 'sidebar-empty';
+        status.textContent = search.pending ? 'Searching…' : count ? `${count} matching conversation${count === 1 ? '' : 's'}.` : 'No matches found.';
+        if (search.unavailable)
+            status.textContent += ` Message history unavailable for ${search.unavailable} session${search.unavailable === 1 ? '' : 's'}.`;
+        elements.list.append(status);
+    }
     function renderSessions() {
         renderSessionAttentionCount();
         scheduleCompletionRead();
         if (state.sessionActionKey)
             state.sessionActionTrigger = null;
         elements.list.replaceChildren();
+        if (state.sessionSearch) {
+            renderSessionSearch(state.sessionSearch);
+            syncSessionActionsMenu();
+            return;
+        }
         if (!state.sessions.length) {
             const empty = document.createElement('div');
             empty.className = 'sidebar-empty';
@@ -4067,6 +4176,8 @@ spec:
         state.namespace = namespace;
         if (state.consoleView === 'resource')
             setConsoleView('resources', { updateLocation: false });
+        clearSessionSearch();
+        elements.sessionSearchInput.value = '';
         state.namespaceGeneration += 1;
         state.adminGeneration += 1;
         state.memberGeneration += 1;
@@ -7937,6 +8048,11 @@ spec:
         elements.resourceStatus.value = '';
         renderResources();
     });
+    elements.sessionSearchForm.addEventListener('submit', event => {
+        event.preventDefault();
+        void searchSessions();
+    });
+    elements.sessionSearchInput.addEventListener('input', clearSessionSearch);
     elements.resourceSearch.addEventListener('input', renderResources);
     elements.backToResources.addEventListener('click', event => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)

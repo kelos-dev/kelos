@@ -436,6 +436,12 @@ The workspace, transcripts, and pending shell results are retained. A waiting
 `/loop` schedule allows the restart to proceed. Claude Code's native persistence
 settings determine whether the schedule resumes.
 
+In the console’s **Sessions** sidebar, enter part of a name or message and select
+**Search**. Search matches session names in the current namespace and checks
+ready sessions for matching subsession names and retained user or assistant
+messages. Matching is case-insensitive. Select a result to open its conversation.
+The sidebar reports how many sessions had unavailable message history.
+
 In a connected console Session, select **Prompt history** beside the attachment
 button inside the composer to browse prompts newest first and load earlier pages.
 **Jump to message** navigates to that prompt in the conversation, loading earlier

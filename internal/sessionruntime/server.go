@@ -1902,6 +1902,12 @@ func (s *Server) handleClient(ctx context.Context, connection net.Conn, decoder 
 			if !sent {
 				return
 			}
+		case "search":
+			select {
+			case out <- s.searchConversations(request.RequestID, request.Text):
+			case <-connectionCtx.Done():
+				return
+			}
 		case "prompts":
 			event, err := s.loadPrompts(request.RequestID, request.HistoryCursor)
 			if err != nil {

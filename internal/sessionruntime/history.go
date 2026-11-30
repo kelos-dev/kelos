@@ -53,6 +53,10 @@ type historyPendingEvent struct {
 // projectHistory converts provider event streams into replayable display items
 // and separates live conversation state from transcript page boundaries.
 func projectHistory(source []Event) ([]historyItem, HistoryState, []Event) {
+	return projectHistoryWithMessageLimit(source, maxHistoryMessageBytes)
+}
+
+func projectHistoryWithMessageLimit(source []Event, messageLimit int) ([]historyItem, HistoryState, []Event) {
 	events := make([]Event, len(source))
 	copy(events, source)
 	for index := range events {
@@ -126,7 +130,7 @@ func projectHistory(source []Event) ([]historyItem, HistoryState, []Event) {
 		if turn.user != nil && !turn.started && turn.activityEventID == 0 && !turn.completed && turn.userEventID >= pendingEventID {
 			pending = &HistoryPendingTurn{
 				TurnID:      turnID,
-				Text:        boundedHistoryText(turn.user.Text, maxHistoryMessageBytes),
+				Text:        boundedHistoryText(turn.user.Text, messageLimit),
 				Revision:    max(1, turn.user.Revision),
 				Attachments: turn.user.Attachments,
 			}
@@ -182,7 +186,7 @@ func projectHistory(source []Event) ([]historyItem, HistoryState, []Event) {
 				if event.Type == EventUserMessageUpdated {
 					continue
 				}
-				event.Text = boundedHistoryText(event.Text, maxHistoryMessageBytes)
+				event.Text = boundedHistoryText(event.Text, messageLimit)
 				addItem(event.ID, event.ID, normalizedHistoryEvent(event))
 				continue
 			}
@@ -193,14 +197,14 @@ func projectHistory(source []Event) ([]historyItem, HistoryState, []Event) {
 			latest := *turn.user
 			latest.ID = event.ID
 			latest.Type = EventUserMessage
-			latest.Text = boundedHistoryText(latest.Text, maxHistoryMessageBytes)
+			latest.Text = boundedHistoryText(latest.Text, messageLimit)
 			addItem(event.ID, event.ID, normalizedHistoryEvent(latest))
 		case EventAssistantDelta:
 			assistant := assistants[event.TurnID]
 			if assistant.firstEventID == 0 {
 				assistant.firstEventID = event.ID
 				assistant.event = event
-				assistant.text = newHistoryTextBuffer(maxHistoryMessageBytes)
+				assistant.text = newHistoryTextBuffer(messageLimit)
 			}
 			assistant.lastEventID = event.ID
 			assistant.event.ID = event.ID
@@ -210,7 +214,7 @@ func projectHistory(source []Event) ([]historyItem, HistoryState, []Event) {
 			assistant, exists := assistants[event.TurnID]
 			if exists {
 				if event.Text != "" {
-					assistant.finalText = boundedHistoryText(event.Text, maxHistoryMessageBytes)
+					assistant.finalText = boundedHistoryText(event.Text, messageLimit)
 				}
 				assistant.event.ID = event.ID
 				assistant.lastEventID = event.ID
@@ -219,7 +223,7 @@ func projectHistory(source []Event) ([]historyItem, HistoryState, []Event) {
 				continue
 			}
 			if event.Text != "" {
-				event.Text = boundedHistoryText(event.Text, maxHistoryMessageBytes)
+				event.Text = boundedHistoryText(event.Text, messageLimit)
 				addItem(event.ID, event.ID, normalizedHistoryEvent(event))
 			}
 		case EventToolStarted:

@@ -120,7 +120,7 @@ function applicationSlice(start, end) {
 }
 
 vm.runInThisContext(applicationSlice('function errorMessage', 'function requireElements'), {filename: 'app.js'});
-vm.runInThisContext(applicationSlice('function sessionKey', 'function sessionViewKey'), {filename: 'app.js'});
+vm.runInThisContext(applicationSlice('function sessionKey', 'function selectedSubsession'), {filename: 'app.js'});
 vm.runInThisContext(applicationSlice('function createSessionListItem', 'function sectionLabel'), {filename: 'app.js'});
 vm.runInThisContext(applicationSlice('async function requestSessionLifecycleAction', 'function createWelcome'), {filename: 'app.js'});
 vm.runInThisContext(applicationSlice('function closeSessionSectionEditor', 'function renderSelectedSessionSection'), {filename: 'app.js'});
@@ -438,6 +438,43 @@ async function testTouchActionRunsBeforeMenuCloses() {
   assert.equal(elements.sessionActionsMenu.hidden, true);
 }
 
+async function testSearchOpensMatchingConversation() {
+  resetHarness();
+  vm.runInThisContext(applicationSlice('function clearSessionSearch', 'function renderSessions'));
+  const ready = {namespace: 'team', name: 'worker', phase: 'Ready'};
+  state.sessions = [ready, {namespace: 'team', name: 'paused', displayName: 'Release planning', phase: 'Suspended'}];
+  elements.sessionSearchInput = {value: ' Release '};
+  global.location = {protocol: 'https:', host: 'console.example'};
+  global.window.clearTimeout = clearTimeout;
+  const requests = [];
+  global.WebSocket = class {
+    constructor(url) {
+      this.url = url;
+      queueMicrotask(() => this.onopen());
+    }
+    send(body) {
+      requests.push([this.url, JSON.parse(body)]);
+      this.onmessage({data: JSON.stringify({type: 'search', subsessions: [{id: 'child', name: 'Design'}]})});
+    }
+    close() {}
+  };
+  global.renderSessions = () => {
+    elements.list.replaceChildren();
+    if (state.sessionSearch) renderSessionSearch(state.sessionSearch);
+  };
+  await searchSessions();
+  assert.deepEqual(requests, [['wss://console.example/api/sessions/team/worker/connect', {type: 'search', text: 'release'}]]);
+  assert.deepEqual(elements.list.children.map(node => node.textContent), [
+    'worker · Design', 'Release planning', '2 matching conversations. Message history unavailable for 1 session.',
+  ]);
+  let opened;
+  global.selectSession = (...args) => { opened = args; };
+  await elements.list.children[0].dispatch('click');
+  assert.deepEqual(opened, [ready, true, {subsessionID: 'child'}]);
+  clearSessionSearch();
+  assert.equal(state.sessionSearch, null);
+}
+
 function testSectionActionOpensTouchEditorForTargetSession() {
   resetHarness();
   const selected = {namespace: 'default', name: 'selected', provider: 'codex'};
@@ -489,5 +526,8 @@ testEverySessionRowHasActionsMenu()
   .then(() => {
     testMenuClosesWhenFocusLeaves();
     testSectionActionOpensTouchEditorForTargetSession();
+  })
+  .then(testSearchOpensMatchingConversation)
+  .then(() => {
     process.stdout.write('Session actions tests passed\n');
   });

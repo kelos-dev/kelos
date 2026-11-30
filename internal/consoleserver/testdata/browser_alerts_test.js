@@ -80,7 +80,7 @@ function harness(shared = {}) {
       browserAlerts: {}, browserAlertsTest: {}, browserAlertsStatus: {}, browserAlertsDescription: {}, messages: {hidden: false},
       memberDialog: {close() {}}, memberList: {replaceChildren() {}}, memberGroups: {replaceChildren() {}}, memberError: {},
       adminEditor: {close() {}}, adminCollections: {replaceChildren() {}},
-      activeNamespace: {}, namespace: {}, namespaceLabels: [], yaml: {},
+      sessionSearchInput: {}, activeNamespace: {}, namespace: {}, namespaceLabels: [], yaml: {},
     },
     state: {
       selected: session, sessions: [session], namespace: 'team', namespaceGeneration: 0, sessionListGeneration: 0,
@@ -105,6 +105,7 @@ function harness(shared = {}) {
     ['const browserAlertsStorageKey', 'const allResourceKind'],
     ['function sessionKey', 'function moveChildren'],
     ['async function loadSessions', 'async function loadIdentity'],
+    ['function clearSessionSearch', 'async function searchSessionMessages'],
     ['async function switchNamespace', 'function addOption'],
   ]) vm.runInContext(slice(start, end), context);
   const flush = () => vm.runInContext('browserNotificationQueue', context);

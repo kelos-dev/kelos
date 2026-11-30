@@ -416,8 +416,8 @@ request. With a persistent workspace (`Session.spec.volumeClaimTemplate`), the
 suggestion also survives Pod replacement. Starting a turn, disabling suggestions,
 or resetting the workspace clears it.
 
-Claude Code chooses when to generate a suggestion. In a connected Codex or OpenCode Session,
-Kelos asks the session model for a short follow-up using the completed turn’s context.
+Claude Code chooses when to generate a suggestion. When suggestions are enabled, Codex and OpenCode
+Sessions request a short follow-up after a successful agent turn, even when no client is connected.
 OpenCode suggestion requests cannot run tools and do not appear in the conversation history.
 These background requests count toward provider usage.
 When there is no suggestion, the empty Codex composer shows “Ask Codex to do anything”.

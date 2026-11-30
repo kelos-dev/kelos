@@ -199,26 +199,13 @@ func TestOpenCodePromptSuggestion(t *testing.T) {
 				defer journal.Close()
 				config := Config{AgentType: "opencode", StateDir: dir, WorkingDir: dir, PromptSuggestions: true}
 				initial := NewServer(config, journal, provider)
-				_, events, _, unsubscribe := journal.Subscribe(0)
-				defer unsubscribe()
 				provider.handleSessionStatus(json.RawMessage(`{"sessionID":"ses-root","status":{"type":"busy"}}`))
 				provider.handleSessionIdle(json.RawMessage(`{"sessionID":"ses-root"}`))
 				provider.handleSessionStatus(json.RawMessage(`{"sessionID":"ses-fork","status":{"type":"busy"}}`))
 				provider.handleSessionIdle(json.RawMessage(`{"sessionID":"ses-fork"}`))
-				var event Event
-				for _, want := range []string{EventTurnStarted, EventTurnCompleted, EventPromptSuggestion} {
-					select {
-					case event = <-events:
-						if event.Type != want || event.TurnID != "turn-1" {
-							t.Fatalf("expected %s for turn-1, got %#v", want, event)
-						}
-					case <-time.After(5 * time.Second):
-						t.Fatalf("missing %s", want)
-					}
-				}
-				suggestion := event
-				if suggestion.Text != "Run the tests" {
-					t.Fatalf("suggestion = %q", suggestion.Text)
+				suggestion := waitForSavedSuggestion(t, journal)
+				if suggestion.TurnID != "turn-1" || suggestion.Text != "Run the tests" {
+					t.Fatalf("suggestion = %#v", suggestion)
 				}
 				bounds, history := journal.SnapshotWithBounds()
 				for _, event := range history {

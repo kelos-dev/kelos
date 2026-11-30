@@ -220,7 +220,7 @@ func (s *sessionEvents) completeLocked(turn *sessionTurn, status, message string
 		turn.sink.Emit(Event{Type: EventTurnCompleted, Status: status})
 		if status == "completed" && turn.kind != sessionCommandShell {
 			s.suggestionTurnID = turn.sink.turnID
-			if turn.suggestionContextID != "" && s.server.suggestionsEnabled() && s.server.journal.hasSubscribers() {
+			if turn.suggestionContextID != "" && s.server.suggestionsEnabled() {
 				if provider, ok := s.server.provider.(promptSuggestionProvider); ok {
 					go s.suggestPrompt(provider, turn.suggestionContextID, turn.sink.turnID)
 				}

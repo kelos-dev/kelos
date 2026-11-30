@@ -281,12 +281,6 @@ func (j *Journal) Append(event Event) error {
 	return nil
 }
 
-func (j *Journal) hasSubscribers() bool {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return len(j.subscribers) != 0
-}
-
 func (j *Journal) broadcastLocked(event Event) {
 	for id, subscriber := range j.subscribers {
 		select {

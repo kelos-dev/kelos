@@ -212,16 +212,39 @@ func TestCodexSamplesCompletedTurnForConnectedClients(t *testing.T) {
 	}
 }
 
-func TestSessionRestoresPromptSuggestionWithoutSampling(t *testing.T) {
+func waitForSavedSuggestion(t *testing.T, journal *Journal) Event {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		journal.mu.Lock()
+		suggestion := journal.promptSuggestion
+		journal.mu.Unlock()
+		if suggestion.Text != "" {
+			return suggestion
+		}
+		select {
+		case <-deadline:
+			t.Fatal("No prompt suggestion saved")
+		case <-tick.C:
+		}
+	}
+}
+
+func TestCodexRestoresUnattendedPromptSuggestionWithoutResampling(t *testing.T) {
 	dir := t.TempDir()
 	journal, err := OpenJournal(filepath.Join(dir, journalFileName))
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial := NewServer(Config{PromptSuggestions: true}, journal, nil)
-	initial.events.Emit(Event{Type: EventTurnStarted})
-	initial.events.Emit(Event{Type: EventTurnCompleted, Status: "completed"})
-	initial.events.suggestPrompt(promptSampleFunc(func(string) string { return "Run the tests" }), "native-1", "turn-1")
+	stdin := &channelWriteCloser{writes: make(chan []byte, 1)}
+	codex := &CodexProvider{ctx: t.Context(), threadID: "root", stdin: stdin, pending: map[string]chan codexResponse{}}
+	initial := NewServer(Config{AgentType: "codex", PromptSuggestions: true}, journal, codex)
+	codex.handleNotification("turn/started", json.RawMessage(`{"threadId":"root","turn":{"id":"native-1"}}`))
+	codex.handleNotification("turn/completed", json.RawMessage(`{"threadId":"root","turn":{"id":"native-1","status":"completed"}}`))
+	replyToCodexRequest(t, codex, stdin, "thread/sample", `{"sourceTurnId":"native-1","text":"Run the tests"}`)
+	waitForSavedSuggestion(t, journal)
 
 	bounds, _ := journal.SnapshotWithBounds()
 	initial.events.close()
@@ -373,33 +396,20 @@ func TestSessionDropsPromptSampleWhenDisabled(t *testing.T) {
 	}
 }
 
-func TestCodexSkipsSampling(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		enabled   bool
-		connected bool
-	}{
-		{name: "unattended", enabled: true},
-		{name: "disabled with attached client", connected: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stdin := &channelWriteCloser{writes: make(chan []byte, 1)}
-			provider := &CodexProvider{ctx: t.Context(), threadID: "root", stdin: stdin, pending: map[string]chan codexResponse{}}
-			journal := NewJournal()
-			defer journal.Close()
-			NewServer(Config{PromptSuggestions: tc.enabled}, journal, provider)
-			if tc.connected {
-				_, _, _, unsubscribe := journal.Subscribe(0)
-				defer unsubscribe()
-			}
-			provider.handleNotification("turn/started", json.RawMessage(`{"threadId":"root","turn":{"id":"native-1"}}`))
-			provider.handleNotification("turn/completed", json.RawMessage(`{"threadId":"root","turn":{"id":"native-1","status":"completed"}}`))
-			select {
-			case <-stdin.writes:
-				t.Fatal("Codex turn triggered an unexpected sample request")
-			case <-time.After(100 * time.Millisecond):
-			}
-		})
+func TestCodexSkipsSamplingWhenDisabled(t *testing.T) {
+	stdin := &channelWriteCloser{writes: make(chan []byte, 1)}
+	provider := &CodexProvider{ctx: t.Context(), threadID: "root", stdin: stdin, pending: map[string]chan codexResponse{}}
+	journal := NewJournal()
+	defer journal.Close()
+	NewServer(Config{}, journal, provider)
+	_, _, _, unsubscribe := journal.Subscribe(0)
+	defer unsubscribe()
+	provider.handleNotification("turn/started", json.RawMessage(`{"threadId":"root","turn":{"id":"native-1"}}`))
+	provider.handleNotification("turn/completed", json.RawMessage(`{"threadId":"root","turn":{"id":"native-1","status":"completed"}}`))
+	select {
+	case <-stdin.writes:
+		t.Fatal("Codex turn triggered an unexpected sample request")
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 

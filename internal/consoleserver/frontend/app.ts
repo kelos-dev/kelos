@@ -5317,7 +5317,7 @@ function appendLink(parent, href, label, depth, scanBudget) {
   link.href = url.href;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
-  appendInlineMarkdown(link, label, depth + 1, false, scanBudget);
+  appendInlineMarkdown(link, label, '', depth + 1, false, scanBudget);
   parent.append(link);
   return true;
 }
@@ -5579,7 +5579,35 @@ interface InlineScanBudget {
   exhausted: boolean;
 }
 
-function appendInlineMarkdown(parent: ParentNode, value: string, depth = 0, allowLinks = true, budget: InlineScanBudget | null = null) {
+function appendWorkspaceImage(parent: ParentNode, base: string, href: string, label: string) {
+  if (!base || !/\.(?:png|jpe?g)$/i.test(href) || /^(?:[a-z][a-z0-9+.-]*:|\/\/)|[?#\\]/i.test(href)) return false;
+  let url: string;
+  try {
+    url = base + encodeURIComponent(decodeURIComponent(href));
+  } catch {
+    return false;
+  }
+  const link = document.createElement('a');
+  link.href = url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  const image = document.createElement('img');
+  image.className = 'workspace-image';
+  image.loading = 'lazy';
+  image.alt = label || href;
+  image.src = url;
+  const pinToBottom = state.replayingHistory ? state.pinHistoryToBottom : messagesNearBottom();
+  image.addEventListener('load', () => {
+    if (!elements.messages.contains(image)) return;
+    if (pinToBottom) scheduleBottomAnchor();
+    updateJumpToLatest();
+  });
+  link.append(image);
+  parent.append(link);
+  return true;
+}
+
+function appendInlineMarkdown(parent: ParentNode, value: string, imageBase = '', depth = 0, allowLinks = true, budget: InlineScanBudget | null = null) {
   if (depth > 20) {
     parent.append(document.createTextNode(value));
     return;
@@ -5633,12 +5661,14 @@ function appendInlineMarkdown(parent: ParentNode, value: string, depth = 0, allo
       continue;
     }
 
-    if (allowLinks && value[index] === '[' && value[index - 1] !== '!') {
-      const markdownLink = findMarkdownLink(value, index, scanBudget);
+    const imageMarker = value.startsWith('![', index);
+    if (allowLinks && ((imageBase && imageMarker) || (value[index] === '[' && value[index - 1] !== '!'))) {
+      const markdownLink = findMarkdownLink(value, imageMarker ? index + 1 : index, scanBudget);
       if (scanBudget.exhausted) break;
       if (markdownLink) {
         const holder = document.createDocumentFragment();
-        if (appendLink(holder, markdownLink.href, markdownLink.label, depth, scanBudget)) {
+        if (appendWorkspaceImage(holder, imageBase, markdownLink.href, markdownLink.label) ||
+          (!imageMarker && appendLink(holder, markdownLink.href, markdownLink.label, depth, scanBudget))) {
           appendTextBefore(index);
           parent.append(holder);
           index = markdownLink.end;
@@ -5679,7 +5709,7 @@ function appendInlineMarkdown(parent: ParentNode, value: string, depth = 0, allo
         contentParent.append(nested);
         contentParent = nested;
       }
-      appendInlineMarkdown(contentParent, value.slice(index + marker.length, closing), depth + 1, allowLinks, scanBudget);
+      appendInlineMarkdown(contentParent, value.slice(index + marker.length, closing), imageBase, depth + 1, allowLinks, scanBudget);
       parent.append(element);
       index = closing + marker.length;
       textStart = index;
@@ -5840,7 +5870,7 @@ function matchTable(lines: string[], index: number) {
   return {headers, alignments, rows, next, oversized};
 }
 
-function appendTable(parent, tableData) {
+function appendTable(parent, tableData, imageBase) {
   const container = document.createElement('div');
   container.className = 'markdown-table-container';
   const table = document.createElement('table');
@@ -5850,7 +5880,7 @@ function appendTable(parent, tableData) {
   tableData.headers.forEach((value, index) => {
     const header = document.createElement('th');
     if (tableData.alignments[index]) header.className = `table-align-${tableData.alignments[index]}`;
-    appendInlineMarkdown(header, value);
+    appendInlineMarkdown(header, value, imageBase);
     headerRow.append(header);
   });
   head.append(headerRow);
@@ -5863,7 +5893,7 @@ function appendTable(parent, tableData) {
       row.forEach((value, index) => {
         const cell = document.createElement('td');
         if (tableData.alignments[index]) cell.className = `table-align-${tableData.alignments[index]}`;
-        appendInlineMarkdown(cell, value);
+        appendInlineMarkdown(cell, value, imageBase);
         tableRow.append(cell);
       });
       body.append(tableRow);
@@ -5880,7 +5910,7 @@ function startsMarkdownBlock(line) {
     /^ {0,3}>/.test(line) || Boolean(matchListItem(line)) || /^( {4}|\t)/.test(line) || isHorizontalRule(line);
 }
 
-function appendMarkdownBlocks(parent: ParentNode, value: string, depth = 0) {
+function appendMarkdownBlocks(parent: ParentNode, value: string, imageBase: string, depth = 0) {
   const lines = value.replace(/\r\n?/g, '\n').split('\n');
   let index = 0;
 
@@ -5918,7 +5948,7 @@ function appendMarkdownBlocks(parent: ParentNode, value: string, depth = 0) {
     if (heading) {
       const element = document.createElement(`h${heading[1].length}`);
       const headingText = (heading[2] || '').replace(/[\t ]+#+[\t ]*$/, '').trim();
-      appendInlineMarkdown(element, headingText);
+      appendInlineMarkdown(element, headingText, imageBase);
       parent.append(element);
       index++;
       continue;
@@ -5939,8 +5969,8 @@ function appendMarkdownBlocks(parent: ParentNode, value: string, depth = 0) {
         index++;
       }
       const blockquote = document.createElement('blockquote');
-      if (depth < 20) appendMarkdownBlocks(blockquote, quoteLines.join('\n'), depth + 1);
-      else appendInlineMarkdown(blockquote, quoteLines.join('\n'), depth + 1);
+      if (depth < 20) appendMarkdownBlocks(blockquote, quoteLines.join('\n'), imageBase, depth + 1);
+      else appendInlineMarkdown(blockquote, quoteLines.join('\n'), imageBase, depth + 1);
       parent.append(blockquote);
       continue;
     }
@@ -5973,8 +6003,8 @@ function appendMarkdownBlocks(parent: ParentNode, value: string, depth = 0) {
           listItem.append(checkbox);
           itemLines[0] = task[2];
         }
-        if (depth < 20) appendMarkdownBlocks(listItem, itemLines.join('\n'), depth + 1);
-        else appendInlineMarkdown(listItem, itemLines.join('\n'), depth + 1);
+        if (depth < 20) appendMarkdownBlocks(listItem, itemLines.join('\n'), imageBase, depth + 1);
+        else appendInlineMarkdown(listItem, itemLines.join('\n'), imageBase, depth + 1);
         list.append(listItem);
       }
       parent.append(list);
@@ -5988,7 +6018,7 @@ function appendMarkdownBlocks(parent: ParentNode, value: string, depth = 0) {
         paragraph.textContent = lines.slice(index, table.next).join('\n');
         parent.append(paragraph);
       } else {
-        appendTable(parent, table);
+        appendTable(parent, table, imageBase);
       }
       index = table.next;
       continue;
@@ -6001,7 +6031,7 @@ function appendMarkdownBlocks(parent: ParentNode, value: string, depth = 0) {
       index++;
     }
     const paragraph = document.createElement('p');
-    appendInlineMarkdown(paragraph, paragraphLines.join('\n'));
+    appendInlineMarkdown(paragraph, paragraphLines.join('\n'), imageBase);
     parent.append(paragraph);
   }
 }
@@ -6038,9 +6068,9 @@ function reconcileMarkdownChildren(parent: Node, rendered: Node) {
   for (const current of currentChildren.slice(renderedChildren.length)) parent.removeChild(current);
 }
 
-function renderMessageMarkdown(element, text) {
+function renderMessageMarkdown(element, text, imageBase = '') {
   const fragment = document.createDocumentFragment();
-  appendMarkdownBlocks(fragment, text || '');
+  appendMarkdownBlocks(fragment, text || '', imageBase);
 
   reconcileMarkdownChildren(element, fragment);
   renderMermaidBlocks(element);
@@ -6836,19 +6866,23 @@ function endAssistantSegment(turnID) {
 
 const pendingAssistantRenders = new WeakMap<HTMLElement, {text: string; frame: number}>();
 
-function renderAssistantMarkdown(bubble: HTMLElement, text: string) {
+function renderAssistantMarkdown(bubble: HTMLElement, text: string, imageBase = '') {
   const pending = pendingAssistantRenders.get(bubble);
   if (pending) window.cancelAnimationFrame(pending.frame);
   pendingAssistantRenders.delete(bubble);
   const pinToBottom = elements.messages.contains(bubble) &&
     (state.replayingHistory ? state.pinHistoryToBottom : messagesNearBottom());
-  renderMessageMarkdown(bubble, text);
+  renderMessageMarkdown(bubble, text, imageBase);
   if (pinToBottom) scheduleBottomAnchor();
 }
 
 function finishAssistantMarkdown(bubble: HTMLElement, text: string) {
   bubble.classList.remove('is-streaming');
-  renderAssistantMarkdown(bubble, text);
+  const session = state.selected;
+  const imageBase = session
+    ? `/api/sessions/${encodeURIComponent(session.namespace)}/${encodeURIComponent(session.name)}/workspace-image?path=`
+    : '';
+  renderAssistantMarkdown(bubble, text, imageBase);
 }
 
 function renderAssistantDelta(event) {

@@ -180,9 +180,9 @@ Object.defineProperty(global, 'navigator', {
 global.state = {
   assistantSegmentByTurn: new Map(),
   assistantTextByTurn: new Map(),
-  selected: {provider: 'claude'},
+  selected: {namespace: 'team-a', name: 'chat', provider: 'claude'},
 };
-global.elements = {messages: new TestNode('div')};
+global.elements = {messages: new TestNode('div'), sessionsView: new TestNode('div'), jumpToLatest: new TestNode('button')};
 global.ensureConversation = () => {};
 global.providerInitials = () => 'C';
 global.scrollToBottom = () => {};
@@ -304,7 +304,7 @@ assert.equal(identifiers, '<div><p>assistant_segment_by_turn and foo__bar__baz</
 const malformed = '*a '.repeat(8000);
 const malformedRoot = new TestNode('div');
 const scanBudget = createInlineScanBudget(malformed);
-appendInlineMarkdown(malformedRoot, malformed, 0, true, scanBudget);
+appendInlineMarkdown(malformedRoot, malformed, '', 0, true, scanBudget);
 assert.equal(scanBudget.exhausted, true);
 assert.equal(malformedRoot.textContent, malformed);
 
@@ -312,7 +312,7 @@ const unmatchedBackticks = '`'.repeat(20000);
 const backtickRoot = new TestNode('div');
 const backtickBudget = createInlineScanBudget(unmatchedBackticks);
 const initialBacktickBudget = backtickBudget.remaining;
-appendInlineMarkdown(backtickRoot, unmatchedBackticks, 0, true, backtickBudget);
+appendInlineMarkdown(backtickRoot, unmatchedBackticks, '', 0, true, backtickBudget);
 assert.equal(backtickRoot.textContent, unmatchedBackticks);
 assert.equal(backtickBudget.remaining, initialBacktickBudget - unmatchedBackticks.length);
 
@@ -338,6 +338,31 @@ assert.doesNotMatch(untrusted, /<script|<img|href="javascript:/);
 
 assert.equal(completedAssistantText('complete response', 'retained suffix'), 'complete response');
 assert.equal(completedAssistantText('', 'streamed response'), 'streamed response');
+
+const imageMessage = [
+  '![Chart](<figures/chart 1.png>)',
+  '[Photo](/workspace/repo/photo.JPG)',
+  '![Remote](https://example.com/remote.png)',
+  '`![Example](code.png)`',
+].join('\n');
+assert.doesNotMatch(render(imageMessage), /<img/);
+renderAssistantDelta({turnId: 'images', text: imageMessage});
+flushAnimationFrames();
+assert.equal(elements.messages.querySelector('img'), null);
+renderAssistantMessage({turnId: 'images', text: imageMessage});
+assert.deepEqual(elements.messages.querySelectorAll('img').map(image => [image.alt, image.src]), [
+  ['Chart', '/api/sessions/team-a/chat/workspace-image?path=figures%2Fchart%201.png'],
+  ['Photo', '/api/sessions/team-a/chat/workspace-image?path=%2Fworkspace%2Frepo%2Fphoto.JPG'],
+]);
+const beforeImageLoad = bottomAnchors;
+nearBottom = false;
+elements.messages.querySelector('img').listeners.get('load')();
+assert.equal(bottomAnchors, beforeImageLoad + 1, 'image growth keeps a following reader anchored');
+renderAssistantMessage({turnId: 'reading-history', text: '![Chart](plot.png)'});
+elements.messages.querySelectorAll('img').at(-1).listeners.get('load')();
+assert.equal(bottomAnchors, beforeImageLoad + 1, 'loading an image preserves the position of a reader farther up');
+nearBottom = true;
+elements.messages.replaceChildren();
 
 renderAssistantMessage({turnId: 'completed', text: 'first block'});
 renderAssistantMessage({turnId: 'completed', text: 'second block'});

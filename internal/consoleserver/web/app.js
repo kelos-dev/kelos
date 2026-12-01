@@ -4931,7 +4931,11 @@ spec:
             action = 'interrupt';
         else if (command.kind !== 'message')
             action = command.action.toLowerCase();
-        else if (state.activeTurn || state.pendingMessage)
+        else if (/^\/queue(?:\s|$)/u.test(elements.input.value.trimStart()))
+            action = 'queue';
+        else if (state.activeTurn)
+            action = 'send follow-up';
+        else if (state.pendingMessage)
             action = 'add to pending';
         const actionSymbol = interrupt ? '■' : '↑';
         const buttonLabel = interrupt ? 'Interrupt active work' : command.kind === 'message' ? 'Send message' : command.action;
@@ -6072,7 +6076,9 @@ spec:
         const prompt = state.promptJumpTarget;
         if (!prompt || state.replayingHistory || state.historyPageLoading)
             return;
-        const row = [...elements.messages.querySelectorAll('.event-row.user')].find(row => row.dataset.eventId === String(prompt.id) || (prompt.turnId && row.dataset.turnId === prompt.turnId));
+        const rows = [...elements.messages.querySelectorAll('.event-row.user')];
+        const row = rows.find(row => row.dataset.eventId === String(prompt.id)) ||
+            rows.find(row => prompt.turnId && row.dataset.turnId === prompt.turnId);
         const pending = state.pendingMessage;
         const target = row || (pending && (pending.event.id === prompt.id || (prompt.turnId && pending.event.turnId === prompt.turnId))
             ? pending.item : null);
@@ -6277,6 +6283,10 @@ spec:
                 state.runtimeRecoveryActive = true;
                 renderRecovery(event);
                 break;
+            case 'user.message.steered':
+                endAssistantSegment(event.turnId);
+                renderAcceptedUser(event);
+                break;
             case 'user.message':
                 renderUser(event);
                 break;
@@ -6441,7 +6451,7 @@ spec:
             row.style.animation = 'none';
         if (event.id)
             row.dataset.eventId = String(event.id);
-        if (event.turnId)
+        if (event.turnId && event.type !== 'user.message.steered')
             row.dataset.turnId = event.turnId;
         row.dataset.requestText = event.text || (event.attachments || []).map(attachment => attachment.name).join(', ');
         const message = document.createElement('div');

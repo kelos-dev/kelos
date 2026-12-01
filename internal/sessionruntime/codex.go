@@ -352,6 +352,30 @@ func (p *CodexProvider) StartTurn(ctx context.Context, input TurnInput) error {
 	return p.startTurn(ctx, codexTurnInputItems(input))
 }
 
+func (p *CodexProvider) steer(ctx context.Context, input TurnInput) error {
+	p.activeMu.Lock()
+	turnID := p.activeTurn
+	p.activeMu.Unlock()
+	if turnID == "" {
+		return ErrNoActiveTurn
+	}
+	_, err := p.request(ctx, "turn/steer", map[string]any{
+		"threadId":       p.threadID,
+		"expectedTurnId": turnID,
+		"input":          codexTurnInputItems(input),
+	})
+	var rejection *codexRequestError
+	if errors.As(err, &rejection) && rejection.code == -32600 {
+		switch {
+		case rejection.message == "no active turn to steer",
+			strings.HasPrefix(rejection.message, "expected active turn id `"),
+			rejection.message == "cannot steer a review turn", rejection.message == "cannot steer a compact turn":
+			return ErrNoActiveTurn
+		}
+	}
+	return err
+}
+
 // StartLoop invokes the enabled loop skill through Codex's native skill input.
 func (p *CodexProvider) StartLoop(ctx context.Context, text string) error {
 	p.statusMu.Lock()

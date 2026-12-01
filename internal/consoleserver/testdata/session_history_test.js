@@ -561,10 +561,12 @@ function receiveTranscriptPage(request, events, historyCursor = '') {
 function testPromptJumpToLoadedMessage() {
   for (const prompt of [{id: 7, text: 'repeated text'}, {id: 7, text: '', attachments: [{id: 'file-1', name: 'notes.txt'}]}]) {
     resetHarness();
+    prompt.turnId = 'turn-1';
     const sent = openPromptNavigation([prompt]);
     elements.input.value = 'unsent draft';
     renderAcceptedUser({...prompt, id: 2});
-    renderAcceptedUser(prompt);
+    handleEvent({...prompt, type: 'user.message.steered'});
+    assert.equal(state.pendingMessage, null);
     const rows = elements.messages.querySelectorAll('.event-row.user');
     state.jumpToLatestPending = true;
     state.bottomScrollFrame = window.requestAnimationFrame(() => assert.fail('Jump must cancel bottom anchoring'));
@@ -1102,7 +1104,11 @@ function testComposerLabelsPendingSubmission() {
 
   updateComposerAction();
 
-  assert.equal(elements.composerHint.textContent, 'Enter to add to pending · Shift+Enter for a new line · !COMMAND · /goal · /loop');
+  assert.equal(elements.composerHint.textContent, 'Enter to send follow-up · Shift+Enter for a new line · !COMMAND · /goal · /loop');
+
+  elements.input.value = '/queue run tests';
+  updateComposerAction();
+  assert.equal(elements.composerHint.textContent, 'Enter to queue · Shift+Enter for a new line · !COMMAND · /goal · /loop');
 
   elements.input.value = '/goal pause';
   updateComposerAction();

@@ -15,6 +15,7 @@ const (
 	EventRuntimeStatus      = "runtime.status"
 	EventRequestAccepted    = "request.accepted"
 	EventRuntimeRecovered   = "runtime.recovered"
+	EventUserSteer          = "user.message.steered"
 	EventUserMessage        = "user.message"
 	EventUserMessageUpdated = "user.message.updated"
 	EventUserMessageRemoved = "user.message.removed"

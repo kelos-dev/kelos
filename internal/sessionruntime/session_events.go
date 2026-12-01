@@ -25,6 +25,7 @@ type sessionTurn struct {
 	ctx                 context.Context
 	cancel              context.CancelCauseFunc
 	done                chan struct{}
+	ready               chan struct{}
 	kind                sessionCommandKind
 	completion          *Event
 	stopCancellation    func() bool
@@ -73,10 +74,11 @@ func (s *sessionEvents) begin(ctx context.Context, request turnRequest) (*sessio
 
 func (s *sessionEvents) beginLocked(ctx context.Context, request turnRequest, autonomous bool) *sessionTurn {
 	ctx, cancel := context.WithCancelCause(ctx)
-	turn := &sessionTurn{sink: &turnSink{server: s.server, turnID: request.id}, ctx: ctx, cancel: cancel, done: make(chan struct{}), kind: request.command.kind}
+	turn := &sessionTurn{sink: &turnSink{server: s.server, turnID: request.id}, ctx: ctx, cancel: cancel, done: make(chan struct{}), ready: make(chan struct{}), kind: request.command.kind}
 	s.turn = turn
 	s.suggestionTurnID = ""
 	if autonomous {
+		close(turn.ready)
 		turn.stopCancellation = context.AfterFunc(ctx, func() { s.finish(turn, context.Cause(ctx)) })
 	}
 	s.server.activeMu.Lock()

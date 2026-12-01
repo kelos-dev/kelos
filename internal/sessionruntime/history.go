@@ -181,6 +181,9 @@ func projectHistoryWithMessageLimit(source []Event, messageLimit int) ([]history
 		}
 
 		switch event.Type {
+		case EventUserSteer:
+			event.Text = boundedHistoryText(event.Text, messageLimit)
+			addItem(event.ID, event.ID, normalizedHistoryEvent(event))
 		case EventUserMessage, EventUserMessageUpdated:
 			if event.TurnID == "" {
 				if event.Type == EventUserMessageUpdated {

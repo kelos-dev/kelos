@@ -696,10 +696,16 @@ Web messages render safe Markdown: paragraphs and headings; emphasis,
 strong text, strikethrough, and inline code; ordered, unordered, and task lists;
 blockquotes and horizontal rules; HTTP(S) links; fenced or indented code blocks;
 and pipe tables with optional column alignment. The renderer does not
-interpret raw HTML or load embedded images. Fenced code may include a language
+interpret raw HTML or load external images. Fenced code may include a language
 label, each code block has a copy control, and wide tables and long code lines
 scroll horizontally. Tables that would render more than 10,000 cells remain
 plain text.
+
+Completed assistant messages preview workspace PNG and JPEG files inline. The
+agent can use `![Plot](figures/plot.png)` or `[Plot](figures/plot.png)`. Paths
+can be relative to the Session working directory or absolute paths inside it.
+Click a preview to open the full image. Previews read the current file from a
+ready Session and support files up to 100 MiB.
 
 Fenced code blocks labeled `mermaid` render as diagrams after the closing fence
 arrives or the response finishes. The copy control copies the Mermaid source.
@@ -1187,7 +1193,7 @@ namespace. Named reads and actions are checked against the exact resource name.
 | Reset a Session | `get sessions` and `create sessions/reset` |
 | Suspend a Session | `get sessions` and `create sessions/suspend` |
 | Resume a Session | `get sessions` and `create sessions/resume` |
-| Chat or terminal connection | `get sessions` and `create sessions/connect` |
+| Chat, terminal connection, or workspace image preview | `get sessions` and `create sessions/connect` |
 | Upload an attachment | `get sessions` and `create sessions/attachments` |
 | Download an attachment | `get sessions` and `get sessions/attachments` |
 

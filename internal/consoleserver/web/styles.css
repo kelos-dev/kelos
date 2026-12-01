@@ -434,6 +434,7 @@ a.graph-resource:hover, a.graph-resource:focus-visible { background: color-mix(i
 .user .message-bubble { background: var(--accent-soft); }
 .message-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
 .message-attachment { display: inline-flex; max-width: 260px; flex-direction: column; gap: 5px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 9px; color: var(--accent-2); font-size: 11px; text-decoration: none !important; }
+.workspace-image { max-width: 100%; max-height: 24rem; object-fit: contain; }
 .message-attachment img { display: block; max-width: 240px; max-height: 180px; border-radius: 6px; object-fit: contain; }
 .assistant { gap: 12px; align-items: flex-start; }
 .agent-avatar { flex: 0 0 auto; width: 28px; height: 28px; display: grid; place-items: center; margin-top: 2px; border-radius: 50%; background: var(--accent); color: white; font: 700 10px/1 ui-monospace, monospace; }

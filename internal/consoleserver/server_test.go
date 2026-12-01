@@ -41,6 +41,8 @@ import (
 )
 
 type fakeSessionAttachmentTransfer struct {
+	imageError     error
+	imagePath      string
 	uploadedName   string
 	uploadedData   []byte
 	attachment     sessionruntime.Attachment
@@ -84,6 +86,11 @@ func (f *fakeSessionAttachmentTransfer) Upload(_ context.Context, _, _, name str
 
 func (f *fakeSessionAttachmentTransfer) Download(_ context.Context, _, _, _ string) (sessionruntime.Attachment, io.ReadCloser, error) {
 	return f.attachment, f.downloadStream, nil
+}
+
+func (f *fakeSessionAttachmentTransfer) WorkspaceImage(_ context.Context, _, _, path string) (sessionruntime.Attachment, io.ReadCloser, error) {
+	f.imagePath = path
+	return f.attachment, f.downloadStream, f.imageError
 }
 
 func TestAuthenticationProtectsApplicationAndAPI(t *testing.T) {
@@ -1114,7 +1121,7 @@ func TestApplicationRendersMarkdownSafely(t *testing.T) {
 		`const cell = document.createElement('td')`,
 		`const element = document.createElement(tags[0])`,
 		`url.protocol !== 'http:' && url.protocol !== 'https:'`,
-		`appendInlineMarkdown(link, label, depth + 1, false, scanBudget)`,
+		`appendInlineMarkdown(link, label, '', depth + 1, false, scanBudget)`,
 		`completedAssistantText(event.text, state.assistantTextByTurn.get(key))`,
 		`state.assistantTextByTurn.set(key, text)`,
 		`finishAssistantMarkdown(bubble, state.assistantTextByTurn.get(key) || '')`,
@@ -3176,6 +3183,49 @@ func TestSessionAttachmentUploadAndDownload(t *testing.T) {
 	}
 	if response.Header().Get("Content-Length") != "7" || !download.closed {
 		t.Fatalf("download content length = %q, stream closed = %v", response.Header().Get("Content-Length"), download.closed)
+	}
+}
+
+func TestWorkspaceImagePreview(t *testing.T) {
+	server := testServer(t)
+	if err := server.client.Create(t.Context(), &kelos.Session{
+		ObjectMeta: metav1.ObjectMeta{Name: "chat", Namespace: "team-a"},
+		Status:     kelos.SessionStatus{Phase: kelos.SessionPhaseReady, PodName: "chat-pod"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	transfer := &fakeSessionAttachmentTransfer{
+		attachment:     sessionruntime.Attachment{Name: "plot 1.jpg", MediaType: "image/jpeg", SizeBytes: 5},
+		downloadStream: io.NopCloser(strings.NewReader("image")),
+	}
+	server.attachments = transfer
+	request := httptest.NewRequest(http.MethodGet, "/api/sessions/team-a/chat/workspace-image?path=figures%2Fplot%201.jpg", nil)
+	request.Header.Set("Authorization", "Bearer secret-token")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if transfer.imagePath != "figures/plot 1.jpg" || response.Code != http.StatusOK || response.Header().Get("Content-Type") != "image/jpeg" || response.Body.String() != "image" {
+		t.Fatalf("workspace image path = %q, response = %v", transfer.imagePath, response)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"unexpected media type", nil, http.StatusBadGateway},
+		{"missing file", sessionruntime.ErrAttachmentNotFound, http.StatusNotFound},
+		{"large file", sessionruntime.ErrAttachmentTooLarge, http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transfer.imageError = tc.err
+			transfer.attachment.MediaType = "text/html"
+			transfer.downloadStream = io.NopCloser(strings.NewReader("<html>workspace file</html>"))
+			response := httptest.NewRecorder()
+			server.ServeHTTP(response, request)
+			if response.Code != tc.status || strings.Contains(response.Body.String(), "<html>") {
+				t.Fatalf("workspace image error response = %d %s", response.Code, response.Body.String())
+			}
+		})
 	}
 }
 

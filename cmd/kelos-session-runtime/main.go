@@ -76,7 +76,7 @@ func main() {
 
 func runAttachment() {
 	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "Usage: kelos-session-runtime attachment <put|get>")
+		fmt.Fprintln(os.Stderr, "Usage: kelos-session-runtime attachment <put|get|workspace-image>")
 		os.Exit(2)
 	}
 	store, err := sessionruntime.NewAttachmentStore(envOrDefault("KELOS_SESSION_STATE_DIR", sessionruntime.DefaultStateDir))
@@ -102,12 +102,19 @@ func runAttachment() {
 			fmt.Fprintf(os.Stderr, "Writing Session attachment metadata failed: %v\n", err)
 			os.Exit(1)
 		}
-	case "get":
+	case "get", "workspace-image":
 		if len(os.Args) != 4 {
-			fmt.Fprintln(os.Stderr, "Usage: kelos-session-runtime attachment get <id>")
+			fmt.Fprintln(os.Stderr, "Expected one attachment ID or workspace image path")
 			os.Exit(2)
 		}
-		attachment, data, err := store.Open(os.Args[3])
+		var attachment sessionruntime.Attachment
+		var data *os.File
+		if os.Args[2] == "workspace-image" {
+			workingDir := envOrDefault("KELOS_SESSION_WORKING_DIR", sessionruntime.DefaultWorkingDir)
+			attachment, data, err = sessionruntime.OpenWorkspaceImage(workingDir, os.Args[3])
+		} else {
+			attachment, data, err = store.Open(os.Args[3])
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Opening Session attachment failed: %v\n", err)
 			os.Exit(1)
@@ -117,7 +124,7 @@ func runAttachment() {
 			fmt.Fprintf(os.Stderr, "Writing Session attachment metadata failed: %v\n", err)
 			os.Exit(1)
 		}
-		if _, err := io.Copy(os.Stdout, data); err != nil {
+		if _, err := io.CopyN(os.Stdout, data, attachment.SizeBytes); err != nil {
 			fmt.Fprintf(os.Stderr, "Writing Session attachment data failed: %v\n", err)
 			os.Exit(1)
 		}

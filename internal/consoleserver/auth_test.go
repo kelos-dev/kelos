@@ -296,6 +296,7 @@ func TestOIDCEndpointAuthorization(t *testing.T) {
 		{"suspend", "POST", "/api/sessions/team-a/chat/suspend", "", []authorizationv1.ResourceAttributes{getSession, access("create", "sessions/suspend", "team-a", "chat")}},
 		{"resume", "POST", "/api/sessions/team-a/chat/resume", "", []authorizationv1.ResourceAttributes{getSession, access("create", "sessions/resume", "team-a", "chat")}},
 		{"chat", "GET", "/api/sessions/team-a/chat/connect", "", []authorizationv1.ResourceAttributes{getSession, access("create", "sessions/connect", "team-a", "chat")}},
+		{"workspace image", "GET", "/api/sessions/team-a/chat/workspace-image?path=plot.png", "", []authorizationv1.ResourceAttributes{getSession, access("create", "sessions/connect", "team-a", "chat")}},
 		{"terminal", "GET", "/api/sessions/team-a/chat/exec", "", []authorizationv1.ResourceAttributes{getSession, access("create", "sessions/connect", "team-a", "chat")}},
 		{"upload", "POST", "/api/sessions/team-a/chat/attachments", "", []authorizationv1.ResourceAttributes{getSession, access("create", "sessions/attachments", "team-a", "chat")}},
 		{"download", "GET", "/api/sessions/team-a/chat/attachments/file", "", []authorizationv1.ResourceAttributes{getSession, access("get", "sessions/attachments", "team-a", "chat")}},

@@ -115,6 +115,7 @@ type Server struct {
 type sessionAttachmentTransfer interface {
 	Upload(context.Context, string, string, string, io.Reader) (sessionruntime.Attachment, error)
 	Download(context.Context, string, string, string) (sessionruntime.Attachment, io.ReadCloser, error)
+	WorkspaceImage(context.Context, string, string, string) (sessionruntime.Attachment, io.ReadCloser, error)
 }
 
 type sessionSocket struct {
@@ -544,7 +545,11 @@ func (s *Server) api(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	if len(parts) == 5 && parts[3] == "attachments" && request.Method == http.MethodGet {
-		s.downloadSessionAttachment(writer, request, namespace, name, parts[4])
+		s.downloadSessionFile(writer, request, namespace, name, parts[4], false)
+		return
+	}
+	if len(parts) == 4 && parts[3] == "workspace-image" && request.Method == http.MethodGet {
+		s.downloadSessionFile(writer, request, namespace, name, request.URL.Query().Get("path"), true)
 		return
 	}
 	if len(parts) == 4 && parts[3] == "reset" && request.Method == http.MethodPost {
@@ -1754,24 +1759,38 @@ func (s *Server) uploadSessionAttachment(writer http.ResponseWriter, request *ht
 	}
 }
 
-func (s *Server) downloadSessionAttachment(writer http.ResponseWriter, request *http.Request, namespace, name, id string) {
-	if !s.requireAccess(writer, request, access("get", "sessions", namespace, name), access("get", "sessions/attachments", namespace, name)) {
+func (s *Server) downloadSessionFile(writer http.ResponseWriter, request *http.Request, namespace, name, id string, workspaceImage bool) {
+	permission := access("get", "sessions/attachments", namespace, name)
+	if workspaceImage {
+		permission = access("create", "sessions/connect", namespace, name)
+	}
+	if !s.requireAccess(writer, request, access("get", "sessions", namespace, name), permission) {
 		return
 	}
 	session, ok := s.readySession(writer, request, namespace, name)
 	if !ok {
 		return
 	}
-	attachment, data, err := s.attachments.Download(request.Context(), namespace, session.Status.PodName, id)
+	download := s.attachments.Download
+	if workspaceImage {
+		download = s.attachments.WorkspaceImage
+	}
+	attachment, data, err := download(request.Context(), namespace, session.Status.PodName, id)
 	if err != nil {
 		status := http.StatusBadGateway
 		if strings.Contains(strings.ToLower(err.Error()), "attachment not found") {
 			status = http.StatusNotFound
+		} else if strings.Contains(err.Error(), sessionruntime.ErrAttachmentTooLarge.Error()) {
+			status = http.StatusRequestEntityTooLarge
 		}
 		writeError(writer, status, fmt.Sprintf("downloading attachment from Session %q: %v", name, err))
 		return
 	}
 	defer data.Close()
+	if workspaceImage && attachment.MediaType != "image/png" && attachment.MediaType != "image/jpeg" {
+		writeError(writer, http.StatusBadGateway, "Invalid workspace image media type")
+		return
+	}
 	disposition := "attachment"
 	if strings.HasPrefix(attachment.MediaType, "image/") {
 		disposition = "inline"

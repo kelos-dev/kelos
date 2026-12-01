@@ -61,10 +61,19 @@ func (c *Client) Upload(ctx context.Context, namespace, podName, name string, so
 
 // Download opens an attachment stream from a Session Pod. The caller must close it.
 func (c *Client) Download(ctx context.Context, namespace, podName, id string) (sessionruntime.Attachment, io.ReadCloser, error) {
+	return c.download(ctx, namespace, podName, "get", id)
+}
+
+// WorkspaceImage streams a PNG or JPEG from the Session working directory.
+func (c *Client) WorkspaceImage(ctx context.Context, namespace, podName, path string) (sessionruntime.Attachment, io.ReadCloser, error) {
+	return c.download(ctx, namespace, podName, "workspace-image", path)
+}
+
+func (c *Client) download(ctx context.Context, namespace, podName, command, id string) (sessionruntime.Attachment, io.ReadCloser, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	stdout, writer := io.Pipe()
 	go func() {
-		err := c.stream(ctx, namespace, podName, []string{runtimeExecutable, "attachment", "get", id}, nil, writer)
+		err := c.stream(ctx, namespace, podName, []string{runtimeExecutable, "attachment", command, id}, nil, writer)
 		_ = writer.CloseWithError(err)
 	}()
 	data := &attachmentStream{Reader: bufio.NewReader(stdout), pipe: stdout, cancel: cancel}

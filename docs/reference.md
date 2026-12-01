@@ -477,7 +477,7 @@ and are removed by Session reset or deletion. Retained messages show attachment
 names, and the web client provides authenticated previews or downloads while
 the Session is ready.
 
-Both terminal and web chat recognize `!COMMAND`, `/goal`, and `/loop` before
+Both terminal and web chat recognize `!COMMAND`, `/goal`, `/loop`, and `/queue MESSAGE` before
 ordinary messages are submitted. The web and interactive terminal composers
 identify shell, goal, and loop commands as you type and show the submit action.
 The web composer highlights the command prefix and styles shell commands
@@ -602,8 +602,14 @@ Duration labels are also omitted from turns
 interrupted by runtime recovery. Both clients use the same event stream and
 provider conversation. Both clients can stream agent and tool activity, answer
 user-input requests, and interrupt active work without ending the provider
-conversation. While a turn is active, new submissions are combined into one
-pending message that runs next. In the web client, use **Edit** to revise its
+conversation. During an active agent turn, sending a message steers the provider.
+Codex can interrupt its current model response. Claude Code receives a user message
+with immediate priority. For OpenCode, Kelos queues the follow-up, asks OpenCode
+to abort the active turn, then runs the pending message in the same conversation.
+Kelos queues the message if the Codex or Claude Code turn has already ended,
+Claude Code is being interrupted, or Codex reports a non-steerable turn. To save a follow-up for the next turn, send `/queue MESSAGE`. Messages submitted during
+a workspace shell command also use the queue. Queued messages are combined
+into one pending message that runs next. In the web client, use **Edit** to revise its
 text before it starts or **Remove** to discard it; existing attachments remain
 on the message when it is edited. In the terminal UI, press **Alt+Up** on an empty
 composer to edit the pending message. Submitting the edit with no text removes

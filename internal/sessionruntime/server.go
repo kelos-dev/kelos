@@ -962,6 +962,7 @@ func (s *Server) runTurn(ctx context.Context, request turnRequest) {
 			s.events.finish(turn, err)
 			return
 		}
+		close(turn.ready)
 	case <-ctx.Done():
 		s.events.finish(turn, ctx.Err())
 		return
@@ -1075,10 +1076,10 @@ func workspaceDiff(ctx context.Context, workingDir string) string {
 }
 
 func (s *Server) submitMessage(text, requestID string, attachmentIDs ...string) error {
-	return s.submitParsedMessage(text, requestID, sessionCommand{kind: sessionCommandMessage, text: text}, attachmentIDs...)
+	return s.submitParsedMessage(context.Background(), nil, text, requestID, sessionCommand{kind: sessionCommandMessage, text: text}, attachmentIDs...)
 }
 
-func (s *Server) submitParsedMessage(text, requestID string, command sessionCommand, attachmentIDs ...string) error {
+func (s *Server) submitParsedMessage(ctx context.Context, target *sessionTurn, text, requestID string, command sessionCommand, attachmentIDs ...string) error {
 	if strings.TrimSpace(text) == "" && len(attachmentIDs) == 0 {
 		return errors.New("message must not be empty")
 	}
@@ -1103,6 +1104,66 @@ func (s *Server) submitParsedMessage(text, requestID string, command sessionComm
 			return errors.New("/goal is not available in this Session")
 		}
 	}
+	queue := func() error {
+		return s.enqueueMessage(text, requestID, command, attachments)
+	}
+	if target == nil {
+		return s.withMessageAdmission(queue)
+	}
+	select {
+	case <-target.ready:
+	case <-target.done:
+		return s.withMessageAdmission(queue)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	// Serialize native submissions with explicit stops and the start of the next queued turn.
+	s.interruptMu.Lock()
+	defer s.interruptMu.Unlock()
+	provider, nativeSteer := s.provider.(steeringProvider)
+	var active bool
+	err = s.withMessageAdmission(func() error {
+		s.activeMu.Lock()
+		active = s.activeTurn == target.sink.turnID
+		s.activeMu.Unlock()
+		if !active || !nativeSteer {
+			return queue()
+		}
+		// Keep drains pending while the provider acknowledges delivery.
+		s.outstanding++
+		return nil
+	})
+	if err != nil || !active {
+		return err
+	}
+	if !nativeSteer {
+		// The queued prompt survives a restart if the provider cannot stop gracefully.
+		if err := s.interruptTurnLocked(ctx, requestID, target.sink.turnID); err != nil {
+			return fmt.Errorf("follow-up queued, but interrupting Session turn %q failed: %w", target.sink.turnID, err)
+		}
+		return nil
+	}
+	defer s.finishTurn()
+	steerCtx, cancel := context.WithTimeout(ctx, s.interruptTimeout)
+	defer cancel()
+	err = provider.steer(steerCtx, TurnInput{Text: text, Attachments: resolvedAttachments})
+	if errors.Is(err, ErrNoActiveTurn) {
+		// This message already passed drain admission while its target was active.
+		s.submitMu.Lock()
+		defer s.submitMu.Unlock()
+		return queue()
+	}
+	if err != nil {
+		return fmt.Errorf("steering Session turn %q: %w", target.sink.turnID, err)
+	}
+	if err := s.appendMessage(Event{Type: EventUserSteer, RequestID: requestID, TurnID: target.sink.turnID, Text: text, Attachments: attachments}); err != nil {
+		return fmt.Errorf("provider accepted input for Session turn %q but recording it failed: %w", target.sink.turnID, err)
+	}
+	return nil
+}
+
+func (s *Server) withMessageAdmission(accept func() error) error {
 	if s.subsessions != nil && s != s.subsessions.root {
 		root := s.subsessions.root
 		root.submitMu.Lock()
@@ -1119,6 +1180,10 @@ func (s *Server) submitParsedMessage(text, requestID string, command sessionComm
 	if err := s.journal.Err(); err != nil {
 		return fmt.Errorf("recording Session message: %w", err)
 	}
+	return accept()
+}
+
+func (s *Server) enqueueMessage(text, requestID string, command sessionCommand, attachments []Attachment) error {
 	if s.pendingTurn != nil {
 		turn := *s.pendingTurn
 		pendingKind := turn.command.kind
@@ -1170,6 +1235,9 @@ func (s *Server) submitParsedMessage(text, requestID string, command sessionComm
 }
 
 func (s *Server) submitClientMessage(ctx context.Context, text, requestID string, attachmentIDs ...string) error {
+	if trimmed := strings.TrimSpace(text); hasCommandPrefix(trimmed, "/queue") {
+		return s.submitMessage(strings.TrimSpace(strings.TrimPrefix(trimmed, "/queue")), requestID, attachmentIDs...)
+	}
 	command, err := parseSessionCommand(text, s.config.AgentType)
 	if err != nil {
 		return err
@@ -1200,7 +1268,15 @@ func (s *Server) submitClientMessage(ctx context.Context, text, requestID string
 			return provider.ControlGoal(ctx, command.goal, &turnSink{server: s})
 		}
 	}
-	return s.submitParsedMessage(text, requestID, command, attachmentIDs...)
+	var target *sessionTurn
+	if s.provider != nil && command.kind == sessionCommandMessage {
+		s.events.mu.Lock()
+		if turn := s.events.turn; turn != nil && turn.kind != sessionCommandShell && turn.completion == nil {
+			target = turn
+		}
+		s.events.mu.Unlock()
+	}
+	return s.submitParsedMessage(ctx, target, text, requestID, command, attachmentIDs...)
 }
 
 func mergePendingMessageText(current, addition string) string {
@@ -1545,15 +1621,19 @@ func numericEventID(value, prefix string) int64 {
 func (s *Server) interruptTurn(runtimeCtx context.Context, requestID string) error {
 	s.activeMu.Lock()
 	turnID := s.activeTurn
-	turnCancel := s.activeTurnCancel
-	turnDone := s.activeTurnDone
 	s.activeMu.Unlock()
 	if turnID == "" {
 		return ErrNoActiveTurn
 	}
 	s.interruptMu.Lock()
 	defer s.interruptMu.Unlock()
+	return s.interruptTurnLocked(runtimeCtx, requestID, turnID)
+}
+
+func (s *Server) interruptTurnLocked(runtimeCtx context.Context, requestID, turnID string) error {
 	s.activeMu.Lock()
+	turnCancel := s.activeTurnCancel
+	turnDone := s.activeTurnDone
 	activeTurn := s.activeTurn
 	activeKind := s.activeKind
 	s.activeMu.Unlock()

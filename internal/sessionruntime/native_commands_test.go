@@ -15,6 +15,11 @@ import (
 
 func replyToCodexRequest(t *testing.T, provider *CodexProvider, stdin *channelWriteCloser, method, result string) map[string]any {
 	t.Helper()
+	return respondToCodexRequest(t, provider, stdin, method, codexResponse{Result: json.RawMessage(result)})
+}
+
+func respondToCodexRequest(t *testing.T, provider *CodexProvider, stdin *channelWriteCloser, method string, response codexResponse) map[string]any {
+	t.Helper()
 	var data []byte
 	select {
 	case data = <-stdin.writes:
@@ -35,7 +40,7 @@ func replyToCodexRequest(t *testing.T, provider *CodexProvider, stdin *channelWr
 	provider.pendingMu.Lock()
 	pending := provider.pending[strconv.FormatInt(request.ID, 10)]
 	provider.pendingMu.Unlock()
-	pending <- codexResponse{Result: json.RawMessage(result)}
+	pending <- response
 	return request.Params
 }
 

@@ -674,7 +674,7 @@ func (m *sessionTUIModel) applyEvent(event sessionruntime.Event) sessionTUIComma
 		// A terminal-height transcript in both the managed view and native scrollback
 		// makes Bubble Tea move the smaller footer to the top when the copy is removed.
 		m.hideNextHistory = !m.ready
-		m.appendBlock(sessionTUIBlockNotice, "Connected. Enter sends, Ctrl+J inserts a newline, Up/Down browses prompts, Ctrl+C or Esc interrupts active work, Page Up loads earlier history, and dragging a file attaches it (or use /attach PATH). Press Alt+Up on an empty composer to edit pending work. Use !COMMAND, /goal, /loop, /answer INPUT QUESTION VALUE, or /quit.")
+		m.appendBlock(sessionTUIBlockNotice, "Connected. Use /queue MESSAGE to send a follow-up after the active turn. Enter sends, Ctrl+J inserts a newline, Up/Down browses prompts, Ctrl+C or Esc interrupts active work, Page Up loads earlier history, and dragging a file attaches it (or use /attach PATH). Press Alt+Up on an empty composer to edit pending work. Use !COMMAND, /goal, /loop, /answer INPUT QUESTION VALUE, or /quit.")
 		m.ready = true
 		m.connectionStatus = ""
 		commands.ui = tea.Batch(m.input.Focus(), m.scheduleProgress())
@@ -698,8 +698,8 @@ func (m *sessionTUIModel) applyEvent(event sessionruntime.Event) sessionTUIComma
 		case sessionTerminalStatusConnected:
 			m.connectionStatus = ""
 		}
-	case sessionruntime.EventUserMessage:
-		if event.TurnID == "" {
+	case sessionruntime.EventUserMessage, sessionruntime.EventUserSteer:
+		if event.TurnID == "" || event.Type == sessionruntime.EventUserSteer {
 			m.finishStreaming()
 			m.appendBlock(sessionTUIBlockUser, sessionTerminalMessageText(event.Text, event.Attachments))
 		} else {
@@ -1594,7 +1594,11 @@ func (m *sessionTUIModel) composerHint() string {
 	text := strings.TrimSpace(m.input.Value())
 	fields := strings.Fields(text)
 	label, action, detail := "Message", "send", ""
-	if m.turnActive || m.pendingTurnID != "" {
+	if len(fields) > 0 && fields[0] == "/queue" {
+		action = "queue"
+	} else if m.turnActive {
+		action = "send follow-up"
+	} else if m.pendingTurnID != "" {
 		action = "add to pending"
 	}
 	if strings.HasPrefix(text, "!") {

@@ -36,7 +36,7 @@ func transcriptContains(journal *Journal, query string) bool {
 	for _, item := range items {
 		for _, event := range item.events {
 			switch event.Type {
-			case EventUserMessage, EventAssistantMessage, EventAssistantDelta:
+			case EventUserMessage, EventUserSteer, EventAssistantMessage, EventAssistantDelta:
 				if strings.Contains(strings.ToLower(event.Text), query) {
 					return true
 				}

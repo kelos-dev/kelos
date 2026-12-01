@@ -35,6 +35,8 @@ func promptHistoryItems(events []Event) []historyItem {
 	for _, event := range events {
 		index, exists := turns[event.TurnID]
 		switch event.Type {
+		case EventUserSteer:
+			items = append(items, historyItem{firstEventID: event.ID, lastEventID: event.ID, events: []Event{event}})
 		case EventUserMessage, EventUserMessageUpdated:
 			if event.TurnID != "" && exists {
 				prompt := &items[index].events[0]

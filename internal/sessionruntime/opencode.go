@@ -604,7 +604,7 @@ func (p *OpenCodeProvider) Interrupt(ctx context.Context) error {
 		p.activeMu.Lock()
 		p.interrupted = false
 		p.activeMu.Unlock()
-		return errors.New("interrupting OpenCode turn: OpenCode reported no active turn")
+		return fmt.Errorf("interrupting OpenCode turn: %w", ErrNoActiveTurn)
 	}
 	if cancel != nil {
 		cancel()

@@ -30,6 +30,7 @@ type claudeEventEnvelope struct {
 	Subtype         string `json:"subtype"`
 	ParentToolUseID string `json:"parent_tool_use_id"`
 	OwnedBySubagent bool   `json:"owned_by_subagent"`
+	QueuedTurnCount int    `json:"queued_turn_count"`
 	SkipTranscript  bool   `json:"skip_transcript"`
 	Ambient         bool   `json:"ambient"`
 	TaskID          string `json:"task_id"`
@@ -229,11 +230,35 @@ func (p *ClaudeProvider) StartLoop(ctx context.Context, text string) error {
 
 func (p *ClaudeProvider) startMessage(ctx context.Context, input TurnInput, includeShellContext bool) error {
 	p.beginTurn(ctx)
+	err := p.writeMessage(input, includeShellContext, "")
+	if err != nil {
+		p.activeMu.Lock()
+		p.active = false
+		if p.interactionCancel != nil {
+			p.interactionCancel()
+		}
+		p.interactionCtx, p.interactionCancel = nil, nil
+		p.activeMu.Unlock()
+	}
+	return err
+}
 
+func (p *ClaudeProvider) steer(_ context.Context, input TurnInput) error {
+	p.activeMu.Lock()
+	active := p.active && !p.interrupted
+	p.activeMu.Unlock()
+	if !active {
+		return ErrNoActiveTurn
+	}
+	return p.writeMessage(input, true, "now")
+}
+
+func (p *ClaudeProvider) writeMessage(input TurnInput, includeShellContext bool, priority string) error {
 	p.sessionMu.Lock()
 	sessionID := p.sessionID
 	p.sessionMu.Unlock()
 	p.shellContextMu.Lock()
+	defer p.shellContextMu.Unlock()
 	content := make([]map[string]string, 0, len(p.pendingShellCommands)+1)
 	if includeShellContext {
 		for _, record := range p.pendingShellCommands {
@@ -256,21 +281,15 @@ func (p *ClaudeProvider) startMessage(ctx context.Context, input TurnInput, incl
 		"parent_tool_use_id": nil,
 		"session_id":         sessionID,
 	}
+	if priority != "" {
+		message["priority"] = priority
+	}
 	if err := p.write(message); err != nil {
-		p.shellContextMu.Unlock()
-		p.activeMu.Lock()
-		p.active = false
-		if p.interactionCancel != nil {
-			p.interactionCancel()
-		}
-		p.interactionCtx, p.interactionCancel = nil, nil
-		p.activeMu.Unlock()
 		return err
 	}
 	if includeShellContext {
 		p.pendingShellCommands = nil
 	}
-	p.shellContextMu.Unlock()
 
 	return nil
 }
@@ -378,6 +397,13 @@ func (p *ClaudeProvider) readLoop(reader io.Reader) {
 			}
 			p.activeMu.Lock()
 			active, interrupted := p.active, p.interrupted
+			// Claude can finish one response and start the steered continuation on its own.
+			if active && !interrupted && event.QueuedTurnCount > 0 {
+				p.hadTextDelta = false
+				p.blockText = map[int]*strings.Builder{}
+				p.activeMu.Unlock()
+				continue
+			}
 			p.active = false
 			if p.interactionCancel != nil {
 				p.interactionCancel()

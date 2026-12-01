@@ -187,6 +187,8 @@ func TestSessionTUIComposerIdentifiesCommands(t *testing.T) {
 		want     string
 	}{
 		{text: "Explain this code", want: "Message · Enter to send"},
+		{text: "Explain this code", active: true, want: "Message · Enter to send follow-up"},
+		{text: "/queue Explain this code", active: true, want: "Message · Enter to queue"},
 		{text: "/review", want: "Message · Enter to send"},
 		{text: "/goals", want: "Message · Enter to send"},
 		{text: "/goalkeeper", want: "Message · Enter to send"},
@@ -1322,6 +1324,21 @@ func TestSessionTUIReconnectNoticesKeepStreamingResponseTogether(t *testing.T) {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("transcript = %q, want %q", rendered, want)
 		}
+	}
+}
+
+func TestSessionTUISteeredMessageAppearsInTranscript(t *testing.T) {
+	model, _ := newSessionTUITestModel()
+	model.applyEvent(sessionruntime.Event{Type: sessionruntime.EventTurnStarted, TurnID: "turn-1"})
+	model.applyEvent(sessionruntime.Event{Type: sessionruntime.EventUserSteer, TurnID: "turn-1", Text: "Use SQLite"})
+	if model.pendingTurnID != "" {
+		t.Fatalf("Steer created pending turn %q", model.pendingTurnID)
+	}
+	if len(model.blocks) == 0 {
+		t.Fatal("Steer missing from transcript")
+	}
+	if block := model.blocks[len(model.blocks)-1]; block.kind != sessionTUIBlockUser || block.text != "Use SQLite" {
+		t.Fatalf("Steered user block = %#v", block)
 	}
 }
 

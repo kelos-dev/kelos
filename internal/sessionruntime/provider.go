@@ -41,6 +41,12 @@ type Provider interface {
 	Close() error
 }
 
+// A steer delivers additional input to the current provider interaction.
+// ErrNoActiveTurn means no input was delivered and a new turn can be queued.
+type steeringProvider interface {
+	steer(context.Context, TurnInput) error
+}
+
 type conversationDeletionProvider interface {
 	deleteConversation(context.Context) error
 }

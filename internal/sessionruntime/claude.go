@@ -22,7 +22,8 @@ import (
 )
 
 type claudeTurnResult struct {
-	error string
+	error   string
+	aborted bool
 }
 
 type claudeEventEnvelope struct {
@@ -30,6 +31,8 @@ type claudeEventEnvelope struct {
 	Subtype         string `json:"subtype"`
 	ParentToolUseID string `json:"parent_tool_use_id"`
 	OwnedBySubagent bool   `json:"owned_by_subagent"`
+	UUID            string `json:"uuid"`
+	IsReplay        bool   `json:"isReplay"`
 	QueuedTurnCount int    `json:"queued_turn_count"`
 	SkipTranscript  bool   `json:"skip_transcript"`
 	Ambient         bool   `json:"ambient"`
@@ -75,6 +78,7 @@ type ClaudeProvider struct {
 	hadTextDelta      bool
 	blockText         map[int]*strings.Builder
 	interrupted       bool
+	pendingSteerID    string
 	tasks             map[string]BackgroundTask
 
 	statusMu sync.Mutex
@@ -186,6 +190,7 @@ func (p *ClaudeProvider) beginTurn(ctx context.Context) {
 		return
 	}
 	p.active = true
+	p.pendingSteerID = ""
 	p.interactionCtx, p.interactionCancel = context.WithCancel(ctx)
 	p.seenTools = map[string]string{}
 	p.hadTextDelta = false
@@ -245,15 +250,25 @@ func (p *ClaudeProvider) startMessage(ctx context.Context, input TurnInput, incl
 
 func (p *ClaudeProvider) steer(_ context.Context, input TurnInput) error {
 	p.activeMu.Lock()
-	active := p.active && !p.interrupted
-	p.activeMu.Unlock()
-	if !active {
+	if !p.active || p.interrupted {
+		p.activeMu.Unlock()
 		return ErrNoActiveTurn
 	}
-	return p.writeMessage(input, true, "now")
+	steerID := string(uuid.NewUUID())
+	p.pendingSteerID = steerID
+	p.activeMu.Unlock()
+	err := p.writeMessage(input, true, steerID)
+	if err != nil {
+		p.activeMu.Lock()
+		if p.pendingSteerID == steerID {
+			p.pendingSteerID = ""
+		}
+		p.activeMu.Unlock()
+	}
+	return err
 }
 
-func (p *ClaudeProvider) writeMessage(input TurnInput, includeShellContext bool, priority string) error {
+func (p *ClaudeProvider) writeMessage(input TurnInput, includeShellContext bool, steerID string) error {
 	p.sessionMu.Lock()
 	sessionID := p.sessionID
 	p.sessionMu.Unlock()
@@ -281,8 +296,9 @@ func (p *ClaudeProvider) writeMessage(input TurnInput, includeShellContext bool,
 		"parent_tool_use_id": nil,
 		"session_id":         sessionID,
 	}
-	if priority != "" {
-		message["priority"] = priority
+	if steerID != "" {
+		message["uuid"] = steerID
+		message["priority"] = "now"
 	}
 	if err := p.write(message); err != nil {
 		return err
@@ -372,6 +388,9 @@ func (p *ClaudeProvider) readLoop(reader io.Reader) {
 		subagent := event.ParentToolUseID != "" || event.OwnedBySubagent
 		p.activeMu.Lock()
 		active := p.active
+		if !subagent && event.Type == "user" && event.IsReplay && event.UUID == p.pendingSteerID {
+			p.pendingSteerID = ""
+		}
 		p.activeMu.Unlock()
 		if event.SkipTranscript || event.Ambient || (subagent && (!active || event.Type == "result" || event.Type == "prompt_suggestion")) {
 			continue
@@ -397,8 +416,8 @@ func (p *ClaudeProvider) readLoop(reader io.Reader) {
 			}
 			p.activeMu.Lock()
 			active, interrupted := p.active, p.interrupted
-			// Claude can finish one response and start the steered continuation on its own.
-			if active && !interrupted && event.QueuedTurnCount > 0 {
+			// Claude can report zero queued turns for an aborted response before replaying the steer.
+			if active && !interrupted && (event.QueuedTurnCount > 0 || (result.aborted && p.pendingSteerID != "")) {
 				p.hadTextDelta = false
 				p.blockText = map[int]*strings.Builder{}
 				p.activeMu.Unlock()
@@ -581,7 +600,7 @@ func (p *ClaudeProvider) handleClaudeLine(line []byte, sink EventSink) (*claudeT
 	case "assistant", "user":
 		p.emitClaudeMessage(envelope.Type, envelope.Message, sink)
 	case "result":
-		result := &claudeTurnResult{}
+		result := &claudeTurnResult{aborted: envelope.TerminalReason == "aborted_streaming" || envelope.TerminalReason == "aborted_tools"}
 		completion := claudecode.Result{
 			Subtype:        envelope.Subtype,
 			IsError:        envelope.IsError,

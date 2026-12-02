@@ -3371,17 +3371,24 @@ done
 	}
 }
 
-func TestClaudeInterruptUsesControlProtocol(t *testing.T) {
-	reader, writer := io.Pipe()
+func TestClaudeInterruptStopsTurnWithPendingSteer(t *testing.T) {
+	stdin := &channelWriteCloser{writes: make(chan []byte, 1)}
+	sink := newProviderTestSink(nil)
 	interactionCtx, interactionCancel := context.WithCancel(context.Background())
 	provider := &ClaudeProvider{
-		stdin:             writer,
+		stdin:             stdin,
+		config:            ProviderConfig{StateDir: t.TempDir()},
+		eventSink:         sink,
 		active:            true,
 		interactionCtx:    interactionCtx,
 		interactionCancel: interactionCancel,
 		controlPending:    map[string]chan error{},
 		done:              make(chan struct{}),
 	}
+	if err := provider.steer(t.Context(), TurnInput{Text: "adjust"}); err != nil {
+		t.Fatal(err)
+	}
+	<-stdin.writes
 	interruptDone := make(chan error, 1)
 	go func() { interruptDone <- provider.Interrupt(t.Context()) }()
 	var request struct {
@@ -3390,7 +3397,7 @@ func TestClaudeInterruptUsesControlProtocol(t *testing.T) {
 			Subtype string `json:"subtype"`
 		} `json:"request"`
 	}
-	if err := json.NewDecoder(reader).Decode(&request); err != nil {
+	if err := json.Unmarshal(<-stdin.writes, &request); err != nil {
 		t.Fatal(err)
 	}
 	if request.Request.Subtype != "interrupt" {
@@ -3405,6 +3412,8 @@ func TestClaudeInterruptUsesControlProtocol(t *testing.T) {
 	default:
 		t.Fatal("Claude interaction context was not cancelled")
 	}
+	provider.readLoop(strings.NewReader(`{"type":"result","subtype":"success","terminal_reason":"aborted_streaming","queued_turn_count":0}`))
+	sink.waitForCompletion(t, "interrupted")
 }
 
 func TestCodexEventMapping(t *testing.T) {

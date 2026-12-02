@@ -3,6 +3,7 @@ package sessionruntime
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -68,49 +69,63 @@ func TestCodexSessionSteersActiveTurn(t *testing.T) {
 }
 
 func TestClaudeStreamingSteer(t *testing.T) {
-	stdin := &channelWriteCloser{writes: make(chan []byte, 2)}
-	provider := &ClaudeProvider{ctx: t.Context(), config: ProviderConfig{StateDir: t.TempDir()}, stdin: stdin, sessionID: "session-1", done: make(chan struct{})}
-	sink := newProviderTestSink(nil)
-	sink.completed = make(chan Event, 2)
-	provider.SetEventSink(sink)
-	if err := provider.StartTurn(t.Context(), TurnInput{Text: "start"}); err != nil {
-		t.Fatal(err)
-	}
-	<-stdin.writes
-	if err := provider.steer(t.Context(), TurnInput{Text: "adjust"}); err != nil {
-		t.Fatal(err)
-	}
-	var message struct {
-		Type      string
-		Priority  string
-		SessionID string `json:"session_id"`
-		Message   struct {
-			Role    string
-			Content []map[string]string
-		}
-	}
-	raw := <-stdin.writes
-	if err := json.Unmarshal(raw, &message); err != nil {
-		t.Fatal(err)
-	}
-	if message.SessionID != "session-1" || message.Type != "user" || message.Priority != "now" || message.Message.Role != "user" || !reflect.DeepEqual(message.Message.Content, []map[string]string{{"type": "text", "text": "adjust"}}) {
-		t.Fatalf("Claude input = %s", raw)
-	}
-	provider.readLoop(strings.NewReader(`{"type":"result","subtype":"success","queued_turn_count":1}
+	for _, tt := range []struct {
+		name, intermediate, final, wantStatus string
+	}{
+		{"queued continuation", `{"type":"result","subtype":"success","queued_turn_count":1}`, `{"type":"result","subtype":"success"}`, "completed"},
+		{"interrupted stream", `{"type":"result","subtype":"success","terminal_reason":"aborted_streaming","queued_turn_count":0}`, `{"type":"result","subtype":"success","terminal_reason":"completed"}`, "completed"},
+		{"interrupted tools", `{"type":"result","subtype":"success","terminal_reason":"aborted_tools","stop_reason":"tool_use"}`, `{"type":"result","subtype":"success"}`, "completed"},
+		{"abort after delivery", `{"type":"result","subtype":"success","terminal_reason":"aborted_streaming"}`, `{"type":"result","subtype":"success","terminal_reason":"aborted_tools"}`, "failed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stdin := &channelWriteCloser{writes: make(chan []byte, 2)}
+			provider := &ClaudeProvider{ctx: t.Context(), config: ProviderConfig{StateDir: t.TempDir()}, stdin: stdin, sessionID: "session-1", done: make(chan struct{})}
+			sink := newProviderTestSink(nil)
+			sink.completed = make(chan Event, 2)
+			provider.SetEventSink(sink)
+			if err := provider.StartTurn(t.Context(), TurnInput{Text: "start"}); err != nil {
+				t.Fatal(err)
+			}
+			<-stdin.writes
+			if err := provider.steer(t.Context(), TurnInput{Text: "adjust"}); err != nil {
+				t.Fatal(err)
+			}
+			var message struct {
+				UUID      string
+				Type      string
+				Priority  string
+				SessionID string `json:"session_id"`
+				Message   struct {
+					Role    string
+					Content []map[string]string
+				}
+			}
+			raw := <-stdin.writes
+			if err := json.Unmarshal(raw, &message); err != nil {
+				t.Fatal(err)
+			}
+			if message.UUID == "" || message.SessionID != "session-1" || message.Type != "user" || message.Priority != "now" || message.Message.Role != "user" || !reflect.DeepEqual(message.Message.Content, []map[string]string{{"type": "text", "text": "adjust"}}) {
+				t.Fatalf("Claude input = %s", raw)
+			}
+			provider.readLoop(strings.NewReader(fmt.Sprintf(`%s
+{"type":"user","isReplay":true,"uuid":%q,"message":{"role":"user","content":"adjust"}}
 {"type":"assistant","message":{"content":[{"type":"text","text":"adjusted answer"}]}}
-{"type":"result","subtype":"success","queued_turn_count":0}
-`))
-	var lifecycle []string
-	for _, event := range sink.snapshot() {
-		switch event.Type {
-		case EventTurnStarted, EventTurnCompleted, EventAssistantMessage:
-			lifecycle = append(lifecycle, event.Type+" "+event.Text)
-		}
+%s
+`, tt.intermediate, message.UUID, tt.final)))
+			var lifecycle []string
+			for _, event := range sink.snapshot() {
+				switch event.Type {
+				case EventTurnCompleted:
+					lifecycle = append(lifecycle, event.Type+" "+event.Status)
+				case EventTurnStarted, EventAssistantMessage:
+					lifecycle = append(lifecycle, event.Type+" "+event.Text)
+				}
+			}
+			if !reflect.DeepEqual(lifecycle, []string{EventTurnStarted + " ", EventAssistantMessage + " adjusted answer", EventTurnCompleted + " " + tt.wantStatus}) {
+				t.Fatalf("Steered Claude turn = %v", lifecycle)
+			}
+		})
 	}
-	if !reflect.DeepEqual(lifecycle, []string{EventTurnStarted + " ", EventAssistantMessage + " adjusted answer", EventTurnCompleted + " "}) {
-		t.Fatalf("Steered Claude turn = %v", lifecycle)
-	}
-
 }
 
 func TestOpenCodeSessionInterruptsBeforeFollowUp(t *testing.T) {

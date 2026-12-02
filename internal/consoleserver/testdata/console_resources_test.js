@@ -28,6 +28,9 @@ vm.runInThisContext(applicationSlice('function addOption', 'function credentialT
 
 vm.runInThisContext(applicationSlice('function renderSessions(', 'function createSessionListItem('), {filename: 'app.js'});
 
+// Some tests below replace loadResources with a stub; keep the real one for the tests that need it.
+const realLoadResources = global.loadResources;
+
 function testViewsWithoutNamespace() {
   const element = () => ({children: [], textContent: '', replaceChildren(...items) { this.children = items; }, append(...items) { this.children.push(...items); }});
   global.document = {createElement: element};
@@ -54,12 +57,15 @@ function testReturningToSessionsRefreshesCurrentRequest() {
   global.elements = {
     overviewView: {hidden: false},
     sessionsView: {hidden: true},
+    agentsView: {hidden: true},
+    statusBar: {hidden: false},
     resourcesView: {hidden: true},
     resourceDetailPanel: {hidden: true},
     adminView: {hidden: true},
     sessionSidebar: {hidden: true},
     overviewButton: navigationButton(),
     sessionsButton: navigationButton(),
+    agentsButton: navigationButton(),
     runsButton: navigationButton(),
     automationButton: navigationButton(),
     resourcesButton: navigationButton(),
@@ -118,6 +124,7 @@ function testResourceTableLinks() {
   assert.equal(link.tag, 'a');
   assert.equal(link.href, '/namespaces/team-a/resources/tasks/build');
   assert.equal(link.textContent, 'build');
+  assert.equal(table.children[1].children[0].children[1].dataset.resource, 'tasks', 'The Kind cell carries its resource type, which drives the group colour');
   let prevented = false;
   link.listeners.click({button: 0, ctrlKey: true, preventDefault() { prevented = true; }});
   assert.equal(prevented, false, 'Modified clicks must keep native link behavior');
@@ -174,7 +181,7 @@ function testResourceTableShowsFriendlyTitleAndDetail() {
 function testConsoleNavShortcutsHighlightTheirKind() {
   const button = () => ({current: false, setAttribute(name) { if (name === 'aria-current') this.current = true; }, removeAttribute(name) { if (name === 'aria-current') this.current = false; }});
   global.elements = {
-    overviewButton: button(), sessionsButton: button(), runsButton: button(), automationButton: button(),
+    overviewButton: button(), sessionsButton: button(), agentsButton: button(), runsButton: button(), automationButton: button(),
     resourcesButton: button(), adminButton: button(), resourceKind: {value: ''},
   };
   const current = () => Object.entries(elements).filter(([, value]) => value.current).map(([name]) => name);
@@ -200,6 +207,11 @@ function testConsoleNavShortcutsHighlightTheirKind() {
   elements.resourceKind.value = 'taskrecords';
   syncConsoleNav();
   assert.deepEqual(current(), ['resourcesButton'], 'An open resource keeps the general Resources entry highlighted');
+
+  global.state = {consoleView: 'agents'};
+  elements.resourceKind.value = 'taskrecords';
+  syncConsoleNav();
+  assert.deepEqual(current(), ['agentsButton'], 'The Agents page has its own highlight');
 
   global.state = {consoleView: 'admin'};
   syncConsoleNav();
@@ -290,7 +302,7 @@ function testAgentConfigViewShowsStructuredSectionsAndHints() {
     assert.equal(container.children[0].children[0].textContent, 'What is an agent config?');
 
     const usedBy = container.children[1];
-    assert.equal(usedBy.children[2].textContent, 'TaskSpawner/aidlc · uses', 'Used by lists the resources that attach this config');
+    assert.equal(usedBy.children[2].children[0].textContent, 'TaskSpawner/aidlc · uses', 'Used by lists the resources that attach this config, together in one row');
     const instructions = container.children[2].children[2];
     assert.equal(instructions.tag, 'details');
     assert.equal(instructions.children[0].textContent, 'Show instructions · 26 B · Conductor');
@@ -536,6 +548,443 @@ function testAgentConfigViewShowsActionsOnlyToEditors() {
   }
 }
 
+function testResourcesEntryClearsTheRunsAndAutomationShortcuts() {
+  const saved = {setConsoleView: global.setConsoleView, selectResourceKind: global.selectResourceKind, elements: global.elements};
+  const calls = [];
+  global.setConsoleView = view => calls.push(`view:${view}`);
+  global.selectResourceKind = kind => calls.push(`kind:${kind}`);
+  global.elements = {resourceKind: {value: ''}, resourceGroupBy: {value: ''}};
+  try {
+    for (const shortcut of ['taskrecords', 'taskspawners']) {
+      calls.length = 0;
+      elements.resourceKind.value = shortcut;
+      elements.resourceGroupBy.value = 'issue';
+      showResourcesEntry();
+      assert.deepEqual(calls, ['view:resources', `kind:${allResourceKind}`], `Resources must reset the ${shortcut} shortcut, or the click appears to do nothing`);
+      assert.equal(elements.resourceGroupBy.value, '', 'Grouping by issue makes no sense for every kind, so Resources clears it');
+    }
+    for (const kind of ['workspaces', allResourceKind, '']) {
+      calls.length = 0;
+      elements.resourceKind.value = kind;
+      showResourcesEntry();
+      assert.deepEqual(calls, ['view:resources'], `A deliberate choice of "${kind}" is kept`);
+    }
+  } finally {
+    global.setConsoleView = saved.setConsoleView;
+    global.selectResourceKind = saved.selectResourceKind;
+    global.elements = saved.elements;
+    if (global.elements === undefined) delete global.elements;
+  }
+}
+
+function testAgentsLocationRecognizesOnlyTheAgentsPage() {
+  assert.deepEqual(agentsLocation('/namespaces/team-a/agents'), {namespace: 'team-a'});
+  assert.deepEqual(agentsLocation('/namespaces/team-a/agents/'), {namespace: 'team-a'});
+  for (const other of ['/namespaces/team-a/agents/guide', '/namespaces/Team_A/agents', '/namespaces/team-a/resources', '/agents', '/']) {
+    assert.equal(agentsLocation(other), null, other);
+  }
+}
+
+function agentsPageSetup() {
+  const element = tag => ({
+    tag, dataset: {}, children: [], listeners: {}, attributes: {}, className: '', textContent: '', hidden: false, open: false, href: '',
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; },
+    addEventListener(event, listener) { this.listeners[event] = listener; },
+    setAttribute(name, value) { this.attributes[name] = value; },
+  });
+  const saved = Object.fromEntries(['document', 'elements', 'state', 'openConfigDialog', 'openResourceDetail', 'api', 'loadResources', 'loadAgentConfigs'].map(name => [name, global[name]]));
+  global.document = {createElement: element};
+  global.elements = {agentsList: element('div'), agentsStatus: element('p')};
+  const agentconfigs = {resource: 'agentconfigs', kind: 'AgentConfig', label: 'Agent configs', items: [
+    {namespace: 'default', name: 'zeta'}, {namespace: 'default', name: 'guide'},
+  ]};
+  global.state = {
+    namespace: 'default', consoleView: 'agents', agentConfigs: [], agentConfigsGeneration: 0,
+    resourceGroups: [{name: 'Configuration', resources: [agentconfigs]}],
+    resourceRelationships: [{source: {resource: 'taskspawners', kind: 'TaskSpawner', name: 'aidlc'}, target: {resource: 'agentconfigs', kind: 'AgentConfig', name: 'guide'}, relationship: 'uses'}],
+  };
+  const restore = () => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete global[name];
+      else global[name] = value;
+    }
+  };
+  return {agentconfigs, restore};
+}
+
+function testAgentsPageShowsEveryConfigWithItsSkillsAndSubagents() {
+  const {restore} = agentsPageSetup();
+  const names = panel => panel.children[0].children[1].children.map(button => button.textContent);
+  try {
+    const skill = index => ({name: `skill-${index}`, plugin: 'team', description: `does ${index}`, editable: true});
+    const editable = {
+      canEdit: true, plugins: ['team'], instructions: 'rules', skills: [skill(1), skill(2)], agents: [{name: 'reviewer', plugin: 'team', description: 'reviews', editable: true}],
+      mcpServers: [], packages: [],
+    };
+    const readOnly = {canEdit: false, plugins: [], skills: Array.from({length: 9}, (_, index) => skill(index)), agents: [], mcpServers: [{name: 'docs', type: 'http'}], packages: []};
+    state.agentConfigs = [{namespace: 'default', name: 'guide', view: editable}, {namespace: 'default', name: 'zeta', view: readOnly}];
+    renderAgentsView();
+    const [guide, zeta] = elements.agentsList.children;
+    assert.equal(elements.agentsList.children.length, 2, 'Every config gets a panel');
+
+    const head = guide.children[0];
+    assert.equal(head.children[0].children[0].textContent, 'guide');
+    assert.equal(head.children[0].children[0].href, '/namespaces/default/resources/agentconfigs/guide', 'The name links to the config page');
+    assert.equal(head.children[0].children[1].textContent, '2 skills · 1 subagent · instructions 5 B · used by 1', 'Counts and who uses it are in the header');
+    assert.deepEqual(names(guide), ['Add skill', 'Add subagent', 'Edit instructions', 'Open']);
+    const [skills, subagents] = guide.children.slice(1);
+    assert.equal(skills.children[0].textContent, 'Skills · 2');
+    assert.equal(skills.open, true, 'A short list is open');
+    assert.equal(skills.children[1].children[0].children.length, 2, 'Each skill is a row');
+    assert.equal(subagents.children[0].textContent, 'Subagents · 1');
+
+    assert.deepEqual(names(zeta), ['Open'], 'Without permission there are no editing buttons');
+    assert.equal(zeta.children[0].children[0].children[1].textContent, '9 skills · 0 subagents · 1 MCP server · no instructions · used by 0');
+    assert.equal(zeta.children[1].open, false, 'A long list starts collapsed so the page stays short');
+    assert.equal(zeta.children[2].children[1].children[0].textContent, 'No subagents yet.');
+
+    // The buttons edit that panel's own config, not whichever one is open elsewhere.
+    const calls = [];
+    global.openConfigDialog = (mode, item, target) => calls.push({mode, item: item?.name, target: target.name});
+    head.children[1].children[0].listeners.click();
+    head.children[1].children[1].listeners.click();
+    head.children[1].children[2].listeners.click();
+    skills.children[1].children[0].children[0].children[0].children[0].listeners.click();
+    assert.deepEqual(calls, [
+      {mode: 'skill', item: undefined, target: 'guide'}, {mode: 'agent', item: undefined, target: 'guide'},
+      {mode: 'instructions', item: undefined, target: 'guide'}, {mode: 'skill', item: 'skill-1', target: 'guide'},
+    ]);
+
+    state.agentConfigs = [];
+    renderAgentsView();
+    assert.match(elements.agentsList.children[0].textContent, /^No agent configs in this namespace yet/);
+    state.namespace = '';
+    renderAgentsView();
+    assert.equal(elements.agentsList.children.length, 0);
+  } finally {
+    restore();
+  }
+}
+
+async function testLoadAgentConfigsFetchesEachConfigAndHandlesFailure() {
+  const {restore} = agentsPageSetup();
+  try {
+    const paths = [];
+    global.api = async path => {
+      paths.push(path);
+      return path.endsWith('/zeta') ? {config: {canEdit: true, plugins: [], skills: [], agents: [], mcpServers: [], packages: []}} : {kind: 'AgentConfig'};
+    };
+    await loadAgentConfigs();
+    assert.deepEqual(paths.sort(), ['/api/resources/agentconfigs/default/guide', '/api/resources/agentconfigs/default/zeta']);
+    assert.deepEqual(state.agentConfigs.map(entry => entry.name), ['zeta'], 'A detail without the structured view is skipped');
+    assert.equal(elements.agentsStatus.hidden, true);
+    assert.equal(elements.agentsList.children.length, 1);
+
+    global.api = async () => { throw new Error('forbidden'); };
+    await loadAgentConfigs();
+    assert.equal(elements.agentsStatus.hidden, false);
+    assert.equal(elements.agentsStatus.textContent, 'Unable to load agent configs: forbidden');
+    assert.equal(state.agentConfigs.length, 0, 'A failed load never shows stale configs');
+
+    // A slow older request must not overwrite a newer one.
+    let release;
+    global.api = path => path.endsWith('/zeta')
+      ? new Promise(resolve => { release = () => resolve({config: {plugins: [], skills: [{name: 'stale'}], agents: [], mcpServers: [], packages: []}}); })
+      : Promise.resolve({kind: 'AgentConfig'});
+    const slow = loadAgentConfigs();
+    global.api = async () => ({config: {plugins: [], skills: [{name: 'fresh'}], agents: [], mcpServers: [], packages: []}});
+    await loadAgentConfigs();
+    release();
+    await slow;
+    assert.equal(state.agentConfigs[0].view.skills[0].name, 'fresh', 'The latest load wins');
+
+    state.namespace = '';
+    await loadAgentConfigs();
+    assert.equal(elements.agentsStatus.textContent, 'Select a namespace to see its agent configs.');
+  } finally {
+    restore();
+  }
+}
+
+async function testEditorWorksOnAnyConfigAndRefreshesTheAgentsPage() {
+  const {calls} = configEditorSetup();
+  const reloads = [];
+  const opened = [];
+  try {
+    global.loadAgentConfigs = async () => { reloads.push('agents'); };
+    global.openResourceDetail = async () => { opened.push('detail'); };
+    // The config open on a detail page is "guide"; the Agents page edits another one.
+    const target = {namespace: 'team-b', name: 'other', view: {canEdit: true, plugins: ['alpha', 'beta'], instructions: '', skills: [], agents: [], mcpServers: [], packages: []}};
+    state.consoleView = 'agents';
+    openConfigDialog('skill', undefined, target);
+    assert.equal(elements.configPluginField.hidden, false, 'The target config decides whether a plugin must be chosen');
+    assert.deepEqual(elements.configPlugin.children.map(option => option.value), ['alpha', 'beta']);
+    elements.configName.value = 'triage';
+    elements.configDescription.value = 'Sorts issues';
+    elements.configPlugin.value = 'beta';
+    await saveConfigDialog();
+    const call = calls.pop();
+    assert.equal(call.path, '/api/admin/agentconfigs/team-b/other', 'The request goes to the target config');
+    assert.deepEqual(call.body, {op: 'upsertSkill', name: 'triage', description: 'Sorts issues', body: '', plugin: 'beta'});
+    assert.deepEqual([reloads, opened], [['agents'], []], 'On the Agents page the list reloads and no detail page opens');
+
+    global.window.confirm = () => true;
+    await removeConfigItem('agent', {name: 'reviewer', plugin: 'alpha'}, target);
+    assert.equal(calls.pop().path, '/api/admin/agentconfigs/team-b/other');
+    assert.deepEqual(reloads, ['agents', 'agents']);
+
+    state.consoleView = 'resource';
+    openConfigDialog('instructions', undefined, undefined);
+    assert.equal(state.configEditing.configName, 'guide', 'Without a target the config on the detail page is used');
+  } finally {
+    delete global.loadAgentConfigs;
+    configEditorTeardown();
+  }
+}
+
+function testStatusChipsFilterAndFollowTheSearch() {
+  setupResourceInspector();
+  const tasks = {resource: 'tasks', kind: 'Task', label: 'Tasks', items: [
+    {namespace: 'default', name: 'a', phase: 'Running', createdAt: '2026-11-03T00:00:00Z'},
+    {namespace: 'default', name: 'b', phase: 'Failed', createdAt: '2026-11-02T00:00:00Z'},
+    {namespace: 'default', name: 'c', phase: 'Failed', createdAt: '2026-11-01T00:00:00Z'},
+  ]};
+  const budgets = {resource: 'taskbudgets', kind: 'TaskBudget', label: 'Task budgets', items: []};
+  state.resourceGroups = [{name: 'Workloads', resources: [tasks]}, {name: 'Capacity', resources: [budgets]}];
+  elements.resourceKind.value = allResourceKind;
+  renderResources();
+  const chips = () => elements.resourceStatusChips.children.map(chip => `${chip.children[0].textContent} ${chip.children[1].textContent}${chip.attributes['aria-pressed'] === 'true' ? '*' : ''}`);
+  const rows = () => elements.resourceList.querySelectorAll('tbody')[0].children.length;
+  assert.deepEqual(chips(), ['All 3*', 'Failed 2', 'Running 1'], 'One chip per status with its count, All selected');
+  assert.equal(elements.resourceStatusChips.children[1].dataset.state, 'failed', 'The status drives the chip colour');
+
+  elements.resourceStatusChips.children[1].handlers.click();
+  assert.equal(elements.resourceStatus.value, 'Failed', 'A chip drives the same Status filter as the drop-down');
+  assert.deepEqual(chips(), ['All 3', 'Failed 2*', 'Running 1'], 'Counts stay visible for the other statuses');
+  assert.equal(rows(), 2);
+
+  elements.resourceSearch.value = 'b';
+  renderResources();
+  assert.deepEqual(chips(), ['All 1', 'Failed 1*'], 'Counts follow the search box, and a status with no match drops out');
+  assert.equal(rows(), 1);
+
+  elements.resourceStatusChips.children[0].handlers.click();
+  assert.equal(elements.resourceStatus.value, '', 'All clears the status filter');
+
+  elements.resourceSearch.value = 'no-such-resource';
+  renderResources();
+  assert.deepEqual(chips(), [], 'With nothing to filter there are no chips');
+
+  // The type rail marks empty kinds so they can be dimmed.
+  renderResourceTypeNavigation();
+  const buttons = elements.resourceTypeList.children.flatMap(child => child.tagName === 'section' ? child.children : [child]).filter(child => child.dataset?.resource);
+  assert.deepEqual(buttons.map(button => [button.dataset.resource, button.dataset.empty]), [[allResourceKind, 'false'], ['tasks', 'false'], ['taskbudgets', 'true']]);
+}
+
+function testResourcesCanBeGroupedWithTotals() {
+  setupResourceInspector();
+  global.formatSessionRecency = () => '5m ago';
+  state.resourceGroupOpen = new Map();
+  const record = (name, task, spawner, phase, createdAt, costUSD) => ({namespace: 'default', name, task, spawner, phase, createdAt, costUSD});
+  const records = {resource: 'taskrecords', kind: 'TaskRecord', label: 'Task records', items: [
+    record('r1', 'aidlc-25', 'aidlc', 'Succeeded', '2026-12-01T10:00:00Z', 0.5),
+    record('r2', 'aidlc-25', 'aidlc', 'Succeeded', '2026-12-01T11:00:00Z', 0.25),
+    record('r3', 'aidlc-review-25', 'aidlc-review', 'Failed', '2026-12-01T12:00:00Z', 0.1),
+    record('r4', 'aidlc-23', 'aidlc', 'Succeeded', '2026-11-30T09:00:00Z', 0),
+    record('r5', 'hello', '', 'Succeeded', '2026-11-29T09:00:00Z', 0),
+  ]};
+  state.resourceGroups = [{name: 'Workloads', resources: [records]}];
+  elements.resourceKind.value = 'taskrecords';
+  const groups = () => elements.resourceList.querySelectorAll('details');
+  const titles = () => groups().map(group => group.children[0].children[0].textContent);
+  const summaryOf = group => group.children[0].children.map(child => child.textContent);
+  try {
+    renderResources();
+    assert.equal(groups().length, 0, 'Without a grouping the list stays flat');
+
+    elements.resourceGroupBy.value = 'issue';
+    renderResources();
+    assert.deepEqual(titles(), ['Issue #25', 'Issue #23', 'No issue number'], 'Groups by issue number, most recent activity first; a name with no number is kept, not dropped');
+    assert.deepEqual(summaryOf(groups()[0]), ['Issue #25', '3 resources', 'Succeeded 2', 'Failed 1', '$0.85', 'last 5m ago'], 'A group shows its size, status mix, total cost and last activity');
+    assert.deepEqual(summaryOf(groups()[1]), ['Issue #23', '1 resource', 'Succeeded 1', 'last 5m ago'], 'No cost is shown when a group cost nothing');
+    assert.deepEqual(groups().map(group => group.open), [false, false, false], 'Groups start collapsed, so every issue is visible at once');
+    assert.equal(groups()[0].children[1].querySelectorAll('th button').length, 0, 'The sort controls of the flat table are not repeated in each group');
+    assert.equal(groups()[0].children[1].querySelectorAll('tbody')[0].children.length, 3);
+
+    // A group the person opens stays open when the list refreshes.
+    groups()[1].open = true;
+    groups()[1].handlers.toggle();
+    groups()[0].open = false;
+    groups()[0].handlers.toggle();
+    renderResources();
+    assert.deepEqual(groups().map(group => group.open), [false, true, false], 'Open and closed groups survive the 10 second refresh');
+
+    elements.resourceGroupBy.value = 'kind';
+    renderResources();
+    assert.deepEqual(groups().map(group => group.open), [true], 'A single group has nothing to hide behind, so it starts open');
+    elements.resourceGroupBy.value = 'issue';
+    renderResources();
+
+    for (const [grouping, expected] of [
+      ['task', ['aidlc-review-25', 'aidlc-25', 'aidlc-23', 'hello']],
+      ['spawner', ['aidlc-review', 'aidlc', 'No spawner']],
+      ['status', ['Failed', 'Succeeded']],
+      ['kind', ['TaskRecord']],
+    ]) {
+      elements.resourceGroupBy.value = grouping;
+      renderResources();
+      assert.deepEqual(titles(), expected, `Group by ${grouping}`);
+    }
+
+    elements.resourceGroupBy.value = 'issue';
+    elements.resourceSearch.value = 'no-such-run';
+    renderResources();
+    assert.equal(groups().length, 0, 'With nothing to show there are no empty groups');
+    assert.match(elements.resourceList.children[0].textContent, /^No resources match your filters/);
+  } finally {
+    delete global.formatSessionRecency;
+  }
+}
+
+function testRunsEntryOpensRunHistoryGroupedByIssue() {
+  const saved = {setConsoleView: global.setConsoleView, openResourceInventory: global.openResourceInventory, elements: global.elements};
+  const calls = [];
+  global.setConsoleView = view => calls.push(`view:${view}`);
+  global.openResourceInventory = kind => calls.push(`inventory:${kind}`);
+  global.elements = {resourceGroupBy: {value: ''}};
+  try {
+    showRuns();
+    assert.deepEqual(calls, ['view:resources', 'inventory:taskrecords']);
+    assert.equal(elements.resourceGroupBy.value, 'issue', 'Runs opens the history grouped by issue');
+  } finally {
+    global.setConsoleView = saved.setConsoleView;
+    global.openResourceInventory = saved.openResourceInventory;
+    if (saved.elements === undefined) delete global.elements;
+    else global.elements = saved.elements;
+  }
+}
+
+function testStatusBarIsHiddenOnSessionsAndShownOnEveryOtherPage() {
+  const navigationButton = () => ({setAttribute() {}, removeAttribute() {}});
+  global.state = {consoleView: 'overview', selected: {}, sessions: []};
+  global.elements = {
+    overviewView: {hidden: false}, sessionsView: {hidden: true}, agentsView: {hidden: true}, statusBar: {hidden: false},
+    resourcesView: {hidden: true}, resourceDetailPanel: {hidden: true}, adminView: {hidden: true}, sessionSidebar: {hidden: true},
+    overviewButton: navigationButton(), sessionsButton: navigationButton(), agentsButton: navigationButton(), runsButton: navigationButton(),
+    automationButton: navigationButton(), resourcesButton: navigationButton(), adminButton: navigationButton(), resourceKind: {value: ''},
+  };
+  global.updateCurrentRequest = () => {};
+  global.resizeComposer = () => {};
+  global.updateJumpToLatest = () => {};
+  global.setSidebarOpen = () => {};
+  const savedLoaders = {loadAgentConfigs: global.loadAgentConfigs, loadAdmin: global.loadAdmin};
+  global.loadAgentConfigs = () => {};
+  global.loadAdmin = () => {};
+  try {
+    for (const view of ['overview', 'agents', 'resources', 'admin']) {
+      setConsoleView(view);
+      assert.equal(elements.statusBar.hidden, false, `The status bar is shown on ${view}`);
+    }
+    setConsoleView('sessions');
+    assert.equal(elements.statusBar.hidden, true, 'Sessions has its own composer footer, so the status bar steps aside');
+    setConsoleView('overview');
+    assert.equal(elements.statusBar.hidden, false);
+  } finally {
+    Object.assign(global, savedLoaders);
+  }
+}
+
+function testStatusBarSaysHowFreshTheDataIs() {
+  const second = 1000;
+  const now = Date.UTC(2026, 11, 2, 12, 0, 0);
+  assert.deepEqual(statusBarState(now, 0, false), {state: 'loading', text: 'Connecting…'});
+  assert.deepEqual(statusBarState(now, now - 2 * second, false), {state: 'live', text: 'Live · updated just now'});
+  assert.deepEqual(statusBarState(now, now - 12 * second, false), {state: 'live', text: 'Live · updated 12s ago'});
+  assert.deepEqual(statusBarState(now, now - 29 * second, false).state, 'live', 'Refreshes are 10 seconds apart, so 29 seconds is still current');
+  assert.deepEqual(statusBarState(now, now - 30 * second, false), {state: 'stale', text: 'Not updating · last updated 30s ago'});
+  assert.deepEqual(statusBarState(now, now - 190 * second, false), {state: 'stale', text: 'Not updating · last updated 3m ago'});
+  assert.deepEqual(statusBarState(now, now - 8 * second, true), {state: 'offline', text: 'Connection lost · last updated 8s ago'}, 'A failed refresh wins over a recent success');
+  assert.deepEqual(statusBarState(now, 0, true), {state: 'offline', text: 'Connection lost · retrying'});
+
+  global.elements = {statusDot: {dataset: {}}, statusText: {textContent: ''}};
+  global.state = {lastRefreshAt: Date.now() - 12 * second, connectionFailed: false};
+  try {
+    renderStatusBar();
+    assert.equal(elements.statusDot.dataset.state, 'live');
+    assert.match(elements.statusText.textContent, /^Live · updated 1[2-3]s ago$/);
+    state.connectionFailed = true;
+    renderStatusBar();
+    assert.equal(elements.statusDot.dataset.state, 'offline');
+  } finally {
+    delete global.elements;
+    delete global.state;
+  }
+}
+
+function testRunsBadgeCountsStartingAndRunningTasks() {
+  global.elements = {runsLiveCount: {textContent: '', hidden: true}};
+  const task = (name, phase) => ({namespace: 'default', name, phase, createdAt: '2026-12-01T10:00:00Z'});
+  const tasks = {resource: 'tasks', kind: 'Task', label: 'Tasks', items: [task('a', 'Running'), task('b', 'Pending'), task('c', 'Succeeded'), task('d', 'Waiting')]};
+  const records = {resource: 'taskrecords', kind: 'TaskRecord', label: 'Task records', items: [task('uid', 'Running')]};
+  try {
+    renderRunsBadge([records, tasks]);
+    assert.deepEqual([elements.runsLiveCount.textContent, elements.runsLiveCount.hidden], ['2', false], 'Only starting and running Tasks count; records, finished and waiting ones do not');
+    renderRunsBadge([{...tasks, items: tasks.items.slice(2)}]);
+    assert.equal(elements.runsLiveCount.hidden, true, 'Nothing active means no badge');
+  } finally {
+    delete global.elements;
+  }
+}
+
+function testSidebarUserCardShowsWhoIsSignedIn() {
+  global.elements = {sidebarUserAvatar: {textContent: ''}, sidebarUserName: {textContent: ''}, sidebarUserDetail: {textContent: ''}};
+  try {
+    renderSidebarUser('oidc:alice');
+    assert.deepEqual([elements.sidebarUserName.textContent, elements.sidebarUserDetail.textContent, elements.sidebarUserAvatar.textContent], ['oidc:alice', 'Signed in', 'A'], 'The avatar uses the name without its identity-provider prefix');
+    renderSidebarUser(undefined);
+    assert.deepEqual([elements.sidebarUserName.textContent, elements.sidebarUserDetail.textContent, elements.sidebarUserAvatar.textContent], ['Signed in', 'Shared console token', 'K'], 'Token mode has no person to name, and says so');
+  } finally {
+    delete global.elements;
+  }
+}
+
+async function testRefreshUpdatesTheStatusBar() {
+  setupResourceInspector();
+  state.resourceGroups = [];
+  const inventory = {groups: [{name: 'Workloads', resources: [{resource: 'tasks', kind: 'Task', label: 'Tasks', items: []}]}]};
+  const saved = {api: global.api, showToast: global.showToast, renderOverview: global.renderOverview, renderResourceKindOptions: global.renderResourceKindOptions, loadResources: global.loadResources};
+  global.loadResources = realLoadResources;
+  const toasts = [];
+  global.showToast = message => toasts.push(message);
+  global.renderOverview = () => {};
+  global.renderResourceKindOptions = () => {};
+  try {
+    global.api = async () => inventory;
+    await loadResources({quiet: true});
+    assert.equal(elements.statusDot.dataset.state, 'live', 'A successful refresh makes the footer live');
+    assert.equal(state.connectionFailed, false);
+    assert.ok(state.lastRefreshAt > 0);
+    const refreshedAt = state.lastRefreshAt;
+
+    global.api = async () => { throw new Error('connection refused'); };
+    await loadResources({quiet: true});
+    assert.equal(elements.statusDot.dataset.state, 'offline', 'A failed refresh turns the footer red even when it stays quiet');
+    assert.match(elements.statusText.textContent, /^Connection lost · last updated /);
+    assert.equal(state.lastRefreshAt, refreshedAt, 'The time of the last good refresh is kept');
+    assert.deepEqual(toasts, [], 'The 10 second background refresh does not pop up an error');
+
+    await loadResources();
+    assert.deepEqual(toasts, ['connection refused'], 'A refresh the person asked for does report the error');
+
+    global.api = async () => inventory;
+    await loadResources({quiet: true});
+    assert.equal(elements.statusDot.dataset.state, 'live', 'It recovers by itself on the next good refresh');
+  } finally {
+    Object.assign(global, saved);
+  }
+}
+
 function testResourceLocations() {
   assert.deepEqual(resourceLocation('/namespaces/team-a/resources'), {namespace: 'team-a', resource: undefined, name: undefined});
   assert.deepEqual(resourceLocation('/namespaces/team-a/resources/tasks/build'), {namespace: 'team-a', resource: 'tasks', name: 'build'});
@@ -655,9 +1104,9 @@ function setupResourceInspector() {
     resourceDetail: null, resourceDetailGeneration: 0, resourceDetailLogGeneration: 0,
   };
   global.elements = Object.fromEntries([
-    'overviewView', 'sessionsView', 'resourcesView', 'adminView', 'sessionSidebar',
-    'overviewButton', 'sessionsButton', 'runsButton', 'automationButton', 'resourcesButton', 'adminButton', 'backToResources',
-    'resourceKind', 'resourceTypeList', 'resourceListTitle', 'resourceListCount', 'resourceListSummary',
+    'overviewView', 'sessionsView', 'agentsView', 'statusBar', 'resourcesView', 'adminView', 'sessionSidebar',
+    'overviewButton', 'sessionsButton', 'agentsButton', 'runsButton', 'automationButton', 'resourcesButton', 'adminButton', 'backToResources',
+    'resourceKind', 'resourceStatusChips', 'resourceGroupBy', 'statusDot', 'statusText', 'resourceTotalCount', 'resourceTypeList', 'resourceListTitle', 'resourceListCount', 'resourceListSummary',
     'resourceSearch', 'resourceStatus', 'resourceSort', 'resourceList',
     'resourceInventoryPanel', 'resourceDiagramPanel', 'resourceInventoryTab', 'resourceRelationshipFocus',
     'resourceDetailTitle', 'resourceDetailSubtitle', 'resourceDetailTabs', 'resourceDetailSummaryTab',
@@ -1081,6 +1530,16 @@ testConsoleNavShortcutsHighlightTheirKind();
 testRunningNowListsOnlyActiveTasks();
 testAgentConfigViewShowsStructuredSectionsAndHints();
 testAgentConfigViewShowsActionsOnlyToEditors();
+testResourcesEntryClearsTheRunsAndAutomationShortcuts();
+testAgentsLocationRecognizesOnlyTheAgentsPage();
+testAgentsPageShowsEveryConfigWithItsSkillsAndSubagents();
+testStatusChipsFilterAndFollowTheSearch();
+testResourcesCanBeGroupedWithTotals();
+testRunsEntryOpensRunHistoryGroupedByIssue();
+testStatusBarIsHiddenOnSessionsAndShownOnEveryOtherPage();
+testStatusBarSaysHowFreshTheDataIs();
+testRunsBadgeCountsStartingAndRunningTasks();
+testSidebarUserCardShowsWhoIsSignedIn();
 testResourceLocations();
 testResourceInventoryFilteringSortingAndColumns();
 testResourceRelationshipHelpersResolveExistingAndMissingResources();
@@ -1095,6 +1554,9 @@ testResourceDetailsIgnoreStaleResponses()
   .then(() => testRefreshReportsOptionFailures())
   .then(() => testResourceInspectorSummaryRelationshipsAndClose())
   .then(() => testResourceDetailTabsSupportKeyboardNavigation())
+  .then(() => testRefreshUpdatesTheStatusBar())
   .then(() => testAgentConfigEditorSendsExactRequests())
+  .then(() => testLoadAgentConfigsFetchesEachConfigAndHandlesFailure())
+  .then(() => testEditorWorksOnAnyConfigAndRefreshesTheAgentsPage())
   .then(() => testAgentConfigEditorKeepsTheDialogOpenOnErrorAndRemovesOnConfirm())
   .then(() => process.stdout.write('Console resources tests passed\n'));

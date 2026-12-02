@@ -100,6 +100,8 @@
         resourceStatus: document.querySelector('#resource-status'),
         resourceSort: document.querySelector('#resource-sort'),
         resourceList: document.querySelector('#resource-list'),
+        resourceStatusChips: document.querySelector('#resource-status-chips'),
+        resourceGroupBy: document.querySelector('#resource-group-by'),
         resourceDetailPanel: document.querySelector('#resource-detail-panel'),
         backToResources: document.querySelector('#back-to-resources'),
         resourceDetailTitle: document.querySelector('#resource-detail-title'),
@@ -120,6 +122,19 @@
         resourceDetailLogs: document.querySelector('#resource-detail-logs'),
         resourceDetailYAML: document.querySelector('#resource-detail-yaml'),
         resourceDetailConfig: document.querySelector('#resource-detail-config'),
+        agentsView: document.querySelector('#agents-view'),
+        statusBar: document.querySelector('#status-bar'),
+        statusDot: document.querySelector('#status-dot'),
+        statusText: document.querySelector('#status-text'),
+        runsLiveCount: document.querySelector('#runs-live-count'),
+        sidebarUserAvatar: document.querySelector('#sidebar-user-avatar'),
+        sidebarUserName: document.querySelector('#sidebar-user-name'),
+        sidebarUserDetail: document.querySelector('#sidebar-user-detail'),
+        agentsButton: document.querySelector('#console-agents'),
+        agentsList: document.querySelector('#agents-list'),
+        agentsStatus: document.querySelector('#agents-status'),
+        newAgentConfig: document.querySelector('#new-agent-config'),
+        refreshAgents: document.querySelector('#refresh-agents'),
         configDialog: document.querySelector('#config-dialog'),
         configForm: document.querySelector('#config-form'),
         configDialogTitle: document.querySelector('#config-dialog-title'),
@@ -340,6 +355,11 @@
         resourceDetailTask: null,
         resourceDetailConfig: null,
         configEditing: null,
+        agentConfigs: [],
+        resourceGroupOpen: new Map(),
+        lastRefreshAt: 0,
+        connectionFailed: false,
+        agentConfigsGeneration: 0,
         configSaving: false,
         resourceDetailSpawner: null,
         sourceStorageClassNamePresent: false,
@@ -761,6 +781,10 @@
         const match = /^\/namespaces\/([a-z0-9.-]+)\/resources(?:\/([a-z]+)\/([a-z0-9.-]+))?\/?$/.exec(pathname);
         return match ? { namespace: match[1], resource: match[2], name: match[3] } : null;
     }
+    function agentsLocation(pathname) {
+        const match = /^\/namespaces\/([a-z0-9.-]+)\/agents\/?$/.exec(pathname);
+        return match ? { namespace: match[1] } : null;
+    }
     function sessionLocation(pathname) {
         const match = /^\/namespaces\/([a-z0-9.-]+)\/sessions(?:\/([a-z0-9.-]+))?\/?$/.exec(pathname);
         return match ? { namespace: match[1], name: match[2] } : null;
@@ -780,7 +804,7 @@
         url.pathname = state.consoleView === 'resource' && state.resourceDetail
             ? resourcePagePath(state.resourceDetail.collection.resource, state.resourceDetail.item)
             : state.consoleView === 'sessions' && state.selected ? sessionPagePath(state.selected)
-                : ['resources', 'sessions'].includes(state.consoleView) && state.namespace ? `/namespaces/${encodeURIComponent(state.namespace)}/${state.consoleView}` : '/';
+                : ['resources', 'sessions', 'agents'].includes(state.consoleView) && state.namespace ? `/namespaces/${encodeURIComponent(state.namespace)}/${state.consoleView}` : '/';
         if (state.namespace)
             url.searchParams.set('namespace', state.namespace);
         else
@@ -802,7 +826,8 @@
         const url = new URL(window.location.href);
         const resource = resourceLocation(url.pathname);
         const sessionRoute = sessionLocation(url.pathname);
-        const namespace = sessionRoute?.namespace || resource?.namespace || url.searchParams.get('namespace');
+        const agentsRoute = agentsLocation(url.pathname);
+        const namespace = sessionRoute?.namespace || resource?.namespace || agentsRoute?.namespace || url.searchParams.get('namespace');
         const name = sessionRoute ? sessionRoute.name : resource ? null : url.searchParams.get('session');
         const uid = url.searchParams.get('uid');
         try {
@@ -810,7 +835,7 @@
             if (navigationID !== consoleNavigationID)
                 return;
             consoleLocationReady = true;
-            if (url.pathname !== '/' && !resource && !sessionRoute)
+            if (url.pathname !== '/' && !resource && !sessionRoute && !agentsRoute)
                 throw new Error('Unknown Console page');
             if (name && !namespace)
                 throw new Error('A Session link requires a namespace');
@@ -852,7 +877,7 @@
             }
             else {
                 selectSession(null, false, { updateLocation: false });
-                setConsoleView(sessionRoute ? 'sessions' : 'overview', { updateLocation: false });
+                setConsoleView(sessionRoute ? 'sessions' : agentsRoute ? 'agents' : 'overview', { updateLocation: false });
             }
             updateConsoleLocation(true);
         }
@@ -860,7 +885,7 @@
             if (navigationID !== consoleNavigationID)
                 return;
             selectSession(null, false, { updateLocation: false });
-            setConsoleView(resource ? 'resources' : name || sessionRoute ? 'sessions' : 'overview', { updateLocation: false });
+            setConsoleView(resource ? 'resources' : name || sessionRoute ? 'sessions' : agentsRoute ? 'agents' : 'overview', { updateLocation: false });
             showToast(errorMessage(error));
         }
     }
@@ -894,11 +919,13 @@
         return state.resourceGroups.flatMap(group => group.resources.map(resource => ({ ...resource, group: group.name })));
     }
     function setConsoleView(view, { updateLocation = true } = {}) {
-        state.consoleView = ['overview', 'sessions', 'resources', 'resource', 'admin'].includes(view) ? view : 'overview';
+        state.consoleView = ['overview', 'sessions', 'agents', 'resources', 'resource', 'admin'].includes(view) ? view : 'overview';
         if (state.resourceDetail && state.consoleView !== 'resource')
             closeResourceDetail(false, { updateLocation: false });
         elements.overviewView.hidden = state.consoleView !== 'overview';
         elements.sessionsView.hidden = state.consoleView !== 'sessions';
+        elements.agentsView.hidden = state.consoleView !== 'agents';
+        elements.statusBar.hidden = state.consoleView === 'sessions';
         elements.resourcesView.hidden = !['resources', 'resource'].includes(state.consoleView);
         elements.resourceDetailPanel.hidden = state.consoleView !== 'resource';
         elements.adminView.hidden = state.consoleView !== 'admin';
@@ -912,6 +939,8 @@
         }
         if (state.consoleView === 'admin')
             void loadAdmin();
+        if (state.consoleView === 'agents')
+            void loadAgentConfigs();
         if (updateLocation)
             updateConsoleLocation();
         updateJumpToLatest();
@@ -930,6 +959,7 @@
             [elements.sessionsButton, 'sessions'],
             [elements.runsButton, 'runs'],
             [elements.automationButton, 'automation'],
+            [elements.agentsButton, 'agents'],
             [elements.resourcesButton, 'resources'],
             [elements.adminButton, 'admin'],
         ]) {
@@ -939,6 +969,21 @@
             else
                 button.removeAttribute('aria-current');
         }
+    }
+    // The Resources entry shows every kind. Runs and Automation are shortcuts that pick one kind, so
+    // coming back through Resources must clear that choice or the click would appear to do nothing.
+    function showResourcesEntry() {
+        setConsoleView('resources');
+        if ([runsResource, automationResource].includes(elements.resourceKind.value)) {
+            elements.resourceGroupBy.value = '';
+            selectResourceKind(allResourceKind);
+        }
+    }
+    // Runs opens the run history grouped by issue, which is how people ask about it.
+    function showRuns() {
+        setConsoleView('resources');
+        elements.resourceGroupBy.value = 'issue';
+        openResourceInventory(runsResource);
     }
     function resourceAge(createdAt) {
         return createdAt ? formatSessionRecency({ createdAt }, true) : '—';
@@ -1017,6 +1062,7 @@
             const kindCell = document.createElement('td');
             kindCell.className = 'resource-row-kind';
             kindCell.dataset.label = 'Kind';
+            kindCell.dataset.resource = collection.resource;
             kindCell.textContent = collection.kind;
             const statusCell = document.createElement('td');
             statusCell.dataset.label = 'Status';
@@ -1070,6 +1116,12 @@
         row.append(dot, text, meta);
         return row;
     }
+    // The Runs entry shows how many Tasks are starting or running, so you can tell without opening it.
+    function renderRunsBadge(collections) {
+        const active = activeTaskEntries(collections).length;
+        elements.runsLiveCount.textContent = String(active);
+        elements.runsLiveCount.hidden = active === 0;
+    }
     function renderRunningNow(collections) {
         const active = activeTaskEntries(collections);
         const starting = active.filter(({ item }) => resourceStatus(item) === 'Pending').length;
@@ -1085,6 +1137,7 @@
         elements.summaryGrid.replaceChildren();
         const collections = resourceCollections();
         renderRunningNow(collections);
+        renderRunsBadge(collections);
         // Kinds that have objects come first, so the empty ones do not push real data down.
         const ordered = [...collections].sort((left, right) => Number(right.items.length > 0) - Number(left.items.length > 0));
         for (const collection of ordered) {
@@ -1345,6 +1398,7 @@
         const button = document.createElement('button');
         button.type = 'button';
         button.dataset.resource = resource;
+        button.dataset.empty = String(count === 0);
         const name = document.createElement('span');
         name.textContent = label;
         const badge = document.createElement('span');
@@ -1412,6 +1466,108 @@
             return (direction === 'asc' ? compared : -compared) || `${left.collection.kind}/${left.item.name}`.localeCompare(`${right.collection.kind}/${right.item.name}`);
         });
     }
+    // The issue number is the trailing number of a task name such as aidlc-25 or aidlc-review-25.
+    function resourceIssueNumber(item) {
+        return /-(\d+)$/.exec(item.task || item.name)?.[1] || '';
+    }
+    function resourceGroupLabel({ collection, item }, grouping) {
+        switch (grouping) {
+            case 'issue': return resourceIssueNumber(item) ? `Issue #${resourceIssueNumber(item)}` : 'No issue number';
+            case 'task': return item.task || item.title || item.name;
+            case 'spawner': return item.spawner || 'No spawner';
+            case 'status': return resourceStatus(item);
+            default: return collection.kind;
+        }
+    }
+    function groupResourceEntries(entries, grouping) {
+        const groups = new Map();
+        for (const entry of entries) {
+            const label = resourceGroupLabel(entry, grouping);
+            let group = groups.get(label);
+            if (!group) {
+                group = { key: label, label, entries: [], latest: '', costUSD: 0, statuses: new Map() };
+                groups.set(label, group);
+            }
+            group.entries.push(entry);
+            group.latest = String(entry.item.createdAt || '') > group.latest ? String(entry.item.createdAt) : group.latest;
+            group.costUSD += entry.item.costUSD || 0;
+            const status = resourceStatus(entry.item);
+            group.statuses.set(status, (group.statuses.get(status) || 0) + 1);
+        }
+        return [...groups.values()].sort((left, right) => right.latest.localeCompare(left.latest) || left.label.localeCompare(right.label));
+    }
+    function createResourceGroups(entries, emptyMessage, grouping, showKind) {
+        const wrap = document.createElement('div');
+        wrap.className = 'resource-groups';
+        const groups = groupResourceEntries(entries, grouping);
+        groups.forEach(group => {
+            const details = document.createElement('details');
+            details.className = 'resource-group';
+            const openKey = `${grouping}/${group.key}`;
+            details.open = state.resourceGroupOpen.has(openKey) ? Boolean(state.resourceGroupOpen.get(openKey)) : groups.length === 1;
+            details.addEventListener('toggle', () => state.resourceGroupOpen.set(openKey, details.open));
+            const summary = document.createElement('summary');
+            const title = document.createElement('strong');
+            title.className = 'resource-group-title';
+            title.textContent = group.label;
+            const count = document.createElement('span');
+            count.className = 'resource-group-meta';
+            count.textContent = `${group.entries.length} ${group.entries.length === 1 ? 'resource' : 'resources'}`;
+            summary.append(title, count);
+            for (const [status, total] of [...group.statuses].sort((left, right) => right[1] - left[1])) {
+                const badge = document.createElement('span');
+                badge.className = 'resource-group-status';
+                badge.dataset.state = status.toLowerCase();
+                badge.textContent = `${status} ${total}`;
+                summary.append(badge);
+            }
+            if (group.costUSD > 0) {
+                const cost = document.createElement('span');
+                cost.className = 'resource-group-meta';
+                cost.textContent = `$${group.costUSD.toFixed(2)}`;
+                summary.append(cost);
+            }
+            if (group.latest) {
+                const latest = document.createElement('span');
+                latest.className = 'resource-group-meta';
+                latest.textContent = `last ${resourceAge(group.latest)}`;
+                summary.append(latest);
+            }
+            details.append(summary, createResourceTable(group.entries, emptyMessage, { showKind, sortable: false }));
+            wrap.append(details);
+        });
+        return wrap;
+    }
+    // One chip per status with its count, so the common filter is a single click. The chips follow
+    // the search box and drive the same Status filter as the drop-down.
+    function renderResourceStatusChips(entries, statuses, selected) {
+        elements.resourceStatusChips.replaceChildren();
+        if (!entries.length && !selected)
+            return;
+        const addChip = (label, count, value) => {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'resource-chip';
+            chip.dataset.state = value.toLowerCase();
+            chip.setAttribute('aria-pressed', String(value === selected));
+            const text = document.createElement('span');
+            text.textContent = label;
+            const total = document.createElement('b');
+            total.textContent = String(count);
+            chip.append(text, total);
+            chip.addEventListener('click', () => {
+                elements.resourceStatus.value = value;
+                renderResources();
+            });
+            elements.resourceStatusChips.append(chip);
+        };
+        addChip('All', entries.length, '');
+        for (const status of statuses) {
+            const count = entries.filter(({ item }) => resourceStatus(item) === status).length;
+            if (count || status === selected)
+                addChip(status, count, status);
+        }
+    }
     function renderResources() {
         syncConsoleNav();
         const collections = resourceCollections();
@@ -1430,6 +1586,7 @@
             addOption(elements.resourceStatus, status, status);
         elements.resourceStatus.value = selectedStatus;
         const status = elements.resourceStatus.value;
+        renderResourceStatusChips(filterResourceEntries(entries, elements.resourceSearch.value), statuses, status);
         const matches = filterResourceEntries(entries, elements.resourceSearch.value).filter(entry => !status || resourceStatus(entry.item) === status);
         const filteredEntries = sortResourceEntries(matches, elements.resourceSort.value);
         const query = elements.resourceSearch.value.trim();
@@ -1447,7 +1604,10 @@
         const emptyMessage = !state.namespace ? 'Select a namespace to view resources.' : query || status
             ? 'No resources match your filters. Try another search or status.'
             : `No ${collection?.label.toLowerCase() || 'resources'} in ${state.namespace}.`;
-        elements.resourceList.replaceChildren(createResourceTable(filteredEntries, emptyMessage, { showKind: !collection, sortable: true }));
+        const grouping = elements.resourceGroupBy.value;
+        elements.resourceList.replaceChildren(grouping && filteredEntries.length
+            ? createResourceGroups(filteredEntries, emptyMessage, grouping, !collection)
+            : createResourceTable(filteredEntries, emptyMessage, { showKind: !collection, sortable: true }));
     }
     function memberName(member) {
         return member.username.startsWith(state.memberInventory?.usernamePrefix || '')
@@ -1905,6 +2065,29 @@ ${specs[collection.resource]}`;
             button.disabled = false;
         }
     }
+    // What the footer says about how fresh the data on screen is. The Console refreshes every 10 seconds.
+    function statusBarState(now, lastRefreshAt, failed) {
+        const age = lastRefreshAt ? Math.max(0, Math.floor((now - lastRefreshAt) / 1000)) : -1;
+        const ago = age < 5 ? 'just now' : age < 60 ? `${age}s ago` : `${Math.floor(age / 60)}m ago`;
+        if (failed)
+            return { state: 'offline', text: lastRefreshAt ? `Connection lost · last updated ${ago}` : 'Connection lost · retrying' };
+        if (age < 0)
+            return { state: 'loading', text: 'Connecting…' };
+        if (age >= 30)
+            return { state: 'stale', text: `Not updating · last updated ${ago}` };
+        return { state: 'live', text: `Live · updated ${ago}` };
+    }
+    function renderStatusBar() {
+        const status = statusBarState(Date.now(), state.lastRefreshAt, state.connectionFailed);
+        elements.statusDot.dataset.state = status.state;
+        elements.statusText.textContent = status.text;
+    }
+    function renderSidebarUser(username) {
+        const name = username || 'Signed in';
+        elements.sidebarUserName.textContent = name;
+        elements.sidebarUserDetail.textContent = username ? 'Signed in' : 'Shared console token';
+        elements.sidebarUserAvatar.textContent = (username || 'K').replace(/^[a-z]+:/i, '').charAt(0).toUpperCase() || 'K';
+    }
     async function loadResources({ quiet = false } = {}) {
         if (!state.namespace)
             return;
@@ -1917,6 +2100,9 @@ ${specs[collection.resource]}`;
                 return;
             state.resourceGroups = inventory.groups || [];
             state.resourceRelationships = inventory.relationships || [];
+            state.lastRefreshAt = Date.now();
+            state.connectionFailed = false;
+            renderStatusBar();
             renderResourceKindOptions();
             renderOverview();
             renderResources();
@@ -1935,8 +2121,12 @@ ${specs[collection.resource]}`;
             }
         }
         catch (error) {
-            if (!quiet && generation === state.namespaceGeneration && listGeneration === state.resourceListGeneration)
-                showToast(errorMessage(error));
+            if (generation === state.namespaceGeneration && listGeneration === state.resourceListGeneration) {
+                state.connectionFailed = true;
+                renderStatusBar();
+                if (!quiet)
+                    showToast(errorMessage(error));
+            }
         }
     }
     async function refreshConsole() {
@@ -2018,7 +2208,7 @@ ${specs[collection.resource]}`;
     function configSize(bytes = 0) {
         return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
     }
-    function createConfigCard(item, kind, canEdit) {
+    function createConfigCard(item, kind, canEdit, target) {
         const card = configElement('div', 'config-card');
         card.dataset.search = [item.name, item.description, item.plugin, item.tools].filter(Boolean).join(' ').toLowerCase();
         const title = configElement('div', 'config-card-title');
@@ -2027,7 +2217,7 @@ ${specs[collection.resource]}`;
             const nameButton = configElement('button', 'config-card-name-button', item.name);
             nameButton.type = 'button';
             nameButton.title = `Edit ${item.name}`;
-            nameButton.addEventListener('click', () => openConfigDialog(kind, item));
+            nameButton.addEventListener('click', () => openConfigDialog(kind, item, target));
             title.append(nameButton);
         }
         else
@@ -2047,17 +2237,17 @@ ${specs[collection.resource]}`;
         if (canEdit && kind !== 'mcp') {
             const actions = configElement('div', 'config-card-actions');
             if (item.editable)
-                actions.append(configButton('Edit', () => openConfigDialog(kind, item), { ariaLabel: `Edit ${item.name}` }));
+                actions.append(configButton('Edit', () => openConfigDialog(kind, item, target), { ariaLabel: `Edit ${item.name}` }));
             else
                 actions.append(configElement('span', 'config-hint', 'Too large to edit here. Use the YAML tab.'));
-            actions.append(configButton('Remove', () => { void removeConfigItem(kind, item); }, { danger: true, ariaLabel: `Remove ${item.name}` }));
+            actions.append(configButton('Remove', () => { void removeConfigItem(kind, item, target); }, { danger: true, ariaLabel: `Remove ${item.name}` }));
             card.append(actions);
         }
         return card;
     }
-    function appendFilterableCards(section, items, noun, kind, canEdit) {
+    function appendFilterableCards(section, items, noun, kind, canEdit, target) {
         const list = configElement('div', 'config-card-list');
-        const cards = items.map(item => createConfigCard(item, kind, canEdit));
+        const cards = items.map(item => createConfigCard(item, kind, canEdit, target));
         list.append(...cards);
         if (items.length > 6) {
             const filter = document.createElement('input');
@@ -2094,14 +2284,16 @@ ${specs[collection.resource]}`;
         }
         const used = createConfigSection('Used by', incoming.length, 'The Tasks, spawners and Sessions that attach this config.');
         if (incoming.length) {
+            const chips = configElement('div', 'config-chips');
             for (const edge of incoming) {
                 const related = resourceEntryForReference(edge.source);
                 const button = configElement('button', 'resource-related-button', `${related.collection.kind}/${related.item.name} · ${edge.relationship}`);
                 button.type = 'button';
                 button.disabled = Boolean(related.item.missing);
                 button.addEventListener('click', () => openResourceDetail(related.collection, related.item));
-                used.append(button);
+                chips.append(button);
             }
+            used.append(chips);
         }
         else {
             used.append(configElement('p', 'config-empty', 'Nothing uses this config yet. Reference it under agentConfigRefs on a Task, TaskSpawner or Session.'));
@@ -2179,13 +2371,15 @@ ${specs[collection.resource]}`;
             },
         };
     }
-    function openConfigDialog(mode, item) {
-        const config = state.resourceDetailConfig;
+    // target names the config to change. Without it the config open on its detail page is used.
+    function openConfigDialog(mode, item, target) {
         const detail = state.resourceDetail;
-        if (mode !== 'create' && (!config || !detail))
+        const context = target ?? (detail && state.resourceDetailConfig ? { namespace: detail.item.namespace, name: detail.item.name, view: state.resourceDetailConfig } : undefined);
+        const config = context?.view;
+        if (mode !== 'create' && !context)
             return;
         const copy = configDialogCopy()[mode];
-        state.configEditing = { mode, namespace: state.namespace, configName: detail?.item.name || '', item };
+        state.configEditing = { mode, namespace: context?.namespace || state.namespace, configName: context?.name || '', item };
         const named = mode === 'skill' || mode === 'agent' || mode === 'create';
         const described = mode === 'skill' || mode === 'agent';
         elements.configDialogTitle.textContent = item ? `${copy.edit} ${item.name}` : copy.add;
@@ -2271,26 +2465,32 @@ ${specs[collection.resource]}`;
             elements.configSave.disabled = false;
         }
     }
-    async function removeConfigItem(kind, item) {
+    async function removeConfigItem(kind, item, target) {
         const detail = state.resourceDetail;
-        if (!detail || kind === 'mcp')
+        const context = target ?? (detail ? { namespace: detail.item.namespace, name: detail.item.name } : undefined);
+        if (!context || kind === 'mcp')
             return;
         const noun = kind === 'skill' ? 'skill' : 'subagent';
-        if (!window.confirm(`Remove ${noun} ${item.name} from ${detail.item.name}? Agents started afterwards will no longer have it.`))
+        if (!window.confirm(`Remove ${noun} ${item.name} from ${context.name}? Agents started afterwards will no longer have it.`))
             return;
         try {
-            await api(configPatchPath(detail.item.namespace, detail.item.name), {
+            await api(configPatchPath(context.namespace, context.name), {
                 method: 'PATCH',
                 body: JSON.stringify({ op: kind === 'skill' ? 'removeSkill' : 'removeAgent', name: item.name, ...(item.plugin ? { plugin: item.plugin } : {}) }),
             });
             showToast(`Removed ${noun} ${item.name}.`);
-            await showAgentConfigAfterChange(detail.item.namespace, detail.item.name);
+            await showAgentConfigAfterChange(context.namespace, context.name);
         }
         catch (error) {
             showToast(errorMessage(error));
         }
     }
     async function showAgentConfigAfterChange(namespace, name) {
+        if (state.consoleView === 'agents') {
+            await loadResources({ quiet: true });
+            await loadAgentConfigs();
+            return;
+        }
         await loadResources({ quiet: true });
         const collection = resourceCollections().find(candidate => candidate.resource === 'agentconfigs');
         const item = collection?.items.find(candidate => candidate.namespace === namespace && candidate.name === name);
@@ -2298,6 +2498,106 @@ ${specs[collection.resource]}`;
             await openResourceDetail(collection, item);
         if (state.consoleView === 'admin')
             await loadAdmin();
+    }
+    function agentConfigCounts(view) {
+        const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+        return [
+            plural(view.skills.length, 'skill'), plural(view.agents.length, 'subagent'),
+            view.mcpServers.length ? plural(view.mcpServers.length, 'MCP server') : '',
+            view.instructions ? `instructions ${configSize(new TextEncoder().encode(view.instructions).length)}` : 'no instructions',
+        ].filter(Boolean).join(' · ');
+    }
+    function createAgentGroup(title, items, noun, kind, target) {
+        const group = configElement('details', 'agent-group');
+        group.open = items.length > 0 && items.length <= 8;
+        group.append(configElement('summary', '', `${title} · ${items.length}`));
+        const body = configElement('div', 'agent-group-body');
+        if (items.length)
+            appendFilterableCards(body, items, noun, kind, Boolean(target.view.canEdit), target);
+        else
+            body.append(configElement('p', 'config-empty', Boolean(target.view.canEdit)
+                ? `No ${noun} yet. Use the buttons above to add one.`
+                : `No ${noun} yet.`));
+        group.append(body);
+        return group;
+    }
+    function createAgentPanel(target) {
+        const { namespace, name, view } = target;
+        const collection = resourceCollections().find(candidate => candidate.resource === 'agentconfigs')
+            || { resource: 'agentconfigs', kind: 'AgentConfig', label: 'Agent configs', items: [] };
+        const item = collection.items.find(candidate => candidate.name === name && candidate.namespace === namespace) || { namespace, name };
+        const usedBy = resourceRelationshipsForFocus(state.resourceRelationships, resourceReferenceKey({ resource: 'agentconfigs', name })).incoming.length;
+        const panel = configElement('section', 'agent-panel');
+        const head = configElement('div', 'agent-panel-head');
+        const info = configElement('div', 'agent-panel-info');
+        const title = configElement('a', 'agent-panel-name', name);
+        title.href = resourcePagePath('agentconfigs', item);
+        title.addEventListener('click', event => {
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+                return;
+            event.preventDefault();
+            void openResourceDetail(collection, item);
+        });
+        info.append(title, configElement('p', 'agent-panel-meta', `${agentConfigCounts(view)} · used by ${usedBy}`));
+        head.append(info);
+        const actions = configElement('div', 'config-actions');
+        if (view.canEdit) {
+            actions.append(configButton('Add skill', () => openConfigDialog('skill', undefined, target)), configButton('Add subagent', () => openConfigDialog('agent', undefined, target)));
+            if (!view.instructionsTruncated)
+                actions.append(configButton(view.instructions ? 'Edit instructions' : 'Add instructions', () => openConfigDialog('instructions', undefined, target)));
+        }
+        actions.append(configButton('Open', () => { void openResourceDetail(collection, item); }, { ariaLabel: `Open ${name}` }));
+        head.append(actions);
+        panel.append(head, createAgentGroup('Skills', view.skills, 'skills', 'skill', target), createAgentGroup('Subagents', view.agents, 'subagents', 'agent', target));
+        return panel;
+    }
+    function renderAgentsView() {
+        elements.agentsList.replaceChildren();
+        if (!state.namespace)
+            return;
+        if (!state.agentConfigs.length) {
+            elements.agentsList.append(configElement('p', 'config-empty', 'No agent configs in this namespace yet. Create one to give agents shared instructions, skills and subagents.'));
+            return;
+        }
+        for (const target of state.agentConfigs)
+            elements.agentsList.append(createAgentPanel(target));
+    }
+    async function loadAgentConfigs() {
+        const generation = ++state.agentConfigsGeneration;
+        const namespace = state.namespace;
+        const setStatus = (message) => {
+            elements.agentsStatus.textContent = message;
+            elements.agentsStatus.hidden = !message;
+        };
+        if (!namespace) {
+            state.agentConfigs = [];
+            setStatus('Select a namespace to see its agent configs.');
+            renderAgentsView();
+            return;
+        }
+        setStatus(state.agentConfigs.length ? '' : 'Loading agent configs…');
+        try {
+            let collection = resourceCollections().find(candidate => candidate.resource === 'agentconfigs');
+            if (!collection) {
+                await loadResources({ quiet: true });
+                collection = resourceCollections().find(candidate => candidate.resource === 'agentconfigs');
+            }
+            const details = await Promise.all((collection?.items || []).map(async (item) => {
+                const detail = await api(`/api/resources/agentconfigs/${encodeURIComponent(namespace)}/${encodeURIComponent(item.name)}`);
+                return detail.config ? { namespace, name: item.name, view: detail.config } : null;
+            }));
+            if (generation !== state.agentConfigsGeneration || namespace !== state.namespace)
+                return;
+            state.agentConfigs = details.filter((entry) => Boolean(entry)).sort((left, right) => left.name.localeCompare(right.name));
+            setStatus('');
+        }
+        catch (error) {
+            if (generation !== state.agentConfigsGeneration)
+                return;
+            state.agentConfigs = [];
+            setStatus(`Unable to load agent configs: ${errorMessage(error)}`);
+        }
+        renderAgentsView();
     }
     function renderResourceDetailSummary() {
         const entry = state.resourceDetail;
@@ -4137,10 +4437,11 @@ ${specs[collection.resource]}`;
     }
     async function loadConfig() {
         const config = await loadIdentity();
+        renderSidebarUser(config.username);
         state.defaultNamespace = config.defaultNamespace;
         let discoverNamespaces = false;
         try {
-            const preferred = sessionLocation(window.location.pathname)?.namespace || resourceLocation(window.location.pathname)?.namespace || new URLSearchParams(window.location.search).get('namespace') || window.localStorage.getItem('kelos-console-namespace') || state.defaultNamespace;
+            const preferred = sessionLocation(window.location.pathname)?.namespace || resourceLocation(window.location.pathname)?.namespace || agentsLocation(window.location.pathname)?.namespace || new URLSearchParams(window.location.search).get('namespace') || window.localStorage.getItem('kelos-console-namespace') || state.defaultNamespace;
             let namespace = await loadNamespaceOptions(preferred, { onlyPreferred: true });
             discoverNamespaces = Boolean(namespace);
             if (namespace === '')
@@ -8002,15 +8303,15 @@ spec:
     }
     elements.overviewButton.addEventListener('click', () => setConsoleView('overview'));
     elements.sessionsButton.addEventListener('click', () => setConsoleView('sessions'));
-    elements.runsButton.addEventListener('click', () => {
-        setConsoleView('resources');
-        openResourceInventory(runsResource);
-    });
+    elements.runsButton.addEventListener('click', showRuns);
     elements.automationButton.addEventListener('click', () => {
         setConsoleView('resources');
         openResourceInventory(automationResource);
     });
-    elements.resourcesButton.addEventListener('click', () => setConsoleView('resources'));
+    elements.agentsButton.addEventListener('click', () => setConsoleView('agents'));
+    elements.newAgentConfig.addEventListener('click', () => openConfigDialog('create'));
+    elements.refreshAgents.addEventListener('click', () => { void loadAgentConfigs(); });
+    elements.resourcesButton.addEventListener('click', showResourcesEntry);
     elements.adminButton.addEventListener('click', () => setConsoleView('admin'));
     elements.addMember.addEventListener('click', () => openMemberDialog());
     elements.memberForm.addEventListener('submit', event => {
@@ -8054,6 +8355,7 @@ spec:
     });
     elements.resourceStatus.addEventListener('change', renderResources);
     elements.resourceSort.addEventListener('change', renderResources);
+    elements.resourceGroupBy.addEventListener('change', renderResources);
     requiredElement('#refresh-resources').addEventListener('click', () => { void loadResources(); });
     document.querySelectorAll('.close-resource-detail').forEach(button => {
         button.addEventListener('click', () => closeResourceDetail());
@@ -8185,6 +8487,8 @@ spec:
     void applyConsoleLocation();
     window.setInterval(() => loadSessions({ quiet: true }), 5000);
     window.setInterval(() => loadResources({ quiet: true }), 10000);
+    renderStatusBar();
+    window.setInterval(renderStatusBar, 1000);
     window.setInterval(() => {
         if (!elements.sessionsView.hidden && !elements.changes.hidden && !document.hidden)
             requestWorkspaceChanges();

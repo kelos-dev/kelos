@@ -72,7 +72,7 @@ const (
 
 var errTaskLogSegmentUnavailable = errors.New("Task log segment is unavailable in the recent WorkerPool log window")
 
-var consolePagePattern = regexp.MustCompile(`^/namespaces/[a-z0-9.-]+/(sessions(/[a-z0-9.-]+)?|resources(/[a-z]+/[a-z0-9.-]+)?)/?$`)
+var consolePagePattern = regexp.MustCompile(`^/namespaces/[a-z0-9.-]+/(sessions(/[a-z0-9.-]+)?|resources(/[a-z]+/[a-z0-9.-]+)?|agents)/?$`)
 
 //go:embed web/*
 var webFiles embed.FS
@@ -239,6 +239,11 @@ type consoleResourceSummary struct {
 	// not meaningful on its own, such as TaskRecords named by UID.
 	Title  string `json:"title,omitempty"`
 	Detail string `json:"detail,omitempty"`
+	// Task, Spawner and CostUSD let the Console group and total runs. They are
+	// set for Tasks and TaskRecords only.
+	Task    string  `json:"task,omitempty"`
+	Spawner string  `json:"spawner,omitempty"`
+	CostUSD float64 `json:"costUSD,omitempty"`
 }
 
 type consoleResourceReference struct {
@@ -686,6 +691,7 @@ func consoleResourceObjects(definition consoleResourceDefinition, list client.Ob
 			createdAt = created.UTC().Format(time.RFC3339)
 		}
 		title, detail := consoleResourceDisplay(resourceObject)
+		task, spawner, costUSD := consoleResourceGrouping(resourceObject)
 		items = append(items, consoleResourceObject{
 			Definition: definition,
 			Summary: consoleResourceSummary{
@@ -696,6 +702,9 @@ func consoleResourceObjects(definition consoleResourceDefinition, list client.Ob
 				Message:   message,
 				Title:     title,
 				Detail:    detail,
+				Task:      task,
+				Spawner:   spawner,
+				CostUSD:   costUSD,
 			},
 			Object: resourceObject,
 		})

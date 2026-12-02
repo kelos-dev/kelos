@@ -142,6 +142,7 @@ func TestSessionLinksSurviveAuthentication(t *testing.T) {
 		{"/?namespace=team-a&session=worker", false, "/login?namespace=team-a&session=worker"},
 		{"/namespaces/team-a/resources/tasks/build", false, "/login?next=%2Fnamespaces%2Fteam-a%2Fresources%2Ftasks%2Fbuild"},
 		{"/namespaces/team-a/resources", false, "/login?next=%2Fnamespaces%2Fteam-a%2Fresources"},
+		{"/namespaces/team-a/agents", false, "/login?next=%2Fnamespaces%2Fteam-a%2Fagents"},
 		{"/namespaces/team-a/sessions/worker", false, "/login?next=%2Fnamespaces%2Fteam-a%2Fsessions%2Fworker"},
 		{"/namespaces/team-a/resources/sessions/worker", false, "/login?next=%2Fnamespaces%2Fteam-a%2Fresources%2Fsessions%2Fworker"},
 		{"/login?next=%2Fnamespaces%2Fteam-a%2Fsessions%2Fworker", true, "/namespaces/team-a/sessions/worker"},
@@ -149,6 +150,7 @@ func TestSessionLinksSurviveAuthentication(t *testing.T) {
 		{"/login?next=%2Fnamespaces%2Fteam-a%2Fresources%2Fsessions%2Fworker", true, "/namespaces/team-a/resources/sessions/worker"},
 		{"/login?next=%2Fnamespaces%2Fteam-a%2Fresources%2Ftasks%2Fbuild", true, "/namespaces/team-a/resources/tasks/build"},
 		{"/login?next=%2Fnamespaces%2Fteam-a%2Fresources", true, "/namespaces/team-a/resources"},
+		{"/login?next=%2Fnamespaces%2Fteam-a%2Fagents", true, "/namespaces/team-a/agents"},
 		{"/login?next=https%3A%2F%2Fexample.com", true, "/"},
 		{"/login?next=%2F%2Fexample.com", true, "/"},
 		{"/login?next=%2Fnamespaces%2Fteam-a%2Fresources%2Ftasks%2Fbuild%5Cexample.com", true, "/"},
@@ -172,7 +174,7 @@ func TestSessionLinksSurviveAuthentication(t *testing.T) {
 
 func TestConsoleResourcePageReload(t *testing.T) {
 	server := testServer(t)
-	for _, path := range []string{"/namespaces/team-a/resources/tasks/build", "/namespaces/team-a/resources", "/namespaces/team-a/sessions/worker", "/namespaces/team-a/resources/sessions/worker"} {
+	for _, path := range []string{"/namespaces/team-a/resources/tasks/build", "/namespaces/team-a/resources", "/namespaces/team-a/agents", "/namespaces/team-a/sessions/worker", "/namespaces/team-a/resources/sessions/worker"} {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
 		request.Header.Set("Authorization", "Bearer secret-token")
 		response := httptest.NewRecorder()

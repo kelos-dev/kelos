@@ -36,7 +36,7 @@ function reset() {
   global.addOption = (select, value, label) => { const option = element(); option.value = value; option.textContent = label; select.append(option); };
   global.errorMessage = error => error.message;
   global.showToast = () => {};
-  global.renderOverview = global.renderResources = global.renderSessions = () => {};
+  global.renderOverview = global.renderResources = global.renderSessions = global.renderSidebarUser = () => {};
   global.setConsoleView = global.setCreationMode = () => {};
   global.loadOptions = async () => {};
   global.adminRefreshes = 0;

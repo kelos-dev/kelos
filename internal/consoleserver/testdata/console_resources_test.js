@@ -120,6 +120,7 @@ function testResourceTableLinks() {
   assert.equal(link.tag, 'a');
   assert.equal(link.href, '/namespaces/team-a/resources/tasks/build');
   assert.equal(link.textContent, 'build');
+  assert.equal(table.children[1].children[0].children[1].dataset.resource, 'tasks', 'The Kind cell carries its resource type, which drives the group colour');
   let prevented = false;
   link.listeners.click({button: 0, ctrlKey: true, preventDefault() { prevented = true; }});
   assert.equal(prevented, false, 'Modified clicks must keep native link behavior');
@@ -736,6 +737,45 @@ async function testEditorWorksOnAnyConfigAndRefreshesTheAgentsPage() {
   }
 }
 
+function testStatusChipsFilterAndFollowTheSearch() {
+  setupResourceInspector();
+  const tasks = {resource: 'tasks', kind: 'Task', label: 'Tasks', items: [
+    {namespace: 'default', name: 'a', phase: 'Running', createdAt: '2026-11-03T00:00:00Z'},
+    {namespace: 'default', name: 'b', phase: 'Failed', createdAt: '2026-11-02T00:00:00Z'},
+    {namespace: 'default', name: 'c', phase: 'Failed', createdAt: '2026-11-01T00:00:00Z'},
+  ]};
+  const budgets = {resource: 'taskbudgets', kind: 'TaskBudget', label: 'Task budgets', items: []};
+  state.resourceGroups = [{name: 'Workloads', resources: [tasks]}, {name: 'Capacity', resources: [budgets]}];
+  elements.resourceKind.value = allResourceKind;
+  renderResources();
+  const chips = () => elements.resourceStatusChips.children.map(chip => `${chip.children[0].textContent} ${chip.children[1].textContent}${chip.attributes['aria-pressed'] === 'true' ? '*' : ''}`);
+  const rows = () => elements.resourceList.querySelectorAll('tbody')[0].children.length;
+  assert.deepEqual(chips(), ['All 3*', 'Failed 2', 'Running 1'], 'One chip per status with its count, All selected');
+  assert.equal(elements.resourceStatusChips.children[1].dataset.state, 'failed', 'The status drives the chip colour');
+
+  elements.resourceStatusChips.children[1].handlers.click();
+  assert.equal(elements.resourceStatus.value, 'Failed', 'A chip drives the same Status filter as the drop-down');
+  assert.deepEqual(chips(), ['All 3', 'Failed 2*', 'Running 1'], 'Counts stay visible for the other statuses');
+  assert.equal(rows(), 2);
+
+  elements.resourceSearch.value = 'b';
+  renderResources();
+  assert.deepEqual(chips(), ['All 1', 'Failed 1*'], 'Counts follow the search box, and a status with no match drops out');
+  assert.equal(rows(), 1);
+
+  elements.resourceStatusChips.children[0].handlers.click();
+  assert.equal(elements.resourceStatus.value, '', 'All clears the status filter');
+
+  elements.resourceSearch.value = 'no-such-resource';
+  renderResources();
+  assert.deepEqual(chips(), [], 'With nothing to filter there are no chips');
+
+  // The type rail marks empty kinds so they can be dimmed.
+  renderResourceTypeNavigation();
+  const buttons = elements.resourceTypeList.children.flatMap(child => child.tagName === 'section' ? child.children : [child]).filter(child => child.dataset?.resource);
+  assert.deepEqual(buttons.map(button => [button.dataset.resource, button.dataset.empty]), [[allResourceKind, 'false'], ['tasks', 'false'], ['taskbudgets', 'true']]);
+}
+
 function testResourceLocations() {
   assert.deepEqual(resourceLocation('/namespaces/team-a/resources'), {namespace: 'team-a', resource: undefined, name: undefined});
   assert.deepEqual(resourceLocation('/namespaces/team-a/resources/tasks/build'), {namespace: 'team-a', resource: 'tasks', name: 'build'});
@@ -857,7 +897,7 @@ function setupResourceInspector() {
   global.elements = Object.fromEntries([
     'overviewView', 'sessionsView', 'agentsView', 'resourcesView', 'adminView', 'sessionSidebar',
     'overviewButton', 'sessionsButton', 'agentsButton', 'runsButton', 'automationButton', 'resourcesButton', 'adminButton', 'backToResources',
-    'resourceKind', 'resourceTypeList', 'resourceListTitle', 'resourceListCount', 'resourceListSummary',
+    'resourceKind', 'resourceStatusChips', 'resourceTotalCount', 'resourceTypeList', 'resourceListTitle', 'resourceListCount', 'resourceListSummary',
     'resourceSearch', 'resourceStatus', 'resourceSort', 'resourceList',
     'resourceInventoryPanel', 'resourceDiagramPanel', 'resourceInventoryTab', 'resourceRelationshipFocus',
     'resourceDetailTitle', 'resourceDetailSubtitle', 'resourceDetailTabs', 'resourceDetailSummaryTab',
@@ -1284,6 +1324,7 @@ testAgentConfigViewShowsActionsOnlyToEditors();
 testResourcesEntryClearsTheRunsAndAutomationShortcuts();
 testAgentsLocationRecognizesOnlyTheAgentsPage();
 testAgentsPageShowsEveryConfigWithItsSkillsAndSubagents();
+testStatusChipsFilterAndFollowTheSearch();
 testResourceLocations();
 testResourceInventoryFilteringSortingAndColumns();
 testResourceRelationshipHelpersResolveExistingAndMissingResources();

@@ -1046,3 +1046,64 @@ button { color: inherit; }
 .agent-group > summary { padding: 12px 0; font-size: 13px; font-weight: 600; cursor: pointer; }
 .agent-group-body { display: grid; gap: 10px; padding-bottom: 16px; }
 .agent-group-body .config-card-list { border-radius: 10px; }
+
+/* Resources page: a calmer, denser layout with a sticky type rail, status chips and a one-row toolbar */
+#resources-view .console-page-body { padding-inline: max(24px, calc((100% - 1240px) / 2)); }
+.resource-view-tabs { width: auto; margin: 0 0 20px; padding: 0; gap: 4px; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; }
+.resource-view-tabs button { margin-bottom: -1px; padding: 10px 14px; border-bottom: 2px solid transparent; border-radius: 0; font-size: 13px; }
+.resource-view-tabs button:hover { color: var(--ink); }
+.resource-view-tabs button[aria-selected="true"] { border-bottom-color: var(--accent); background: transparent; box-shadow: none; color: var(--accent-2); }
+
+.resource-browser { grid-template-columns: 236px minmax(0, 1fr); gap: 32px; }
+.resource-type-panel { position: sticky; top: 0; max-height: calc(100dvh - 180px); overflow-y: auto; border: 0; border-radius: 0; background: transparent; }
+.resource-type-panel-heading { padding: 0 10px 8px; border-bottom: 0; font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+.resource-type-list { padding: 0; }
+.resource-type-list > button, .resource-type-group button { padding: 8px 10px; border-radius: 9px; font-size: 13.5px; font-weight: 500; }
+.resource-type-list button span:last-child { min-width: 24px; padding: 1px 7px; border-radius: 999px; background: var(--line-soft); color: var(--muted); font-weight: 600; text-align: center; }
+.resource-type-list button[aria-current="true"] { background: var(--accent-soft); color: var(--accent-2); font-weight: 600; }
+.resource-type-list button[aria-current="true"] span:last-child { background: var(--card); color: var(--accent-2); }
+.resource-type-list button[data-empty="true"]:not([aria-current="true"]) { opacity: .55; }
+.resource-type-list button[data-resource]:not([data-resource="__all__"]) span:first-child::before { display: inline-block; width: 8px; height: 8px; margin-right: 9px; border-radius: 50%; background: var(--kind-color, var(--faint)); content: ""; }
+.resource-type-group { margin-top: 14px; padding-top: 0; border-top: 0; }
+.resource-type-group h3 { padding: 4px 10px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .06em; }
+
+/* A colour per group, shared by the rail and the Kind column */
+[data-resource="sessions"], [data-resource="tasks"], [data-resource="taskpipelines"], [data-resource="taskrecords"] { --kind-color: #3b82f6; }
+[data-resource="taskspawners"], [data-resource="sessionspawners"] { --kind-color: #8b5cf6; }
+[data-resource="workerpools"], [data-resource="taskbudgets"] { --kind-color: #f59e0b; }
+[data-resource="workspaces"], [data-resource="agentconfigs"] { --kind-color: #10b981; }
+
+.resource-inventory-heading { min-height: 0; margin-bottom: 14px; }
+.resource-inventory-title-row h2 { font-size: 20px; }
+.resource-toolbar { align-items: center; gap: 8px; margin-bottom: 12px; }
+.resource-toolbar label > span { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.resource-search input { height: 38px; padding: 0 12px 0 38px; border-radius: 10px; background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a91a0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") no-repeat 12px center / 17px; font-size: 13.5px; }
+.resource-search input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.resource-filter select { min-height: 38px; border-radius: 10px; font-size: 13px; font-weight: 500; }
+.resource-toolbar .secondary-button { min-height: 38px; }
+
+.resource-status-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+.resource-status-chips:empty { display: none; }
+.resource-chip { display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--muted); font-size: 12.5px; font-weight: 600; cursor: pointer; transition: border-color .15s, background .15s; }
+.resource-chip b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.resource-chip:hover { border-color: #c7caf5; color: var(--ink); }
+.resource-chip[aria-pressed="true"] { border-color: #c7caf5; background: var(--accent-soft); color: var(--accent-2); }
+.resource-chip[aria-pressed="true"] b { color: var(--accent-2); }
+.resource-chip[data-state]::before { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); content: ""; order: -1; }
+.resource-chip[data-state=""]::before { display: none; }
+.resource-chip[data-state="succeeded"]::before, .resource-chip[data-state="ready"]::before { background: var(--ok); }
+.resource-chip[data-state="failed"]::before { background: var(--bad); }
+.resource-chip[data-state="running"]::before, .resource-chip[data-state="active"]::before { background: var(--run); }
+.resource-chip[data-state="pending"]::before, .resource-chip[data-state="waiting"]::before { background: var(--wait); }
+
+.resource-table-wrap { overflow: clip; border-radius: 12px; box-shadow: 0 1px 2px rgba(20, 22, 26, .04); }
+.resource-table thead th { position: sticky; top: 0; z-index: 1; padding: 11px 16px; }
+.resource-table td { padding: 14px 16px; }
+.resource-name-button { font-size: 13.5px; }
+td.resource-row-kind::before { display: inline-block; width: 8px; height: 8px; margin-right: 9px; border-radius: 50%; background: var(--kind-color, var(--faint)); content: ""; }
+.resource-empty { min-height: 160px; }
+@media (max-width: 760px) {
+  .resource-table tr, .resource-table[data-show-kind="false"] tr { grid-template-columns: auto auto minmax(0, 1fr); column-gap: 14px; }
+  .resource-table td { padding: 0; }
+  .resource-table td.resource-row-kind::before { display: block; width: auto; height: auto; margin: 0; border-radius: 0; background: none; }
+}

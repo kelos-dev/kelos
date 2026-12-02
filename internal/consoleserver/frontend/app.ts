@@ -536,6 +536,7 @@ const elements = requireElements({
   resourceStatus: document.querySelector('#resource-status'),
   resourceSort: document.querySelector('#resource-sort'),
   resourceList: document.querySelector('#resource-list'),
+  resourceStatusChips: document.querySelector('#resource-status-chips'),
   resourceDetailPanel: document.querySelector('#resource-detail-panel'),
   backToResources: document.querySelector('#back-to-resources'),
   resourceDetailTitle: document.querySelector('#resource-detail-title'),
@@ -1438,6 +1439,7 @@ function createResourceTable(entries: ResourceEntry[], emptyMessage = state.name
     const kindCell = document.createElement('td');
     kindCell.className = 'resource-row-kind';
     kindCell.dataset.label = 'Kind';
+    kindCell.dataset.resource = collection.resource;
     kindCell.textContent = collection.kind;
 
     const statusCell = document.createElement('td');
@@ -1773,6 +1775,7 @@ function createResourceTypeButton(resource: string, label: string, count: number
   const button = document.createElement('button');
   button.type = 'button';
   button.dataset.resource = resource;
+  button.dataset.empty = String(count === 0);
   const name = document.createElement('span');
   name.textContent = label;
   const badge = document.createElement('span');
@@ -1844,6 +1847,35 @@ function sortResourceEntries(entries: ResourceEntry[], sort: string) {
   });
 }
 
+// One chip per status with its count, so the common filter is a single click. The chips follow
+// the search box and drive the same Status filter as the drop-down.
+function renderResourceStatusChips(entries: ResourceEntry[], statuses: string[], selected: string) {
+  elements.resourceStatusChips.replaceChildren();
+  if (!entries.length && !selected) return;
+  const addChip = (label: string, count: number, value: string) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'resource-chip';
+    chip.dataset.state = value.toLowerCase();
+    chip.setAttribute('aria-pressed', String(value === selected));
+    const text = document.createElement('span');
+    text.textContent = label;
+    const total = document.createElement('b');
+    total.textContent = String(count);
+    chip.append(text, total);
+    chip.addEventListener('click', () => {
+      elements.resourceStatus.value = value;
+      renderResources();
+    });
+    elements.resourceStatusChips.append(chip);
+  };
+  addChip('All', entries.length, '');
+  for (const status of statuses) {
+    const count = entries.filter(({item}) => resourceStatus(item) === status).length;
+    if (count || status === selected) addChip(status, count, status);
+  }
+}
+
 function renderResources() {
   syncConsoleNav();
   const collections = resourceCollections();
@@ -1862,6 +1894,7 @@ function renderResources() {
   for (const status of statuses) addOption(elements.resourceStatus, status, status);
   elements.resourceStatus.value = selectedStatus;
   const status = elements.resourceStatus.value;
+  renderResourceStatusChips(filterResourceEntries(entries, elements.resourceSearch.value), statuses, status);
   const matches = filterResourceEntries(entries, elements.resourceSearch.value).filter(entry => !status || resourceStatus(entry.item) === status);
   const filteredEntries = sortResourceEntries(matches, elements.resourceSort.value);
   const query = elements.resourceSearch.value.trim();

@@ -1330,6 +1330,13 @@ function syncConsoleNav() {
   }
 }
 
+// The Resources entry shows every kind. Runs and Automation are shortcuts that pick one kind, so
+// coming back through Resources must clear that choice or the click would appear to do nothing.
+function showResourcesEntry() {
+  setConsoleView('resources');
+  if ([runsResource, automationResource].includes(elements.resourceKind.value)) selectResourceKind(allResourceKind);
+}
+
 function resourceAge(createdAt?: string) {
   return createdAt ? formatSessionRecency({createdAt}, true) : '—';
 }
@@ -2465,14 +2472,16 @@ function renderResourceDetailConfig(collection: ResourceDescriptor, incoming: Re
 
   const used = createConfigSection('Used by', incoming.length, 'The Tasks, spawners and Sessions that attach this config.');
   if (incoming.length) {
+    const chips = configElement('div', 'config-chips');
     for (const edge of incoming) {
       const related = resourceEntryForReference(edge.source);
       const button = configElement('button', 'resource-related-button', `${related.collection.kind}/${related.item.name} · ${edge.relationship}`);
       button.type = 'button';
       button.disabled = Boolean(related.item.missing);
       button.addEventListener('click', () => openResourceDetail(related.collection, related.item));
-      used.append(button);
+      chips.append(button);
     }
+    used.append(chips);
   } else {
     used.append(configElement('p', 'config-empty', 'Nothing uses this config yet. Reference it under agentConfigRefs on a Task, TaskSpawner or Session.'));
   }
@@ -8240,7 +8249,7 @@ elements.automationButton.addEventListener('click', () => {
   setConsoleView('resources');
   openResourceInventory(automationResource);
 });
-elements.resourcesButton.addEventListener('click', () => setConsoleView('resources'));
+elements.resourcesButton.addEventListener('click', showResourcesEntry);
 elements.adminButton.addEventListener('click', () => setConsoleView('admin'));
 elements.addMember.addEventListener('click', () => openMemberDialog());
 elements.memberForm.addEventListener('submit', event => {

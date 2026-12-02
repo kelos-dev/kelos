@@ -290,7 +290,7 @@ function testAgentConfigViewShowsStructuredSectionsAndHints() {
     assert.equal(container.children[0].children[0].textContent, 'What is an agent config?');
 
     const usedBy = container.children[1];
-    assert.equal(usedBy.children[2].textContent, 'TaskSpawner/aidlc · uses', 'Used by lists the resources that attach this config');
+    assert.equal(usedBy.children[2].children[0].textContent, 'TaskSpawner/aidlc · uses', 'Used by lists the resources that attach this config, together in one row');
     const instructions = container.children[2].children[2];
     assert.equal(instructions.tag, 'details');
     assert.equal(instructions.children[0].textContent, 'Show instructions · 26 B · Conductor');
@@ -533,6 +533,33 @@ function testAgentConfigViewShowsActionsOnlyToEditors() {
     assert.deepEqual(headActions(elements.resourceDetailConfig.children[3]), [], 'Truncated instructions cannot be edited without losing text');
   } finally {
     configEditorTeardown();
+  }
+}
+
+function testResourcesEntryClearsTheRunsAndAutomationShortcuts() {
+  const saved = {setConsoleView: global.setConsoleView, selectResourceKind: global.selectResourceKind, elements: global.elements};
+  const calls = [];
+  global.setConsoleView = view => calls.push(`view:${view}`);
+  global.selectResourceKind = kind => calls.push(`kind:${kind}`);
+  global.elements = {resourceKind: {value: ''}};
+  try {
+    for (const shortcut of ['taskrecords', 'taskspawners']) {
+      calls.length = 0;
+      elements.resourceKind.value = shortcut;
+      showResourcesEntry();
+      assert.deepEqual(calls, ['view:resources', `kind:${allResourceKind}`], `Resources must reset the ${shortcut} shortcut, or the click appears to do nothing`);
+    }
+    for (const kind of ['workspaces', allResourceKind, '']) {
+      calls.length = 0;
+      elements.resourceKind.value = kind;
+      showResourcesEntry();
+      assert.deepEqual(calls, ['view:resources'], `A deliberate choice of "${kind}" is kept`);
+    }
+  } finally {
+    global.setConsoleView = saved.setConsoleView;
+    global.selectResourceKind = saved.selectResourceKind;
+    global.elements = saved.elements;
+    if (global.elements === undefined) delete global.elements;
   }
 }
 
@@ -1081,6 +1108,7 @@ testConsoleNavShortcutsHighlightTheirKind();
 testRunningNowListsOnlyActiveTasks();
 testAgentConfigViewShowsStructuredSectionsAndHints();
 testAgentConfigViewShowsActionsOnlyToEditors();
+testResourcesEntryClearsTheRunsAndAutomationShortcuts();
 testResourceLocations();
 testResourceInventoryFilteringSortingAndColumns();
 testResourceRelationshipHelpersResolveExistingAndMissingResources();

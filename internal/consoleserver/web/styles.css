@@ -1016,3 +1016,19 @@ button { color: inherit; }
 /* Every form popup keeps its buttons in view: the button row sticks to the bottom edge while the form scrolls */
 .session-dialog:not(.config-dialog) > form .dialog-actions,
 .session-dialog:not(.config-dialog) > form .admin-editor-actions { position: sticky; bottom: 0; z-index: 2; margin: 16px -23px -23px; padding: 14px 23px 23px; border-top: 1px solid var(--line-soft); background: var(--card); }
+
+/* Skills and subagents are a list of rows, not tiles: full descriptions, actions on the right */
+.config-card-list { display: block; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.config-card { display: grid; grid-template-columns: minmax(180px, 300px) minmax(0, 1fr) auto; grid-template-areas: "title desc actions" "meta desc actions"; column-gap: 20px; row-gap: 2px; align-items: center; padding: 12px 16px; border: 0; border-bottom: 1px solid var(--line-soft); border-radius: 0; }
+.config-card:last-child { border-bottom: 0; }
+.config-card[data-editable="true"]:hover { background: var(--accent-soft); box-shadow: none; }
+.config-card-title { grid-area: title; }
+.config-card-description { grid-area: desc; display: block; margin: 0; -webkit-line-clamp: unset; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.config-card-meta { grid-area: meta; margin: 0; }
+.config-card-actions { grid-area: actions; margin: 0; padding: 0; border: 0; justify-content: flex-end; }
+.config-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.config-chips .resource-related-button { width: auto; }
+@media (max-width: 760px) {
+  .config-card { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "desc" "meta" "actions"; row-gap: 6px; }
+  .config-card-actions { justify-content: flex-start; }
+}

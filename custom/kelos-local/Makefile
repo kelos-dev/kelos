@@ -26,7 +26,7 @@ AGENT_IMAGE ?= kelos-claude-dotnet:$(KELOS_VER)-1
 KUBECTL = kubectl --context $(CTX)
 KELOS   = kelos   # no --context flag; targets switch context first
 
-.PHONY: design-session design-session-stop board-sync-live board-sync-dry workspace agent-image console-secret console-token console-open export usage bedrock-check bedrock-watch bedrock-sso agentconfig up down stop-old cluster cert-manager cli install secrets apply task logs status stop-cluster destroy-cluster destroy
+.PHONY: history-secret history-collect history-summary history-backup design-session design-session-stop board-sync-live board-sync-dry workspace agent-image console-secret console-token console-open export usage bedrock-check bedrock-watch bedrock-sso agentconfig up down stop-old cluster cert-manager cli install secrets apply task logs status stop-cluster destroy-cluster destroy
 up: stop-old cluster cert-manager cli install secrets agentconfig apply  ## everything, end to end
 	@echo "Cluster ready. Run: make task logs"
 down: destroy-cluster  ## tear everything down
@@ -95,7 +95,22 @@ board-sync-live:  ## board-sync changes labels and board Status (the default in 
 	$(KUBECTL) -n $(NS) set env cronjob/board-sync DRY_RUN=0
 board-sync-dry:   ## log-only until the next make apply
 	$(KUBECTL) -n $(NS) set env cronjob/board-sync DRY_RUN=1
-apply: workspace  ## apply Workspace etc.
+history-secret:   ## generate the run-history database password (git-ignored) and store it as a Secret
+	@test -f secrets/taskhistory.password || (umask 077; openssl rand -hex 16 | tr -d '\n' > secrets/taskhistory.password)
+	@$(KUBECTL) -n $(NS) create secret generic taskhistory-db --from-file=password=secrets/taskhistory.password --dry-run=client -o yaml | $(KUBECTL) apply -f - >/dev/null
+	@echo "secret taskhistory-db ready (password in secrets/taskhistory.password)"
+history-collect:  ## copy TaskRecords into the history database now (it also runs every 5 minutes)
+	$(KUBECTL) -n $(NS) delete job taskhistory-collect-now --ignore-not-found
+	$(KUBECTL) -n $(NS) create job taskhistory-collect-now --from=cronjob/taskhistory-collector
+	$(KUBECTL) -n $(NS) wait --for=condition=complete job/taskhistory-collect-now --timeout=180s
+	$(KUBECTL) -n $(NS) logs job/taskhistory-collect-now
+history-summary:  ## cost and runs per issue from the history database
+	$(KUBECTL) -n $(NS) exec statefulset/taskhistory-db -- psql -U taskhistory -d taskhistory -c "SELECT issue_number AS issue, count(*) AS runs, round(sum(cost_usd), 2) AS cost_usd, min(started_at)::date AS first_run, max(completed_at)::date AS last_run FROM task_runs GROUP BY issue_number ORDER BY issue_number"
+history-backup:   ## dump the history database to runs/history.sql
+	@mkdir -p runs
+	$(KUBECTL) -n $(NS) exec statefulset/taskhistory-db -- pg_dump -U taskhistory -d taskhistory > runs/history.sql
+	@echo "wrote runs/history.sql"
+apply: workspace history-secret  ## apply Workspace etc.
 	$(KUBECTL) apply --server-side --force-conflicts -k manifests
 task:             ## run the example Task
 	$(KUBECTL) delete -f tasks/hello-task.yaml --ignore-not-found

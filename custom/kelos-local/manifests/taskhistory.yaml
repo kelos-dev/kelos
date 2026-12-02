@@ -1,0 +1,119 @@
+# Run history: Postgres plus a collector that copies TaskRecords into it, so cost and
+# duration survive the 30-day TaskRecord expiry. Needs Secret taskhistory-db (`make history-secret`).
+apiVersion: v1
+kind: Service
+metadata:
+  name: taskhistory-db
+  namespace: default
+spec:
+  clusterIP: None
+  selector: { app: taskhistory-db }
+  ports:
+    - { name: postgres, port: 5432 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: taskhistory-db
+  namespace: default
+spec:
+  serviceName: taskhistory-db
+  replicas: 1
+  selector:
+    matchLabels: { app: taskhistory-db }
+  template:
+    metadata:
+      labels: { app: taskhistory-db }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports:
+            - { name: postgres, containerPort: 5432 }
+          env:
+            - { name: POSTGRES_USER, value: taskhistory }
+            - { name: POSTGRES_DB, value: taskhistory }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: taskhistory-db, key: password } }
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "taskhistory", "-d", "taskhistory"] }
+            periodSeconds: 5
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+          resources:
+            requests: { cpu: 25m, memory: 128Mi }
+            limits: { memory: 384Mi }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests: { storage: 1Gi }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: taskhistory-collector
+  namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: taskhistory-collector
+  namespace: default
+rules:
+  - apiGroups: ["kelos.dev"]
+    resources: ["taskrecords"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: taskhistory-collector
+  namespace: default
+subjects:
+  - { kind: ServiceAccount, name: taskhistory-collector, namespace: default }
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: taskhistory-collector
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: taskhistory-collector
+  namespace: default
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 180
+      backoffLimit: 1
+      template:
+        spec:
+          serviceAccountName: taskhistory-collector
+          restartPolicy: Never
+          containers:
+            - name: collector
+              image: alpine:3.20
+              command: ["sh", "-c", "apk add --no-cache -q kubectl jq postgresql16-client >/dev/null && exec sh /scripts/taskhistory-collect.sh"]
+              env:
+                - { name: NAMESPACE, value: default }
+                - { name: PGHOST, value: taskhistory-db }
+                - { name: PGUSER, value: taskhistory }
+                - { name: PGDATABASE, value: taskhistory }
+                - name: PGPASSWORD
+                  valueFrom: { secretKeyRef: { name: taskhistory-db, key: password } }
+              volumeMounts:
+                - { name: scripts, mountPath: /scripts, readOnly: true }
+              resources:
+                requests: { cpu: 10m, memory: 32Mi }
+                limits: { cpu: 200m, memory: 128Mi }
+          volumes:
+            - name: scripts
+              configMap: { name: taskhistory-scripts }

@@ -17,7 +17,7 @@
         <div class="brand-mark" aria-hidden="true">K</div>
         <div>
           <div class="brand">Kelos</div>
-          <div class="brand-subtitle">AI workspace</div>
+          <div class="brand-subtitle">Console</div>
         </div>
         <button class="icon-button mobile-only" id="close-sidebar" aria-label="Close navigation">×</button>
       </div>
@@ -31,12 +31,16 @@
           <p id="namespace-status" role="status" hidden></p>
         </form>
         <nav class="console-nav" aria-label="Console">
+          <div class="nav-group-label" aria-hidden="true">Work</div>
           <button id="console-overview" type="button" aria-current="page"><span aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg></span> Overview</button>
           <button id="console-sessions" type="button"><span aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg></span> Sessions <span class="attention-count" id="sessions-attention-count" aria-hidden="true" hidden></span></button>
-          <button id="console-runs" type="button"><span aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span> Runs</button>
-          <button id="console-automation" type="button"><span aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg></span> Automation</button>
+          <button id="console-runs" type="button"><span aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span> Runs <span class="nav-badge" id="runs-live-count" title="Tasks starting or running" aria-hidden="true" hidden></span></button>
+          <div class="nav-group-label" aria-hidden="true">Build</div>
           <button id="console-agents" type="button"><span aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4"/><circle cx="9" cy="14" r="1"/><circle cx="15" cy="14" r="1"/></svg></span> Agents</button>
+          <button id="console-automation" type="button"><span aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg></span> Automation</button>
+          <div class="nav-group-label" aria-hidden="true">Explore</div>
           <button id="console-resources" type="button"><span aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></svg></span> Resources</button>
+          <div class="nav-group-label" aria-hidden="true">Manage</div>
           <button id="console-admin" type="button"><span aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></span> Admin</button>
         </nav>
         <div class="session-sidebar" id="session-sidebar" hidden>
@@ -47,22 +51,28 @@
         </div>
       </div>
       <div class="sidebar-footer">
-        <button class="quiet-button" id="refresh-console">Refresh</button>
-        <details class="console-settings" id="console-settings">
-          <summary class="icon-button" id="console-settings-button" aria-label="Settings" aria-controls="console-settings-panel" title="Settings"><span aria-hidden="true">⚙</span></summary>
-          <section class="settings-popover" id="console-settings-panel" aria-labelledby="console-settings-title">
-            <h2 id="console-settings-title">Settings</h2>
-            <p id="console-identity" hidden></p>
-            <label class="settings-toggle" for="browser-alerts">
-              <span>Browser notifications</span>
-              <input id="browser-alerts" type="checkbox" role="switch" aria-describedby="browser-alerts-description browser-alerts-status">
-            </label>
-            <p id="browser-alerts-description">Notify when any Session in this namespace needs input or finishes while you’re away from its conversation. Keep this tab open.</p>
-            <button id="browser-alerts-test" class="secondary-button" type="button" disabled>Send test notification</button>
-            <p id="browser-alerts-status" role="status" hidden></p>
-          </section>
-        </details>
-        <button class="quiet-button" id="logout">Sign out</button>
+        <div class="sidebar-user">
+          <span class="sidebar-user-avatar" id="sidebar-user-avatar" aria-hidden="true">K</span>
+          <div class="sidebar-user-text">
+            <strong id="sidebar-user-name">Signed in</strong>
+            <span id="sidebar-user-detail">Console access</span>
+          </div>
+          <details class="console-settings" id="console-settings">
+            <summary class="icon-button" id="console-settings-button" aria-label="Settings" aria-controls="console-settings-panel" title="Settings"><span aria-hidden="true">⚙</span></summary>
+            <section class="settings-popover" id="console-settings-panel" aria-labelledby="console-settings-title">
+              <h2 id="console-settings-title">Settings</h2>
+              <p id="console-identity" hidden></p>
+              <label class="settings-toggle" for="browser-alerts">
+                <span>Browser notifications</span>
+                <input id="browser-alerts" type="checkbox" role="switch" aria-describedby="browser-alerts-description browser-alerts-status">
+              </label>
+              <p id="browser-alerts-description">Notify when any Session in this namespace needs input or finishes while you’re away from its conversation. Keep this tab open.</p>
+              <button id="browser-alerts-test" class="secondary-button" type="button" disabled>Send test notification</button>
+              <p id="browser-alerts-status" role="status" hidden></p>
+            </section>
+          </details>
+        </div>
+        <button class="quiet-button sign-out" id="logout" type="button">Sign out</button>
       </div>
     </aside>
     <button class="sidebar-scrim" id="sidebar-scrim" type="button" aria-label="Close navigation" tabindex="-1"></button>
@@ -70,9 +80,10 @@
     <main class="console-page" id="overview-view">
       <header class="console-page-header">
         <button class="icon-button mobile-only open-sidebar-button" type="button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">☰</button>
-        <div>
+        <div class="page-heading">
+          <p class="page-crumbs"><span class="console-namespace">default</span> <i>/</i> Overview</p>
           <h1>Overview</h1>
-          <p>Resources in <span class="console-namespace">default</span></p>
+          <p class="page-subtitle">What is running now, and what exists in this namespace.</p>
         </div>
       </header>
       <section class="console-page-body">
@@ -101,9 +112,14 @@
     <main class="console-page" id="agents-view" hidden>
       <header class="console-page-header">
         <button class="icon-button mobile-only open-sidebar-button" type="button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">☰</button>
-        <div>
+        <div class="page-heading">
+          <p class="page-crumbs"><span class="console-namespace">default</span> <i>/</i> Agents</p>
           <h1>Agents</h1>
-          <p>Agent configs, skills and subagents in <span class="console-namespace">default</span></p>
+          <p class="page-subtitle">Agent configs, skills and subagents.</p>
+        </div>
+        <div class="page-actions">
+          <button class="primary-button" id="new-agent-config" type="button">New agent config</button>
+          <button class="secondary-button" id="refresh-agents" type="button">Refresh</button>
         </div>
       </header>
       <section class="console-page-body">
@@ -111,10 +127,6 @@
           <div>
             <h2>Agent configs</h2>
             <p>An agent config bundles the instructions, skills and subagents that agents load. Check what each one contains and change it here, or open one for more detail.</p>
-          </div>
-          <div class="agents-actions">
-            <button class="primary-button" id="new-agent-config" type="button">New agent config</button>
-            <button class="secondary-button" id="refresh-agents" type="button">Refresh</button>
           </div>
         </div>
         <p class="admin-status" id="agents-status" role="status" hidden></p>
@@ -125,9 +137,10 @@
     <main class="console-page" id="resources-view" hidden>
       <header class="console-page-header">
         <button class="icon-button mobile-only open-sidebar-button" type="button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">☰</button>
-        <div>
+        <div class="page-heading">
+          <p class="page-crumbs"><span class="console-namespace">default</span> <i>/</i> Resources</p>
           <h1>Resources</h1>
-          <p>Explore Kelos resources in <span class="console-namespace">default</span></p>
+          <p class="page-subtitle">Every Kelos object, with its status and relationships.</p>
         </div>
       </header>
       <div class="resource-workbench">
@@ -281,9 +294,13 @@
     <main class="console-page" id="admin-view" hidden>
       <header class="console-page-header">
         <button class="icon-button mobile-only open-sidebar-button" type="button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">☰</button>
-        <div>
+        <div class="page-heading">
+          <p class="page-crumbs"><span class="console-namespace">default</span> <i>/</i> Admin</p>
           <h1>Admin</h1>
-          <p>Manage members and configuration in <span class="console-namespace">default</span></p>
+          <p class="page-subtitle">Members, workspaces and agent configuration.</p>
+        </div>
+        <div class="page-actions">
+          <button class="secondary-button" id="refresh-admin" type="button">Refresh</button>
         </div>
       </header>
       <section class="console-page-body">
@@ -292,7 +309,6 @@
             <h2>Administration</h2>
             <p>Give people access to this namespace and manage its configuration. Available actions follow your Kubernetes permissions. Open an agent config to add or edit its skills and subagents.</p>
           </div>
-          <button class="secondary-button" id="refresh-admin" type="button">Refresh</button>
         </div>
         <section class="admin-card" aria-labelledby="members-title">
           <div class="admin-card-header">
@@ -391,6 +407,13 @@
       </form>
     </dialog>
 
+    <footer class="status-bar" id="status-bar">
+      <span class="status-dot" id="status-dot" data-state="loading" aria-hidden="true"></span>
+      <span id="status-text" role="status">Connecting…</span>
+      <span class="status-sep" aria-hidden="true">·</span>
+      <span class="status-namespace">Namespace <b class="console-namespace">default</b></span>
+      <button class="quiet-button status-refresh" id="refresh-console" type="button">Refresh</button>
+    </footer>
     <main class="conversation" id="sessions-view" hidden>
       <header class="conversation-header">
         <button class="icon-button mobile-only open-sidebar-button" id="open-sidebar" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">☰</button>

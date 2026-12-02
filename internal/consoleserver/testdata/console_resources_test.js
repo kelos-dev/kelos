@@ -28,6 +28,9 @@ vm.runInThisContext(applicationSlice('function addOption', 'function credentialT
 
 vm.runInThisContext(applicationSlice('function renderSessions(', 'function createSessionListItem('), {filename: 'app.js'});
 
+// Some tests below replace loadResources with a stub; keep the real one for the tests that need it.
+const realLoadResources = global.loadResources;
+
 function testViewsWithoutNamespace() {
   const element = () => ({children: [], textContent: '', replaceChildren(...items) { this.children = items; }, append(...items) { this.children.push(...items); }});
   global.document = {createElement: element};
@@ -55,6 +58,7 @@ function testReturningToSessionsRefreshesCurrentRequest() {
     overviewView: {hidden: false},
     sessionsView: {hidden: true},
     agentsView: {hidden: true},
+    statusBar: {hidden: false},
     resourcesView: {hidden: true},
     resourceDetailPanel: {hidden: true},
     adminView: {hidden: true},
@@ -861,6 +865,126 @@ function testRunsEntryOpensRunHistoryGroupedByIssue() {
   }
 }
 
+function testStatusBarIsHiddenOnSessionsAndShownOnEveryOtherPage() {
+  const navigationButton = () => ({setAttribute() {}, removeAttribute() {}});
+  global.state = {consoleView: 'overview', selected: {}, sessions: []};
+  global.elements = {
+    overviewView: {hidden: false}, sessionsView: {hidden: true}, agentsView: {hidden: true}, statusBar: {hidden: false},
+    resourcesView: {hidden: true}, resourceDetailPanel: {hidden: true}, adminView: {hidden: true}, sessionSidebar: {hidden: true},
+    overviewButton: navigationButton(), sessionsButton: navigationButton(), agentsButton: navigationButton(), runsButton: navigationButton(),
+    automationButton: navigationButton(), resourcesButton: navigationButton(), adminButton: navigationButton(), resourceKind: {value: ''},
+  };
+  global.updateCurrentRequest = () => {};
+  global.resizeComposer = () => {};
+  global.updateJumpToLatest = () => {};
+  global.setSidebarOpen = () => {};
+  const savedLoaders = {loadAgentConfigs: global.loadAgentConfigs, loadAdmin: global.loadAdmin};
+  global.loadAgentConfigs = () => {};
+  global.loadAdmin = () => {};
+  try {
+    for (const view of ['overview', 'agents', 'resources', 'admin']) {
+      setConsoleView(view);
+      assert.equal(elements.statusBar.hidden, false, `The status bar is shown on ${view}`);
+    }
+    setConsoleView('sessions');
+    assert.equal(elements.statusBar.hidden, true, 'Sessions has its own composer footer, so the status bar steps aside');
+    setConsoleView('overview');
+    assert.equal(elements.statusBar.hidden, false);
+  } finally {
+    Object.assign(global, savedLoaders);
+  }
+}
+
+function testStatusBarSaysHowFreshTheDataIs() {
+  const second = 1000;
+  const now = Date.UTC(2026, 11, 2, 12, 0, 0);
+  assert.deepEqual(statusBarState(now, 0, false), {state: 'loading', text: 'Connecting…'});
+  assert.deepEqual(statusBarState(now, now - 2 * second, false), {state: 'live', text: 'Live · updated just now'});
+  assert.deepEqual(statusBarState(now, now - 12 * second, false), {state: 'live', text: 'Live · updated 12s ago'});
+  assert.deepEqual(statusBarState(now, now - 29 * second, false).state, 'live', 'Refreshes are 10 seconds apart, so 29 seconds is still current');
+  assert.deepEqual(statusBarState(now, now - 30 * second, false), {state: 'stale', text: 'Not updating · last updated 30s ago'});
+  assert.deepEqual(statusBarState(now, now - 190 * second, false), {state: 'stale', text: 'Not updating · last updated 3m ago'});
+  assert.deepEqual(statusBarState(now, now - 8 * second, true), {state: 'offline', text: 'Connection lost · last updated 8s ago'}, 'A failed refresh wins over a recent success');
+  assert.deepEqual(statusBarState(now, 0, true), {state: 'offline', text: 'Connection lost · retrying'});
+
+  global.elements = {statusDot: {dataset: {}}, statusText: {textContent: ''}};
+  global.state = {lastRefreshAt: Date.now() - 12 * second, connectionFailed: false};
+  try {
+    renderStatusBar();
+    assert.equal(elements.statusDot.dataset.state, 'live');
+    assert.match(elements.statusText.textContent, /^Live · updated 1[2-3]s ago$/);
+    state.connectionFailed = true;
+    renderStatusBar();
+    assert.equal(elements.statusDot.dataset.state, 'offline');
+  } finally {
+    delete global.elements;
+    delete global.state;
+  }
+}
+
+function testRunsBadgeCountsStartingAndRunningTasks() {
+  global.elements = {runsLiveCount: {textContent: '', hidden: true}};
+  const task = (name, phase) => ({namespace: 'default', name, phase, createdAt: '2026-12-01T10:00:00Z'});
+  const tasks = {resource: 'tasks', kind: 'Task', label: 'Tasks', items: [task('a', 'Running'), task('b', 'Pending'), task('c', 'Succeeded'), task('d', 'Waiting')]};
+  const records = {resource: 'taskrecords', kind: 'TaskRecord', label: 'Task records', items: [task('uid', 'Running')]};
+  try {
+    renderRunsBadge([records, tasks]);
+    assert.deepEqual([elements.runsLiveCount.textContent, elements.runsLiveCount.hidden], ['2', false], 'Only starting and running Tasks count; records, finished and waiting ones do not');
+    renderRunsBadge([{...tasks, items: tasks.items.slice(2)}]);
+    assert.equal(elements.runsLiveCount.hidden, true, 'Nothing active means no badge');
+  } finally {
+    delete global.elements;
+  }
+}
+
+function testSidebarUserCardShowsWhoIsSignedIn() {
+  global.elements = {sidebarUserAvatar: {textContent: ''}, sidebarUserName: {textContent: ''}, sidebarUserDetail: {textContent: ''}};
+  try {
+    renderSidebarUser('oidc:alice');
+    assert.deepEqual([elements.sidebarUserName.textContent, elements.sidebarUserDetail.textContent, elements.sidebarUserAvatar.textContent], ['oidc:alice', 'Signed in', 'A'], 'The avatar uses the name without its identity-provider prefix');
+    renderSidebarUser(undefined);
+    assert.deepEqual([elements.sidebarUserName.textContent, elements.sidebarUserDetail.textContent, elements.sidebarUserAvatar.textContent], ['Signed in', 'Shared console token', 'K'], 'Token mode has no person to name, and says so');
+  } finally {
+    delete global.elements;
+  }
+}
+
+async function testRefreshUpdatesTheStatusBar() {
+  setupResourceInspector();
+  state.resourceGroups = [];
+  const inventory = {groups: [{name: 'Workloads', resources: [{resource: 'tasks', kind: 'Task', label: 'Tasks', items: []}]}]};
+  const saved = {api: global.api, showToast: global.showToast, renderOverview: global.renderOverview, renderResourceKindOptions: global.renderResourceKindOptions, loadResources: global.loadResources};
+  global.loadResources = realLoadResources;
+  const toasts = [];
+  global.showToast = message => toasts.push(message);
+  global.renderOverview = () => {};
+  global.renderResourceKindOptions = () => {};
+  try {
+    global.api = async () => inventory;
+    await loadResources({quiet: true});
+    assert.equal(elements.statusDot.dataset.state, 'live', 'A successful refresh makes the footer live');
+    assert.equal(state.connectionFailed, false);
+    assert.ok(state.lastRefreshAt > 0);
+    const refreshedAt = state.lastRefreshAt;
+
+    global.api = async () => { throw new Error('connection refused'); };
+    await loadResources({quiet: true});
+    assert.equal(elements.statusDot.dataset.state, 'offline', 'A failed refresh turns the footer red even when it stays quiet');
+    assert.match(elements.statusText.textContent, /^Connection lost · last updated /);
+    assert.equal(state.lastRefreshAt, refreshedAt, 'The time of the last good refresh is kept');
+    assert.deepEqual(toasts, [], 'The 10 second background refresh does not pop up an error');
+
+    await loadResources();
+    assert.deepEqual(toasts, ['connection refused'], 'A refresh the person asked for does report the error');
+
+    global.api = async () => inventory;
+    await loadResources({quiet: true});
+    assert.equal(elements.statusDot.dataset.state, 'live', 'It recovers by itself on the next good refresh');
+  } finally {
+    Object.assign(global, saved);
+  }
+}
+
 function testResourceLocations() {
   assert.deepEqual(resourceLocation('/namespaces/team-a/resources'), {namespace: 'team-a', resource: undefined, name: undefined});
   assert.deepEqual(resourceLocation('/namespaces/team-a/resources/tasks/build'), {namespace: 'team-a', resource: 'tasks', name: 'build'});
@@ -980,9 +1104,9 @@ function setupResourceInspector() {
     resourceDetail: null, resourceDetailGeneration: 0, resourceDetailLogGeneration: 0,
   };
   global.elements = Object.fromEntries([
-    'overviewView', 'sessionsView', 'agentsView', 'resourcesView', 'adminView', 'sessionSidebar',
+    'overviewView', 'sessionsView', 'agentsView', 'statusBar', 'resourcesView', 'adminView', 'sessionSidebar',
     'overviewButton', 'sessionsButton', 'agentsButton', 'runsButton', 'automationButton', 'resourcesButton', 'adminButton', 'backToResources',
-    'resourceKind', 'resourceStatusChips', 'resourceGroupBy', 'resourceTotalCount', 'resourceTypeList', 'resourceListTitle', 'resourceListCount', 'resourceListSummary',
+    'resourceKind', 'resourceStatusChips', 'resourceGroupBy', 'statusDot', 'statusText', 'resourceTotalCount', 'resourceTypeList', 'resourceListTitle', 'resourceListCount', 'resourceListSummary',
     'resourceSearch', 'resourceStatus', 'resourceSort', 'resourceList',
     'resourceInventoryPanel', 'resourceDiagramPanel', 'resourceInventoryTab', 'resourceRelationshipFocus',
     'resourceDetailTitle', 'resourceDetailSubtitle', 'resourceDetailTabs', 'resourceDetailSummaryTab',
@@ -1412,6 +1536,10 @@ testAgentsPageShowsEveryConfigWithItsSkillsAndSubagents();
 testStatusChipsFilterAndFollowTheSearch();
 testResourcesCanBeGroupedWithTotals();
 testRunsEntryOpensRunHistoryGroupedByIssue();
+testStatusBarIsHiddenOnSessionsAndShownOnEveryOtherPage();
+testStatusBarSaysHowFreshTheDataIs();
+testRunsBadgeCountsStartingAndRunningTasks();
+testSidebarUserCardShowsWhoIsSignedIn();
 testResourceLocations();
 testResourceInventoryFilteringSortingAndColumns();
 testResourceRelationshipHelpersResolveExistingAndMissingResources();
@@ -1426,6 +1554,7 @@ testResourceDetailsIgnoreStaleResponses()
   .then(() => testRefreshReportsOptionFailures())
   .then(() => testResourceInspectorSummaryRelationshipsAndClose())
   .then(() => testResourceDetailTabsSupportKeyboardNavigation())
+  .then(() => testRefreshUpdatesTheStatusBar())
   .then(() => testAgentConfigEditorSendsExactRequests())
   .then(() => testLoadAgentConfigsFetchesEachConfigAndHandlesFailure())
   .then(() => testEditorWorksOnAnyConfigAndRefreshesTheAgentsPage())

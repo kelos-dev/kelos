@@ -39,7 +39,7 @@ function harness(url = 'https://console.example/', sessions = []) {
     },
     state: {namespace: 'team-a', namespaces: ['team-a', 'team-b'], namespaceGeneration: 0, sessionListGeneration: 0, consoleView: 'overview', selected: null, sessions, resourceGroups: [], resourceDetailGeneration: 0, resourceDetailLogGeneration: 0},
     elements: Object.fromEntries([
-      'overviewView', 'sessionsView', 'agentsView', 'resourcesView', 'resourceDetailPanel', 'adminView', 'sessionSidebar',
+      'overviewView', 'sessionsView', 'agentsView', 'statusBar', 'resourcesView', 'resourceDetailPanel', 'adminView', 'sessionSidebar',
       'resourceDetailSummaryTab', 'resourceDetailRelationshipsTab', 'resourceDetailSummaryPanel', 'resourceDetailRelationshipsPanel',
       'backToResources', 'resourceDetailTitle', 'resourceDetailSubtitle', 'resourceDetailTabs',
       'resourceDetailLogsTab', 'resourceDetailManifestTab', 'resourceDetailLogsPanel', 'resourceDetailManifestPanel',

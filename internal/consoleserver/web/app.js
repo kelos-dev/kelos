@@ -123,6 +123,13 @@
         resourceDetailYAML: document.querySelector('#resource-detail-yaml'),
         resourceDetailConfig: document.querySelector('#resource-detail-config'),
         agentsView: document.querySelector('#agents-view'),
+        statusBar: document.querySelector('#status-bar'),
+        statusDot: document.querySelector('#status-dot'),
+        statusText: document.querySelector('#status-text'),
+        runsLiveCount: document.querySelector('#runs-live-count'),
+        sidebarUserAvatar: document.querySelector('#sidebar-user-avatar'),
+        sidebarUserName: document.querySelector('#sidebar-user-name'),
+        sidebarUserDetail: document.querySelector('#sidebar-user-detail'),
         agentsButton: document.querySelector('#console-agents'),
         agentsList: document.querySelector('#agents-list'),
         agentsStatus: document.querySelector('#agents-status'),
@@ -350,6 +357,8 @@
         configEditing: null,
         agentConfigs: [],
         resourceGroupOpen: new Map(),
+        lastRefreshAt: 0,
+        connectionFailed: false,
         agentConfigsGeneration: 0,
         configSaving: false,
         resourceDetailSpawner: null,
@@ -916,6 +925,7 @@
         elements.overviewView.hidden = state.consoleView !== 'overview';
         elements.sessionsView.hidden = state.consoleView !== 'sessions';
         elements.agentsView.hidden = state.consoleView !== 'agents';
+        elements.statusBar.hidden = state.consoleView === 'sessions';
         elements.resourcesView.hidden = !['resources', 'resource'].includes(state.consoleView);
         elements.resourceDetailPanel.hidden = state.consoleView !== 'resource';
         elements.adminView.hidden = state.consoleView !== 'admin';
@@ -1106,6 +1116,12 @@
         row.append(dot, text, meta);
         return row;
     }
+    // The Runs entry shows how many Tasks are starting or running, so you can tell without opening it.
+    function renderRunsBadge(collections) {
+        const active = activeTaskEntries(collections).length;
+        elements.runsLiveCount.textContent = String(active);
+        elements.runsLiveCount.hidden = active === 0;
+    }
     function renderRunningNow(collections) {
         const active = activeTaskEntries(collections);
         const starting = active.filter(({ item }) => resourceStatus(item) === 'Pending').length;
@@ -1121,6 +1137,7 @@
         elements.summaryGrid.replaceChildren();
         const collections = resourceCollections();
         renderRunningNow(collections);
+        renderRunsBadge(collections);
         // Kinds that have objects come first, so the empty ones do not push real data down.
         const ordered = [...collections].sort((left, right) => Number(right.items.length > 0) - Number(left.items.length > 0));
         for (const collection of ordered) {
@@ -2048,6 +2065,29 @@ ${specs[collection.resource]}`;
             button.disabled = false;
         }
     }
+    // What the footer says about how fresh the data on screen is. The Console refreshes every 10 seconds.
+    function statusBarState(now, lastRefreshAt, failed) {
+        const age = lastRefreshAt ? Math.max(0, Math.floor((now - lastRefreshAt) / 1000)) : -1;
+        const ago = age < 5 ? 'just now' : age < 60 ? `${age}s ago` : `${Math.floor(age / 60)}m ago`;
+        if (failed)
+            return { state: 'offline', text: lastRefreshAt ? `Connection lost · last updated ${ago}` : 'Connection lost · retrying' };
+        if (age < 0)
+            return { state: 'loading', text: 'Connecting…' };
+        if (age >= 30)
+            return { state: 'stale', text: `Not updating · last updated ${ago}` };
+        return { state: 'live', text: `Live · updated ${ago}` };
+    }
+    function renderStatusBar() {
+        const status = statusBarState(Date.now(), state.lastRefreshAt, state.connectionFailed);
+        elements.statusDot.dataset.state = status.state;
+        elements.statusText.textContent = status.text;
+    }
+    function renderSidebarUser(username) {
+        const name = username || 'Signed in';
+        elements.sidebarUserName.textContent = name;
+        elements.sidebarUserDetail.textContent = username ? 'Signed in' : 'Shared console token';
+        elements.sidebarUserAvatar.textContent = (username || 'K').replace(/^[a-z]+:/i, '').charAt(0).toUpperCase() || 'K';
+    }
     async function loadResources({ quiet = false } = {}) {
         if (!state.namespace)
             return;
@@ -2060,6 +2100,9 @@ ${specs[collection.resource]}`;
                 return;
             state.resourceGroups = inventory.groups || [];
             state.resourceRelationships = inventory.relationships || [];
+            state.lastRefreshAt = Date.now();
+            state.connectionFailed = false;
+            renderStatusBar();
             renderResourceKindOptions();
             renderOverview();
             renderResources();
@@ -2078,8 +2121,12 @@ ${specs[collection.resource]}`;
             }
         }
         catch (error) {
-            if (!quiet && generation === state.namespaceGeneration && listGeneration === state.resourceListGeneration)
-                showToast(errorMessage(error));
+            if (generation === state.namespaceGeneration && listGeneration === state.resourceListGeneration) {
+                state.connectionFailed = true;
+                renderStatusBar();
+                if (!quiet)
+                    showToast(errorMessage(error));
+            }
         }
     }
     async function refreshConsole() {
@@ -4390,6 +4437,7 @@ ${specs[collection.resource]}`;
     }
     async function loadConfig() {
         const config = await loadIdentity();
+        renderSidebarUser(config.username);
         state.defaultNamespace = config.defaultNamespace;
         let discoverNamespaces = false;
         try {
@@ -8439,6 +8487,8 @@ spec:
     void applyConsoleLocation();
     window.setInterval(() => loadSessions({ quiet: true }), 5000);
     window.setInterval(() => loadResources({ quiet: true }), 10000);
+    renderStatusBar();
+    window.setInterval(renderStatusBar, 1000);
     window.setInterval(() => {
         if (!elements.sessionsView.hidden && !elements.changes.hidden && !document.hidden)
             requestWorkspaceChanges();

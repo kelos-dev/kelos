@@ -102,6 +102,12 @@ func (s *Server) admin(writer http.ResponseWriter, request *http.Request, parts 
 		writeJSON(writer, http.StatusOK, consoleResourceDetail{Resource: definition.Resource, Kind: definition.Kind, Name: name, Namespace: namespace, YAML: string(data)})
 	case http.MethodPut:
 		s.saveAdminResource(writer, request, definition, namespace, name)
+	case http.MethodPatch:
+		if definition.Resource != "agentconfigs" {
+			writer.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		s.patchAgentConfig(writer, request, namespace, name)
 	case http.MethodDelete:
 		if !s.requireAccess(writer, request, access("delete", definition.Resource, namespace, name)) {
 			return

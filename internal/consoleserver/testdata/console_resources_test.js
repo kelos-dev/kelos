@@ -60,7 +60,10 @@ function testReturningToSessionsRefreshesCurrentRequest() {
     sessionSidebar: {hidden: true},
     overviewButton: navigationButton(),
     sessionsButton: navigationButton(),
+    runsButton: navigationButton(),
+    automationButton: navigationButton(),
     resourcesButton: navigationButton(),
+    resourceKind: {value: ''},
     adminButton: navigationButton(),
   };
   global.updateCurrentRequest = () => { updates++; };
@@ -128,6 +131,408 @@ function testResourceTableLinks() {
   } finally {
     global.openResourceDetail = openDetail;
     delete global.document;
+  }
+}
+
+function testResourceTableShowsFriendlyTitleAndDetail() {
+  const element = tag => ({
+    tag, dataset: {}, children: [], listeners: {},
+    append(...children) { this.children.push(...children); },
+    setAttribute() {},
+    addEventListener(event, listener) { this.listeners[event] = listener; },
+  });
+  global.document = {createElement: element};
+  global.state = {namespace: 'default'};
+  try {
+    const collection = {resource: 'taskrecords', kind: 'TaskRecord', label: 'Task records'};
+    const uid = '96bfd2b8-fd7b-4786-9aea-1d25d75f4b58';
+    const item = {namespace: 'default', name: uid, title: 'aidlc-25', detail: 'aidlc · 1m 53s · $0.17', phase: 'Succeeded'};
+    const table = createResourceTable([{collection, item}]);
+    const nameCell = table.children[1].children[0].children[0];
+    const [link, detail] = nameCell.children;
+    assert.equal(link.textContent, 'aidlc-25', 'The row must show the friendly title, not the UID');
+    assert.equal(link.title, uid, 'The raw name stays available as a tooltip');
+    assert.equal(link.href, `/namespaces/default/resources/taskrecords/${uid}`, 'The link still addresses the real resource name');
+    assert.equal(detail.className, 'resource-row-detail');
+    assert.equal(detail.textContent, 'aidlc · 1m 53s · $0.17');
+
+    const plain = createResourceTable([{collection: {resource: 'tasks', kind: 'Task', label: 'Tasks'}, item: {namespace: 'default', name: 'build'}}]);
+    const plainCell = plain.children[1].children[0].children[0];
+    assert.equal(plainCell.children.length, 1, 'Resources without a title or detail render exactly as before');
+    assert.equal(plainCell.children[0].textContent, 'build');
+    assert.equal(plainCell.children[0].title, undefined);
+
+    const entries = [{collection, item}];
+    assert.equal(filterResourceEntries(entries, 'aidlc-25').length, 1, 'Search must match the title');
+    assert.equal(filterResourceEntries(entries, 'aidlc-review').length, 0);
+    assert.equal(filterResourceEntries(entries, '$0.17').length, 1, 'Search must match the detail');
+  } finally {
+    delete global.document;
+  }
+}
+
+function testConsoleNavShortcutsHighlightTheirKind() {
+  const button = () => ({current: false, setAttribute(name) { if (name === 'aria-current') this.current = true; }, removeAttribute(name) { if (name === 'aria-current') this.current = false; }});
+  global.elements = {
+    overviewButton: button(), sessionsButton: button(), runsButton: button(), automationButton: button(),
+    resourcesButton: button(), adminButton: button(), resourceKind: {value: ''},
+  };
+  const current = () => Object.entries(elements).filter(([, value]) => value.current).map(([name]) => name);
+
+  global.state = {consoleView: 'overview'};
+  syncConsoleNav();
+  assert.deepEqual(current(), ['overviewButton']);
+
+  global.state = {consoleView: 'resources'};
+  elements.resourceKind.value = 'taskrecords';
+  syncConsoleNav();
+  assert.deepEqual(current(), ['runsButton'], 'Task records belong to Runs, not to Resources');
+
+  elements.resourceKind.value = 'taskspawners';
+  syncConsoleNav();
+  assert.deepEqual(current(), ['automationButton']);
+
+  elements.resourceKind.value = 'workspaces';
+  syncConsoleNav();
+  assert.deepEqual(current(), ['resourcesButton']);
+
+  global.state = {consoleView: 'resource'};
+  elements.resourceKind.value = 'taskrecords';
+  syncConsoleNav();
+  assert.deepEqual(current(), ['resourcesButton'], 'An open resource keeps the general Resources entry highlighted');
+
+  global.state = {consoleView: 'admin'};
+  syncConsoleNav();
+  assert.deepEqual(current(), ['adminButton']);
+}
+
+function testRunningNowListsOnlyActiveTasks() {
+  const element = tag => ({
+    tag, dataset: {}, children: [], listeners: {}, className: '', textContent: '',
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; },
+    addEventListener(event, listener) { this.listeners[event] = listener; },
+  });
+  global.document = {createElement: element};
+  global.state = {namespace: 'default'};
+  global.formatSessionRecency = () => '4m';
+  global.elements = {runningNowList: element('div'), runningNowSummary: element('p')};
+  try {
+    const tasks = {resource: 'tasks', kind: 'Task', label: 'Tasks', items: [
+      {namespace: 'default', name: 'aidlc-review-26', phase: 'Pending', createdAt: '2026-12-01T10:05:00Z', title: '#26 export usage as CSV', detail: 'AI-DLC reviewer'},
+      {namespace: 'default', name: 'aidlc-25', phase: 'Running', createdAt: '2026-12-01T10:00:00Z', title: '#25 per-tenant API usage metering', detail: 'AI-DLC author'},
+      {namespace: 'default', name: 'finished', phase: 'Succeeded', createdAt: '2026-12-01T09:00:00Z'},
+      {namespace: 'default', name: 'blocked', phase: 'Waiting', createdAt: '2026-12-01T09:30:00Z'},
+    ]};
+    const records = {resource: 'taskrecords', kind: 'TaskRecord', label: 'Task records', items: [{namespace: 'default', name: 'uid', phase: 'Running'}]};
+
+    renderRunningNow([records, tasks]);
+    const rows = elements.runningNowList.children;
+    assert.equal(rows.length, 2, 'Only Pending and Running Tasks are listed; records, finished and waiting Tasks are not');
+    const [dot, text, meta] = rows[0].children;
+    assert.equal(rows[0].href, '/namespaces/default/resources/tasks/aidlc-25', 'The oldest active Task comes first and links to the Task');
+    assert.equal(dot.dataset.state, 'running');
+    assert.equal(text.children[0].textContent, '#25 per-tenant API usage metering');
+    assert.equal(text.children[1].textContent, 'AI-DLC author · aidlc-25');
+    assert.equal(meta.textContent, 'Running · 4m');
+    assert.equal(rows[1].children[2].textContent, 'Starting · 4m');
+    assert.equal(elements.runningNowSummary.textContent, '1 running · 1 starting');
+
+    const plain = {resource: 'tasks', kind: 'Task', label: 'Tasks', items: [{namespace: 'default', name: 'build', phase: 'Running', createdAt: '2026-12-01T10:00:00Z'}]};
+    renderRunningNow([plain]);
+    assert.equal(elements.runningNowList.children[0].children[1].children[0].textContent, 'build', 'A Task without annotations shows its own name');
+    assert.equal(elements.runningNowList.children[0].children[1].children[1].textContent, '');
+
+    renderRunningNow([{...tasks, items: tasks.items.slice(2)}]);
+    assert.equal(elements.runningNowList.children.length, 0);
+    assert.equal(elements.runningNowSummary.textContent, 'Nothing is running right now. Finished runs are listed under Runs.');
+
+    global.state = {namespace: ''};
+    renderRunningNow([]);
+    assert.equal(elements.runningNowSummary.textContent, 'Select a namespace to see active runs.');
+  } finally {
+    delete global.document;
+    delete global.state;
+    delete global.elements;
+    delete global.formatSessionRecency;
+  }
+}
+
+function testAgentConfigViewShowsStructuredSectionsAndHints() {
+  const element = tag => ({
+    tag, dataset: {}, children: [], listeners: {}, attributes: {}, className: '', textContent: '', hidden: false,
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; },
+    addEventListener(event, listener) { this.listeners[event] = listener; },
+    setAttribute(name, value) { this.attributes[name] = value; },
+  });
+  global.document = {createElement: element};
+  global.elements = {resourceDetailConfig: element('div')};
+  global.state = {
+    resourceGroups: [{name: 'Automation', resources: [{resource: 'taskspawners', kind: 'TaskSpawner', label: 'Task spawners', items: [{namespace: 'default', name: 'aidlc'}]}]}],
+    resourceDetailConfig: null,
+  };
+  const agentconfigs = {resource: 'agentconfigs', kind: 'AgentConfig', label: 'Agent configs'};
+  const headings = () => elements.resourceDetailConfig.children.slice(1).map(section => section.children[0].children[0].textContent);
+  try {
+    state.resourceDetailConfig = {
+      instructions: '## Conductor\nDo the thing.',
+      skills: [{plugin: 'team', name: 'aidlc-requirements', description: 'Turns the issue into requirements', files: 1, bytes: 2048}],
+      agents: [{plugin: 'team', name: 'reviewer', description: '', tools: 'Read, Grep'}],
+      mcpServers: [{name: 'docs', type: 'http'}],
+      packages: ['owner/repo (lint)'],
+    };
+    const incoming = [{source: {resource: 'taskspawners', kind: 'TaskSpawner', name: 'aidlc'}, relationship: 'uses'}];
+    renderResourceDetailConfig(agentconfigs, incoming);
+    const container = elements.resourceDetailConfig;
+    assert.equal(container.hidden, false);
+    assert.deepEqual(headings(), ['Used by', 'Instructions', 'Skills', 'Subagents', 'MCP servers', 'Skill packages']);
+    assert.equal(container.children[0].children[0].textContent, 'What is an agent config?');
+
+    const usedBy = container.children[1];
+    assert.equal(usedBy.children[2].textContent, 'TaskSpawner/aidlc · uses', 'Used by lists the resources that attach this config');
+    const instructions = container.children[2].children[2];
+    assert.equal(instructions.tag, 'details');
+    assert.equal(instructions.children[0].textContent, 'Show instructions · 26 B · Conductor');
+    const skillCard = container.children[3].children[2].children[0];
+    assert.equal(skillCard.children[0].children[0].textContent, 'aidlc-requirements');
+    assert.equal(skillCard.children[1].textContent, 'Turns the issue into requirements');
+    assert.equal(skillCard.children[2].textContent, '1 supporting file · 2.0 KB');
+    const agentCard = container.children[4].children[2].children[0];
+    assert.match(agentCard.children[1].textContent, /^No description\./, 'A missing description is called out so people can fix it');
+    assert.equal(agentCard.children[2].textContent, 'Tools: Read, Grep');
+    assert.equal(container.children[3].children.length, 3, 'A short list gets no filter box');
+
+    state.resourceDetailConfig = {skills: [], agents: [], mcpServers: [], packages: []};
+    renderResourceDetailConfig(agentconfigs, []);
+    assert.deepEqual(headings(), ['Used by', 'Instructions', 'Skills', 'Subagents']);
+    const texts = elements.resourceDetailConfig.children.slice(1).map(section => section.children[2].textContent);
+    assert.match(texts[0], /^Nothing uses this config yet/);
+    assert.match(texts[1], /^No standing instructions/);
+    assert.match(texts[2], /^No skills yet/);
+    assert.match(texts[3], /^No subagents yet/);
+
+    state.resourceDetailConfig = {
+      skills: Array.from({length: 8}, (_, index) => ({name: `skill-${index}`, description: index === 3 ? 'handles billing' : 'generic'})),
+      agents: [], mcpServers: [], packages: [],
+    };
+    renderResourceDetailConfig(agentconfigs, []);
+    const section = elements.resourceDetailConfig.children[3];
+    const [filter, list] = [section.children[2], section.children[3]];
+    assert.equal(filter.type, 'search', 'More than six items get a filter box');
+    filter.value = 'billing';
+    filter.listeners.input();
+    assert.deepEqual(list.children.map(card => card.hidden), [true, true, true, false, true, true, true, true]);
+    filter.value = '';
+    filter.listeners.input();
+    assert.equal(list.children.some(card => card.hidden), false);
+
+    renderResourceDetailConfig({resource: 'tasks', kind: 'Task', label: 'Tasks'}, []);
+    assert.equal(elements.resourceDetailConfig.hidden, true, 'Other kinds do not show the agent config view');
+    assert.equal(elements.resourceDetailConfig.children.length, 0);
+  } finally {
+    delete global.document;
+    delete global.elements;
+    delete global.state;
+  }
+}
+
+const configEditorGlobals = ['document', 'elements', 'api', 'showToast', 'window', 'loadResources', 'openResourceDetail', 'loadAdmin', 'state'];
+let configEditorSaved = null;
+
+function configEditorSetup() {
+  // The editor replaces real app functions with stubs; remember them so teardown can restore them.
+  configEditorSaved = Object.fromEntries(configEditorGlobals.map(name => [name, global[name]]));
+  const element = tag => ({
+    tag, dataset: {}, children: [], listeners: {}, attributes: {}, className: '', textContent: '', value: '', hidden: false, disabled: false, open: false,
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; },
+    addEventListener(event, listener) { this.listeners[event] = listener; },
+    setAttribute(name, value) { this.attributes[name] = value; },
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+    focus() {},
+  });
+  global.document = {createElement: element};
+  global.elements = Object.fromEntries([
+    'resourceDetailConfig', 'configDialog', 'configDialogTitle', 'configDialogDescription', 'configNameField', 'configName', 'configNameHelp',
+    'configPluginField', 'configPlugin', 'configDescriptionField', 'configDescription', 'configToolsField', 'configTools',
+    'configBodyLabel', 'configBody', 'configBodyHelp', 'configDialogError', 'configSave',
+  ].map(key => [key, element(key)]));
+  const calls = [];
+  global.api = async (path, options) => { calls.push({path, ...options, body: JSON.parse(options.body)}); return {}; };
+  global.showToast = () => {};
+  global.window = {confirm: () => true};
+  global.loadResources = async () => {};
+  global.openResourceDetail = async () => {};
+  global.loadAdmin = async () => {};
+  const agentconfigs = {resource: 'agentconfigs', kind: 'AgentConfig', label: 'Agent configs', items: [{namespace: 'default', name: 'guide'}]};
+  global.state = {
+    namespace: 'default', consoleView: 'resource', resourceGroups: [{name: 'Configuration', resources: [agentconfigs]}],
+    resourceDetail: {collection: agentconfigs, item: {namespace: 'default', name: 'guide'}},
+    resourceDetailConfig: {canEdit: true, plugins: ['team'], instructions: 'old rules', skills: [], agents: [], mcpServers: [], packages: []},
+    configEditing: null, configSaving: false,
+  };
+  return {calls, agentconfigs};
+}
+
+function configEditorTeardown() {
+  for (const name of configEditorGlobals) {
+    if (configEditorSaved[name] === undefined) delete global[name];
+    else global[name] = configEditorSaved[name];
+  }
+  configEditorSaved = null;
+}
+
+async function testAgentConfigEditorSendsExactRequests() {
+  const {calls} = configEditorSetup();
+  const path = '/api/admin/agentconfigs/default/guide';
+  try {
+    // Add a skill to a config with a single plugin: no plugin choice is asked.
+    openConfigDialog('skill');
+    assert.equal(elements.configDialog.open, true);
+    assert.equal(elements.configDialogTitle.textContent, 'Add a skill');
+    assert.deepEqual([elements.configNameField.hidden, elements.configDescriptionField.hidden, elements.configToolsField.hidden, elements.configPluginField.hidden], [false, false, true, true]);
+    elements.configName.value = 'triage';
+    elements.configDescription.value = '  Sorts new issues  ';
+    elements.configBody.value = 'Steps.';
+    await saveConfigDialog();
+    assert.deepEqual(calls.pop(), {path, method: 'PATCH', body: {op: 'upsertSkill', name: 'triage', description: 'Sorts new issues', body: 'Steps.'}});
+    assert.equal(elements.configDialog.open, false, 'The dialog closes after a successful save');
+
+    // Invalid input is refused before anything is sent.
+    openConfigDialog('skill');
+    elements.configName.value = '../escape';
+    elements.configDescription.value = 'x';
+    await saveConfigDialog();
+    assert.equal(calls.length, 0);
+    assert.match(elements.configDialogError.textContent, /^Use letters, digits/);
+    elements.configName.value = 'ok-name';
+    elements.configDescription.value = '   ';
+    await saveConfigDialog();
+    assert.equal(calls.length, 0);
+    assert.match(elements.configDialogError.textContent, /^Say in one line when/, 'A description is required');
+    elements.configDialog.close();
+
+    // With several plugins the person picks where a new item goes.
+    state.resourceDetailConfig.plugins = ['alpha', 'beta'];
+    openConfigDialog('agent');
+    assert.equal(elements.configPluginField.hidden, false);
+    assert.deepEqual(elements.configPlugin.children.map(option => option.value), ['alpha', 'beta']);
+    assert.equal(elements.configToolsField.hidden, false);
+    elements.configName.value = 'reviewer';
+    elements.configDescription.value = 'Reviews work';
+    elements.configTools.value = 'Read, Grep';
+    elements.configBody.value = 'Be strict.';
+    elements.configPlugin.value = 'beta';
+    await saveConfigDialog();
+    assert.deepEqual(calls.pop().body, {op: 'upsertAgent', name: 'reviewer', description: 'Reviews work', body: 'Be strict.', tools: 'Read, Grep', plugin: 'beta'});
+
+    // Editing keeps the item's name and plugin and prefills the form.
+    const item = {name: 'reviewer', plugin: 'alpha', rawDescription: 'Reviews work', tools: 'Read', body: 'Be strict.', editable: true};
+    openConfigDialog('agent', item);
+    assert.equal(elements.configDialogTitle.textContent, 'Edit subagent reviewer');
+    assert.equal(elements.configName.disabled, true, 'A name cannot be changed');
+    assert.equal(elements.configPluginField.hidden, true);
+    assert.deepEqual([elements.configName.value, elements.configDescription.value, elements.configTools.value, elements.configBody.value], ['reviewer', 'Reviews work', 'Read', 'Be strict.']);
+    elements.configTools.value = '';
+    await saveConfigDialog();
+    assert.deepEqual(calls.pop().body, {op: 'upsertAgent', name: 'reviewer', description: 'Reviews work', body: 'Be strict.', tools: '', plugin: 'alpha'}, 'Clearing the tools field is sent so the key can be removed');
+
+    // Instructions: prefilled, and an empty box clears them.
+    openConfigDialog('instructions');
+    assert.deepEqual([elements.configNameField.hidden, elements.configDescriptionField.hidden], [true, true]);
+    assert.equal(elements.configBody.value, 'old rules');
+    elements.configBody.value = '';
+    await saveConfigDialog();
+    assert.deepEqual(calls.pop(), {path, method: 'PATCH', body: {op: 'setInstructions', agentsMD: ''}});
+
+    // A new config is created under the chosen name.
+    state.resourceDetail = null;
+    openConfigDialog('create');
+    elements.configName.value = 'Bad Name';
+    await saveConfigDialog();
+    assert.equal(calls.length, 0);
+    assert.match(elements.configDialogError.textContent, /^Use lowercase letters/);
+    elements.configName.value = 'team-config';
+    elements.configBody.value = 'Be kind.';
+    await saveConfigDialog();
+    assert.deepEqual(calls.pop(), {path: '/api/admin/agentconfigs/default/team-config', method: 'PATCH', body: {op: 'create', agentsMD: 'Be kind.'}});
+  } finally {
+    configEditorTeardown();
+  }
+}
+
+async function testAgentConfigEditorKeepsTheDialogOpenOnErrorAndRemovesOnConfirm() {
+  const {calls} = configEditorSetup();
+  try {
+    global.api = async () => { throw new Error('metadata.annotations: Too long'); };
+    openConfigDialog('instructions');
+    elements.configBody.value = 'x';
+    await saveConfigDialog();
+    assert.equal(elements.configDialog.open, true, 'A failed save keeps the dialog and the text');
+    assert.equal(elements.configDialogError.textContent, 'metadata.annotations: Too long');
+    assert.equal(elements.configDialogError.hidden, false);
+    assert.equal(elements.configSave.disabled, false, 'The person can fix it and save again');
+    assert.equal(state.configSaving, false);
+
+    global.api = async (path, options) => { calls.push({path, ...options, body: JSON.parse(options.body)}); return {}; };
+    const item = {name: 'triage', plugin: 'team', editable: true};
+    global.window.confirm = () => false;
+    await removeConfigItem('skill', item);
+    assert.equal(calls.length, 0, 'Nothing is removed unless the person confirms');
+    global.window.confirm = message => { assert.match(message, /Remove skill triage from guide/); return true; };
+    await removeConfigItem('skill', item);
+    assert.deepEqual(calls.pop(), {path: '/api/admin/agentconfigs/default/guide', method: 'PATCH', body: {op: 'removeSkill', name: 'triage', plugin: 'team'}});
+    global.window.confirm = message => { assert.match(message, /^Remove subagent reviewer from guide\?/); return true; };
+    await removeConfigItem('agent', {name: 'reviewer'});
+    assert.deepEqual(calls.pop().body, {op: 'removeAgent', name: 'reviewer'});
+  } finally {
+    configEditorTeardown();
+  }
+}
+
+function testAgentConfigViewShowsActionsOnlyToEditors() {
+  const {agentconfigs} = configEditorSetup();
+  try {
+    const cardActions = card => card.children.find(child => child.className === 'config-card-actions');
+    const config = {
+      canEdit: true, plugins: ['team'], instructions: 'rules',
+      skills: [{name: 'small', plugin: 'team', description: 'd', editable: true}, {name: 'huge', plugin: 'team', description: 'd', editable: false}],
+      agents: [], mcpServers: [{name: 'docs', type: 'http'}], packages: [],
+    };
+    state.resourceDetailConfig = config;
+    renderResourceDetailConfig(agentconfigs, []);
+    const toolbar = elements.resourceDetailConfig.children[1];
+    assert.equal(toolbar.className, 'config-toolbar', 'Editors get a toolbar at the top of the page');
+    assert.deepEqual(toolbar.children.slice(1).map(button => button.textContent), ['Add skill', 'Add subagent', 'Edit instructions']);
+    const sections = elements.resourceDetailConfig.children.slice(2);
+    const headActions = section => (section.children[0].children[1]?.children || []).map(button => button.textContent);
+    assert.deepEqual(sections.map(headActions), [[], ['Edit'], ['Add skill'], ['Add subagent'], []]);
+    const [small, huge] = sections[2].children[2].children;
+    assert.equal(small.children[0].children[0].tag, 'button', 'An editable skill name opens its editor');
+    assert.equal(small.dataset.editable, 'true');
+    assert.equal(huge.children[0].children[0].tag, 'strong', 'A skill that is too large to edit here is plain text');
+    assert.deepEqual(cardActions(small).children.map(child => child.textContent), ['Edit', 'Remove']);
+    assert.equal(cardActions(huge).children[0].textContent, 'Too large to edit here. Use the YAML tab.', 'A large item is never opened in a form that could cut it');
+    assert.deepEqual(cardActions(huge).children.slice(1).map(child => child.textContent), ['Remove']);
+    assert.equal(cardActions(sections[4].children[2].children[0]), undefined, 'MCP servers are not editable here');
+    assert.equal(sections[3].children[2].textContent.startsWith('No subagents yet. Use Add subagent'), true);
+
+    state.resourceDetailConfig = {...config, canEdit: false};
+    renderResourceDetailConfig(agentconfigs, []);
+    assert.equal(elements.resourceDetailConfig.children.some(child => child.className === 'config-toolbar'), false, 'No toolbar without permission');
+    const readOnly = elements.resourceDetailConfig.children.slice(1);
+    assert.deepEqual(readOnly.map(headActions), [[], [], [], [], []], 'People without update permission see no editing actions');
+    assert.equal(cardActions(readOnly[2].children[2].children[0]), undefined);
+    assert.match(readOnly[3].children[2].textContent, /^No subagents yet\. They are added under spec\.plugins/);
+
+    state.resourceDetailConfig = {...config, canEdit: true, instructionsTruncated: true};
+    renderResourceDetailConfig(agentconfigs, []);
+    assert.deepEqual(elements.resourceDetailConfig.children[1].children.slice(1).map(button => button.textContent), ['Add skill', 'Add subagent'], 'Truncated instructions are not offered for editing');
+    assert.deepEqual(headActions(elements.resourceDetailConfig.children[3]), [], 'Truncated instructions cannot be edited without losing text');
+  } finally {
+    configEditorTeardown();
   }
 }
 
@@ -251,14 +656,14 @@ function setupResourceInspector() {
   };
   global.elements = Object.fromEntries([
     'overviewView', 'sessionsView', 'resourcesView', 'adminView', 'sessionSidebar',
-    'overviewButton', 'sessionsButton', 'resourcesButton', 'adminButton', 'backToResources',
+    'overviewButton', 'sessionsButton', 'runsButton', 'automationButton', 'resourcesButton', 'adminButton', 'backToResources',
     'resourceKind', 'resourceTypeList', 'resourceListTitle', 'resourceListCount', 'resourceListSummary',
     'resourceSearch', 'resourceStatus', 'resourceSort', 'resourceList',
     'resourceInventoryPanel', 'resourceDiagramPanel', 'resourceInventoryTab', 'resourceRelationshipFocus',
     'resourceDetailTitle', 'resourceDetailSubtitle', 'resourceDetailTabs', 'resourceDetailSummaryTab',
     'resourceDetailRelationshipsTab', 'resourceDetailLogsTab', 'resourceDetailManifestTab',
     'resourceDetailSummaryPanel', 'resourceDetailRelationshipsPanel', 'resourceDetailLogsPanel',
-    'resourceDetailManifestPanel', 'resourceDetailSummary', 'resourceDetailMessage', 'resourceDetailRelationships',
+    'resourceDetailManifestPanel', 'resourceDetailSummary', 'resourceDetailMessage', 'resourceDetailConfig', 'resourceDetailRelationships',
     'refreshResourceLogs', 'resourceDetailLogs', 'resourceDetailYAML', 'resourceDetailPanel',
     'taskSpawnerRunForm', 'taskSpawnerRunValues', 'taskSpawnerRunError', 'taskSpawnerRunButton',
     'taskSpawnerLifecycle', 'taskSpawnerLifecycleButton', 'taskSpawnerLifecycleStatus', 'taskSpawnerLifecycleError',
@@ -671,6 +1076,11 @@ testViewsWithoutNamespace();
 testReturningToSessionsRefreshesCurrentRequest();
 testResourceInventorySupportsAllTypesAndSearch();
 testResourceTableLinks();
+testResourceTableShowsFriendlyTitleAndDetail();
+testConsoleNavShortcutsHighlightTheirKind();
+testRunningNowListsOnlyActiveTasks();
+testAgentConfigViewShowsStructuredSectionsAndHints();
+testAgentConfigViewShowsActionsOnlyToEditors();
 testResourceLocations();
 testResourceInventoryFilteringSortingAndColumns();
 testResourceRelationshipHelpersResolveExistingAndMissingResources();
@@ -685,4 +1095,6 @@ testResourceDetailsIgnoreStaleResponses()
   .then(() => testRefreshReportsOptionFailures())
   .then(() => testResourceInspectorSummaryRelationshipsAndClose())
   .then(() => testResourceDetailTabsSupportKeyboardNavigation())
+  .then(() => testAgentConfigEditorSendsExactRequests())
+  .then(() => testAgentConfigEditorKeepsTheDialogOpenOnErrorAndRemovesOnConfirm())
   .then(() => process.stdout.write('Console resources tests passed\n'));

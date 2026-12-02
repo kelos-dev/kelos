@@ -235,6 +235,10 @@ type consoleResourceSummary struct {
 	CreatedAt string `json:"createdAt,omitempty"`
 	Phase     string `json:"phase,omitempty"`
 	Message   string `json:"message,omitempty"`
+	// Title and Detail are optional display text for resources whose name is
+	// not meaningful on its own, such as TaskRecords named by UID.
+	Title  string `json:"title,omitempty"`
+	Detail string `json:"detail,omitempty"`
 }
 
 type consoleResourceReference struct {
@@ -263,6 +267,8 @@ type consoleResourceDetail struct {
 	Namespace string `json:"namespace"`
 	YAML      string `json:"yaml"`
 	Suspended bool   `json:"suspended,omitempty"`
+	// Config is a read-only, structured view of an AgentConfig.
+	Config *consoleAgentConfigView `json:"config,omitempty"`
 }
 
 var consoleResourceDefinitions = []consoleResourceDefinition{
@@ -679,6 +685,7 @@ func consoleResourceObjects(definition consoleResourceDefinition, list client.Ob
 		if !created.IsZero() {
 			createdAt = created.UTC().Format(time.RFC3339)
 		}
+		title, detail := consoleResourceDisplay(resourceObject)
 		items = append(items, consoleResourceObject{
 			Definition: definition,
 			Summary: consoleResourceSummary{
@@ -687,6 +694,8 @@ func consoleResourceObjects(definition consoleResourceDefinition, list client.Ob
 				CreatedAt: createdAt,
 				Phase:     phase,
 				Message:   message,
+				Title:     title,
+				Detail:    detail,
 			},
 			Object: resourceObject,
 		})
@@ -881,10 +890,17 @@ func (s *Server) getConsoleResource(writer http.ResponseWriter, request *http.Re
 		writeKubernetesError(writer, fmt.Sprintf("getting %s %q", definition.Kind, name), err)
 		return
 	}
-	writeConsoleResourceDetail(writer, definition, object)
+	canEdit := false
+	if definition.Resource == "agentconfigs" {
+		allowed, err := s.allowed(request, access("update", definition.Resource, namespace, name))
+		canEdit = err == nil && allowed
+	}
+	writeConsoleResourceDetail(writer, definition, object, canEdit)
 }
 
-func writeConsoleResourceDetail(writer http.ResponseWriter, definition consoleResourceDefinition, object client.Object) {
+// writeConsoleResourceDetail writes a resource's manifest and any structured
+// view. canEdit says whether the caller may change it with the guided editor.
+func writeConsoleResourceDetail(writer http.ResponseWriter, definition consoleResourceDefinition, object client.Object, canEdit bool) {
 	name := object.GetName()
 	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(object)
 	if err != nil {
@@ -908,6 +924,10 @@ func writeConsoleResourceDetail(writer http.ResponseWriter, definition consoleRe
 	}
 	if spawner, ok := object.(*kelos.TaskSpawner); ok {
 		detail.Suspended = spawner.Spec.Suspend != nil && *spawner.Spec.Suspend
+	}
+	if config, ok := object.(*kelos.AgentConfig); ok {
+		detail.Config = newConsoleAgentConfigView(config)
+		detail.Config.CanEdit = canEdit
 	}
 	writeJSON(writer, http.StatusOK, detail)
 }

@@ -15,7 +15,7 @@ extract('async function openDialog(', 'elements.newSessionButton.addEventListene
 
 function element() {
   return {
-    hidden: false, disabled: false, value: '', textContent: '', children: [], open: false,
+    hidden: false, disabled: false, value: '', textContent: '', children: [], open: false, dataset: {},
     listeners: new Map(), attributes: new Map(),
     get options() { return this.children; },
     append(...children) { this.children.push(...children); },
@@ -30,7 +30,7 @@ const member = {id: 'Ym9i', username: 'oidc:bob', role: 'admin', version: '3', s
 const inventory = {enabled: true, authMode: 'oidc', usernamePrefix: 'oidc:', currentUser: 'oidc:alice', roles: [{name: 'user', label: 'User', description: 'Use Sessions', canAssign: true}, {name: 'admin', label: 'Admin', description: 'Manage members', canAssign: true}], members: [member], groups: [{name: 'oidc:developers', role: 'user', binding: 'developers'}]};
 function reset() {
   global.state = {namespace: 'team-a', namespaces: [], namespaceGeneration: 0, namespaceRefresh: null, defaultNamespace: 'team-a', memberGeneration: 0, memberInventory: null, memberSaving: false, memberEditing: null};
-  global.elements = Object.fromEntries(['memberStatus', 'memberList', 'memberGroups', 'memberError', 'addMember', 'memberDialog', 'memberDialogTitle', 'memberDialogDescription', 'memberSubject', 'memberSubjectLabel', 'memberRole', 'memberHelp', 'memberDialogError', 'memberSave', 'activeNamespace', 'namespace', 'namespaceForm', 'namespaceStatus', 'newSessionButton', 'welcomeNew', 'dialog', 'dialogError'].map(key => [key, element()]));
+  global.elements = Object.fromEntries(['memberStatus', 'memberList', 'memberRoleGuide', 'memberGroups', 'memberError', 'addMember', 'memberDialog', 'memberDialogTitle', 'memberDialogDescription', 'memberSubject', 'memberSubjectLabel', 'memberRole', 'memberHelp', 'memberDialogError', 'memberSave', 'activeNamespace', 'namespace', 'namespaceForm', 'namespaceStatus', 'newSessionButton', 'welcomeNew', 'dialog', 'dialogError'].map(key => [key, element()]));
   elements.namespaceLabels = [element()];
   global.document = {createElement: element};
   global.addOption = (select, value, label) => { const option = element(); option.value = value; option.textContent = label; select.append(option); };
@@ -63,6 +63,10 @@ async function testMembers() {
   assert.equal(elements.memberList.children[1].children[1].children.length, 1);
   assert.equal(elements.memberList.children[1].children[0].children[1].textContent, 'External access: outside (Admin)');
   assert.equal(elements.memberGroups.children[0].textContent, 'Access through groups');
+  assert.equal(elements.memberList.children[0].children[0].children[0].dataset.initial, 'B', 'Each member shows an initial');
+  assert.equal(elements.memberRoleGuide.hidden, false, 'The role guide is shown when roles are known');
+  assert.deepEqual(elements.memberRoleGuide.children.map(item => item.children[0].textContent), ['User', 'Admin']);
+  assert.equal(elements.memberRoleGuide.children[1].children[1], ' Manage members', 'Each role is explained next to its name');
   global.api = async () => ({enabled: false});
   await loadMembers();
   assert.equal(elements.addMember.hidden, true);

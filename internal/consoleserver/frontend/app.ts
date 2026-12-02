@@ -104,13 +104,49 @@ interface ResourceSummary {
   createdAt?: string;
   phase?: string;
   message?: string;
+  title?: string;
+  detail?: string;
   missing?: boolean;
+}
+
+interface AgentConfigItem {
+  plugin?: string;
+  name: string;
+  description?: string;
+  tools?: string;
+  type?: string;
+  files?: number;
+  bytes?: number;
+  editable?: boolean;
+  rawDescription?: string;
+  body?: string;
+}
+
+interface AgentConfigView {
+  canEdit?: boolean;
+  plugins: string[];
+  instructions?: string;
+  instructionsTruncated?: boolean;
+  skills: AgentConfigItem[];
+  agents: AgentConfigItem[];
+  mcpServers: AgentConfigItem[];
+  packages: string[];
+}
+
+type ConfigEditMode = 'skill' | 'agent' | 'instructions' | 'create';
+
+interface ConfigEditing {
+  mode: ConfigEditMode;
+  namespace: string;
+  configName: string;
+  item?: AgentConfigItem;
 }
 
 interface ResourceDetail {
   kind: string;
   yaml: string;
   suspended?: boolean;
+  config?: AgentConfigView;
 }
 
 interface ResourceCollection {
@@ -440,6 +476,8 @@ const elements = requireElements({
   overviewButton: document.querySelector('#console-overview'),
   sessionsButton: document.querySelector('#console-sessions'),
   sessionsAttentionCount: document.querySelector('#sessions-attention-count'),
+  runsButton: document.querySelector('#console-runs'),
+  automationButton: document.querySelector('#console-automation'),
   resourcesButton: document.querySelector('#console-resources'),
   adminButton: document.querySelector('#console-admin'),
   adminView: document.querySelector('#admin-view'),
@@ -454,6 +492,7 @@ const elements = requireElements({
   adminSave: document.querySelector('#save-admin-resource'),
   memberStatus: document.querySelector('#member-status'),
   memberList: document.querySelector('#member-list'),
+  memberRoleGuide: document.querySelector('#member-role-guide'),
   memberGroups: document.querySelector('#member-groups'),
   memberError: document.querySelector('#member-error'),
   addMember: document.querySelector('#add-member'),
@@ -471,6 +510,8 @@ const elements = requireElements({
   sessionsView: document.querySelector('#sessions-view'),
   resourcesView: document.querySelector('#resources-view'),
   sessionSidebar: document.querySelector('#session-sidebar'),
+  runningNowList: document.querySelector('#running-now-list'),
+  runningNowSummary: document.querySelector('#running-now-summary'),
   summaryGrid: document.querySelector('#resource-summary-grid'),
   recentResources: document.querySelector('#recent-resources'),
   resourceDiagramTab: document.querySelector('#resource-diagram-tab'),
@@ -508,6 +549,26 @@ const elements = requireElements({
   refreshResourceLogs: document.querySelector('#refresh-resource-logs'),
   resourceDetailLogs: document.querySelector('#resource-detail-logs'),
   resourceDetailYAML: document.querySelector('#resource-detail-yaml'),
+  resourceDetailConfig: document.querySelector('#resource-detail-config'),
+  configDialog: document.querySelector('#config-dialog'),
+  configForm: document.querySelector('#config-form'),
+  configDialogTitle: document.querySelector('#config-dialog-title'),
+  configDialogDescription: document.querySelector('#config-dialog-description'),
+  configNameField: document.querySelector('#config-name-field'),
+  configName: document.querySelector('#config-name'),
+  configNameHelp: document.querySelector('#config-name-help'),
+  configPluginField: document.querySelector('#config-plugin-field'),
+  configPlugin: document.querySelector('#config-plugin'),
+  configDescriptionField: document.querySelector('#config-description-field'),
+  configDescription: document.querySelector('#config-description'),
+  configToolsField: document.querySelector('#config-tools-field'),
+  configTools: document.querySelector('#config-tools'),
+  configBodyLabel: document.querySelector('#config-body-label'),
+  configBody: document.querySelector('#config-body'),
+  configBodyHelp: document.querySelector('#config-body-help'),
+  configDialogError: document.querySelector('#config-dialog-error'),
+  cancelConfig: document.querySelector('#cancel-config'),
+  configSave: document.querySelector('#save-config'),
   taskSpawnerRunForm: document.querySelector('#taskspawner-run-form'),
   taskSpawnerRunValues: document.querySelector('#taskspawner-run-values'),
   taskSpawnerRunError: document.querySelector('#taskspawner-run-error'),
@@ -708,6 +769,9 @@ const state = {
   resourceDetail: null as ResourceEntry | null,
   resourceDetailLogGeneration: 0,
   resourceDetailTask: null as {namespace: string; name: string} | null,
+  resourceDetailConfig: null as AgentConfigView | null,
+  configEditing: null as ConfigEditing | null,
+  configSaving: false,
   resourceDetailSpawner: null as {namespace: string; name: string; suspended?: boolean} | null,
   sourceStorageClassNamePresent: false,
   loadedSource: null as {name: string; namespace: string; formCompatible: boolean} | null,
@@ -1215,8 +1279,8 @@ const resourceDescriptions: Record<string, string> = {
   sessionspawners: 'Automation that creates Sessions from events.',
   workerpools: 'Reusable execution capacity for Tasks.',
   taskbudgets: 'Limits and usage for Task execution.',
-  workspaces: 'Repository sources and workspace setup.',
-  agentconfigs: 'Shared agent instructions and integrations.',
+  workspaces: 'The repository an agent works in, plus how it is set up and authenticated.',
+  agentconfigs: 'Bundles of instructions, skills and subagents that agents load. Open one to see what is inside.',
 };
 function resourceCollections() {
   return state.resourceGroups.flatMap(group => group.resources.map(resource => ({...resource, group: group.name})));
@@ -1231,15 +1295,7 @@ function setConsoleView(view: string, {updateLocation = true} = {}) {
   elements.resourceDetailPanel.hidden = state.consoleView !== 'resource';
   elements.adminView.hidden = state.consoleView !== 'admin';
   elements.sessionSidebar.hidden = state.consoleView !== 'sessions';
-  for (const [button, name] of [
-    [elements.overviewButton, 'overview'],
-    [elements.sessionsButton, 'sessions'],
-    [elements.resourcesButton, 'resources'],
-    [elements.adminButton, 'admin'],
-  ] as Array<[ConsoleElement, string]>) {
-    if (name === state.consoleView || (name === 'resources' && state.consoleView === 'resource')) button.setAttribute('aria-current', 'page');
-    else button.removeAttribute('aria-current');
-  }
+  syncConsoleNav();
   if (updateLocation && state.consoleView === 'sessions' && !state.selected && state.sessions.length) selectSession(state.sessions[0]);
   if (state.consoleView === 'sessions') {
     resizeComposer();
@@ -1250,6 +1306,28 @@ function setConsoleView(view: string, {updateLocation = true} = {}) {
   updateJumpToLatest();
   setSidebarOpen(false);
   scheduleCompletionRead();
+}
+
+// Runs and Automation are shortcuts into the Resources view for one kind each.
+const runsResource = 'taskrecords';
+const automationResource = 'taskspawners';
+
+function syncConsoleNav() {
+  const inResources = state.consoleView === 'resources' || state.consoleView === 'resource';
+  const kind = elements.resourceKind.value;
+  const shortcut = state.consoleView === 'resources' ? (kind === runsResource ? 'runs' : kind === automationResource ? 'automation' : '') : '';
+  for (const [button, name] of [
+    [elements.overviewButton, 'overview'],
+    [elements.sessionsButton, 'sessions'],
+    [elements.runsButton, 'runs'],
+    [elements.automationButton, 'automation'],
+    [elements.resourcesButton, 'resources'],
+    [elements.adminButton, 'admin'],
+  ] as Array<[ConsoleElement, string]>) {
+    const current = name === 'resources' ? inResources && !shortcut : name === 'runs' || name === 'automation' ? shortcut === name : name === state.consoleView;
+    if (current) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
 }
 
 function resourceAge(createdAt?: string) {
@@ -1304,7 +1382,8 @@ function createResourceTable(entries: ResourceEntry[], emptyMessage = state.name
     const button = document.createElement('a');
     button.className = 'resource-name-button';
     button.href = resourcePagePath(collection.resource, item);
-    button.textContent = item.name;
+    button.textContent = item.title || item.name;
+    if (item.title && item.title !== item.name) button.title = item.name;
     button.dataset.resourceKey = resourceReferenceKey({resource: collection.resource, name: item.name});
     button.setAttribute('aria-label', `Inspect ${collection.kind} ${item.namespace}/${item.name}`);
     button.addEventListener('click', event => {
@@ -1313,6 +1392,12 @@ function createResourceTable(entries: ResourceEntry[], emptyMessage = state.name
       void openResourceDetail(collection, item);
     });
     nameCell.append(button);
+    if (item.detail) {
+      const detail = document.createElement('div');
+      detail.className = 'resource-row-detail';
+      detail.textContent = item.detail;
+      nameCell.append(detail);
+    }
     if (item.message) {
       const message = document.createElement('div');
       message.className = 'resource-row-message';
@@ -1344,12 +1429,64 @@ function createResourceTable(entries: ResourceEntry[], emptyMessage = state.name
   return table;
 }
 
+// A Task is "running now" while its pod is being started or is executing.
+function activeTaskEntries(collections: ResourceCollection[]): ResourceEntry[] {
+  return collections
+    .filter(collection => collection.resource === 'tasks')
+    .flatMap(collection => collection.items
+      .filter(item => ['pending', 'running'].includes(resourceStatus(item).toLowerCase()))
+      .map(item => ({collection, item})))
+    .sort((left, right) => String(left.item.createdAt).localeCompare(String(right.item.createdAt)));
+}
+
+function createRunningNowRow({collection, item}: ResourceEntry) {
+  const row = document.createElement('a');
+  row.className = 'running-now-row';
+  row.href = resourcePagePath(collection.resource, item);
+  row.addEventListener('click', event => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    void openResourceDetail(collection, item);
+  });
+  const dot = document.createElement('span');
+  dot.className = 'running-now-dot';
+  dot.dataset.state = resourceStatus(item).toLowerCase();
+  const text = document.createElement('span');
+  text.className = 'running-now-text';
+  const title = document.createElement('strong');
+  title.textContent = item.title || item.name;
+  const detail = document.createElement('span');
+  detail.textContent = [item.detail, item.title ? item.name : ''].filter(Boolean).join(' · ');
+  text.append(title, detail);
+  const meta = document.createElement('span');
+  meta.className = 'running-now-meta';
+  meta.textContent = `${resourceStatus(item) === 'Pending' ? 'Starting' : 'Running'} · ${resourceAge(item.createdAt)}`;
+  row.append(dot, text, meta);
+  return row;
+}
+
+function renderRunningNow(collections: ResourceCollection[]) {
+  const active = activeTaskEntries(collections);
+  const starting = active.filter(({item}) => resourceStatus(item) === 'Pending').length;
+  const running = active.length - starting;
+  elements.runningNowSummary.textContent = !state.namespace
+    ? 'Select a namespace to see active runs.'
+    : active.length
+      ? [running ? `${running} running` : '', starting ? `${starting} starting` : ''].filter(Boolean).join(' · ')
+      : 'Nothing is running right now. Finished runs are listed under Runs.';
+  elements.runningNowList.replaceChildren(...active.map(createRunningNowRow));
+}
+
 function renderOverview() {
   elements.summaryGrid.replaceChildren();
   const collections = resourceCollections();
-  for (const collection of collections) {
+  renderRunningNow(collections);
+  // Kinds that have objects come first, so the empty ones do not push real data down.
+  const ordered = [...collections].sort((left, right) => Number(right.items.length > 0) - Number(left.items.length > 0));
+  for (const collection of ordered) {
     const card = document.createElement('button');
     card.className = 'resource-summary-card';
+    if (!collection.items.length) card.dataset.empty = 'true';
     card.type = 'button';
     const label = document.createElement('span');
     label.textContent = collection.label;
@@ -1653,6 +1790,8 @@ function filterResourceEntries(entries: ResourceEntry[], query: string): Resourc
   if (!normalized) return entries;
   return entries.filter(({collection, item}) => [
     item.name,
+    item.title,
+    item.detail,
     collection.kind,
     collection.label,
     resourceStatus(item),
@@ -1676,6 +1815,7 @@ function sortResourceEntries(entries: ResourceEntry[], sort: string) {
 }
 
 function renderResources() {
+  syncConsoleNav();
   const collections = resourceCollections();
   let resource = elements.resourceKind.value;
   let collection = collections.find(item => item.resource === resource);
@@ -1747,12 +1887,22 @@ function renderMembers() {
   const inventory = state.memberInventory;
   elements.memberList.replaceChildren();
   elements.memberGroups.replaceChildren();
+  elements.memberRoleGuide.replaceChildren();
+  elements.memberRoleGuide.hidden = true;
   if (!inventory) return;
   const namespace = state.namespace;
+  for (const role of inventory.roles) {
+    const entry = document.createElement('li');
+    const label = document.createElement('strong');
+    label.textContent = role.label;
+    entry.append(label, ` ${role.description}`);
+    elements.memberRoleGuide.append(entry);
+  }
+  elements.memberRoleGuide.hidden = !inventory.roles.length;
   if (!inventory.members.length) {
     const empty = document.createElement('div');
     empty.className = 'resource-empty';
-    empty.textContent = `No direct members in ${namespace}. Add a member to give them access.`;
+    empty.textContent = `No direct members in ${namespace}. Add a member to give them access, or rely on the groups below.`;
     elements.memberList.append(empty);
   }
   for (const member of inventory.members) {
@@ -1761,6 +1911,7 @@ function renderMembers() {
     const info = document.createElement('div');
     const name = document.createElement('div');
     name.className = 'admin-resource-name';
+    name.dataset.initial = (memberName(member).trim()[0] || '?').toUpperCase();
     name.textContent = memberName(member) + (member.username === inventory.currentUser ? ' (you)' : '');
     const source = document.createElement('div');
     source.className = 'admin-resource-status';
@@ -1943,9 +2094,17 @@ async function loadAdminResources() {
         const create = document.createElement('button');
         create.type = 'button';
         create.className = 'secondary-button';
-        create.textContent = 'Create';
-        create.setAttribute('aria-label', `Create ${collection.kind}`);
+        create.textContent = collection.resource === 'agentconfigs' ? 'From YAML' : 'Create';
+        create.setAttribute('aria-label', `Create ${collection.kind}${collection.resource === 'agentconfigs' ? ' from YAML' : ''}`);
         create.addEventListener('click', () => { void openAdminEditor(collection); });
+        if (collection.resource === 'agentconfigs') {
+          const guided = document.createElement('button');
+          guided.type = 'button';
+          guided.className = 'primary-button';
+          guided.textContent = 'New agent config';
+          guided.addEventListener('click', () => openConfigDialog('create'));
+          header.append(guided);
+        }
         header.append(create);
       }
       card.append(header);
@@ -1955,13 +2114,31 @@ async function loadAdminResources() {
         const info = document.createElement('div');
         const name = document.createElement('div');
         name.className = 'admin-resource-name';
-        name.textContent = item.name;
+        const link = document.createElement('a');
+        link.className = 'admin-resource-link';
+        link.href = resourcePagePath(collection.resource, item);
+        link.textContent = item.name;
+        link.addEventListener('click', event => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          void openResourceDetail(collection, item);
+        });
+        name.append(link);
         const status = document.createElement('div');
         status.className = 'admin-resource-status';
-        status.textContent = resourceStatus(item);
+        status.textContent = item.detail || resourceStatus(item);
         info.append(name, status);
         const actions = document.createElement('div');
         actions.className = 'admin-resource-actions';
+        if (collection.resource === 'agentconfigs') {
+          const manage = document.createElement('button');
+          manage.type = 'button';
+          manage.className = 'secondary-button';
+          manage.textContent = 'Skills & subagents';
+          manage.setAttribute('aria-label', `Manage skills and subagents of ${item.name}`);
+          manage.addEventListener('click', () => { void openResourceDetail(collection, item); });
+          actions.append(manage);
+        }
         if (item.canGet) {
           const edit = document.createElement('button');
           edit.type = 'button';
@@ -2177,6 +2354,311 @@ function handleResourceDetailTabKeydown(event: KeyboardEvent) {
   target.focus();
 }
 
+function configElement<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text = '') {
+  const element = document.createElement(tag);
+  element.className = className;
+  if (text) element.textContent = text;
+  return element;
+}
+
+function configButton(label: string, onClick: () => void, {danger = false, ariaLabel = ''} = {}) {
+  const button = configElement('button', `secondary-button config-action${danger ? ' danger' : ''}`, label);
+  button.type = 'button';
+  if (ariaLabel) button.setAttribute('aria-label', ariaLabel);
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+function createConfigSection(title: string, count: number | null, hint: string, actions: HTMLElement[] = []) {
+  const section = configElement('section', 'config-section');
+  const head = configElement('div', 'config-section-head');
+  const heading = configElement('h3', 'config-heading', title);
+  if (count !== null) heading.append(configElement('span', 'config-count', String(count)));
+  head.append(heading);
+  if (actions.length) {
+    const bar = configElement('div', 'config-actions');
+    bar.append(...actions);
+    head.append(bar);
+  }
+  section.append(head, configElement('p', 'config-hint', hint));
+  return section;
+}
+
+function configSize(bytes = 0) {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+type ConfigItemKind = 'skill' | 'agent' | 'mcp';
+
+function createConfigCard(item: AgentConfigItem, kind: ConfigItemKind, canEdit: boolean) {
+  const card = configElement('div', 'config-card');
+  card.dataset.search = [item.name, item.description, item.plugin, item.tools].filter(Boolean).join(' ').toLowerCase();
+  const title = configElement('div', 'config-card-title');
+  if (canEdit && kind !== 'mcp' && item.editable) {
+    card.dataset.editable = 'true';
+    const nameButton = configElement('button', 'config-card-name-button', item.name);
+    nameButton.type = 'button';
+    nameButton.title = `Edit ${item.name}`;
+    nameButton.addEventListener('click', () => openConfigDialog(kind, item));
+    title.append(nameButton);
+  } else title.append(configElement('strong', 'config-card-name', item.name));
+  if (item.plugin) title.append(configElement('span', 'config-tag', item.plugin));
+  card.append(title);
+  card.append(configElement('p', 'config-card-description', item.description || 'No description. Add one so people know when it applies.'));
+  const meta = [
+    item.tools ? `Tools: ${item.tools}` : '',
+    item.type ? `Type: ${item.type}` : '',
+    item.files ? `${item.files} supporting ${item.files === 1 ? 'file' : 'files'}` : '',
+    item.bytes ? configSize(item.bytes) : '',
+  ].filter(Boolean);
+  if (meta.length) card.append(configElement('p', 'config-card-meta', meta.join(' · ')));
+  if (canEdit && kind !== 'mcp') {
+    const actions = configElement('div', 'config-card-actions');
+    if (item.editable) actions.append(configButton('Edit', () => openConfigDialog(kind, item), {ariaLabel: `Edit ${item.name}`}));
+    else actions.append(configElement('span', 'config-hint', 'Too large to edit here. Use the YAML tab.'));
+    actions.append(configButton('Remove', () => { void removeConfigItem(kind, item); }, {danger: true, ariaLabel: `Remove ${item.name}`}));
+    card.append(actions);
+  }
+  return card;
+}
+
+function appendFilterableCards(section: HTMLElement, items: AgentConfigItem[], noun: string, kind: ConfigItemKind, canEdit: boolean) {
+  const list = configElement('div', 'config-card-list');
+  const cards = items.map(item => createConfigCard(item, kind, canEdit));
+  list.append(...cards);
+  if (items.length > 6) {
+    const filter = document.createElement('input');
+    filter.type = 'search';
+    filter.className = 'config-filter';
+    filter.placeholder = `Filter ${noun} by name or description`;
+    filter.setAttribute('aria-label', `Filter ${noun}`);
+    filter.addEventListener('input', () => {
+      const query = filter.value.trim().toLowerCase();
+      for (const card of cards) card.hidden = Boolean(query) && !String(card.dataset.search).includes(query);
+    });
+    section.append(filter);
+  }
+  section.append(list);
+}
+
+function renderResourceDetailConfig(collection: ResourceDescriptor, incoming: ResourceRelationship[]) {
+  const container = elements.resourceDetailConfig;
+  container.replaceChildren();
+  const config = state.resourceDetailConfig;
+  container.hidden = collection.resource !== 'agentconfigs' || !config;
+  if (container.hidden || !config) return;
+  const canEdit = Boolean(config.canEdit);
+
+  const guide = configElement('div', 'config-guide');
+  guide.append(
+    configElement('strong', '', 'What is an agent config?'),
+    configElement('p', '', 'A bundle that Kelos gives to agents: standing instructions, reusable skills and specialist subagents. When several configs are attached to one agent they apply in the order listed. Changes apply to agents started afterwards.'),
+  );
+  container.append(guide);
+
+  if (canEdit) {
+    const toolbar = configElement('div', 'config-toolbar');
+    toolbar.append(configElement('strong', '', 'Edit this config'), configButton('Add skill', () => openConfigDialog('skill')), configButton('Add subagent', () => openConfigDialog('agent')));
+    if (!config.instructionsTruncated) toolbar.append(configButton(config.instructions ? 'Edit instructions' : 'Add instructions', () => openConfigDialog('instructions')));
+    container.append(toolbar);
+  }
+
+  const used = createConfigSection('Used by', incoming.length, 'The Tasks, spawners and Sessions that attach this config.');
+  if (incoming.length) {
+    for (const edge of incoming) {
+      const related = resourceEntryForReference(edge.source);
+      const button = configElement('button', 'resource-related-button', `${related.collection.kind}/${related.item.name} · ${edge.relationship}`);
+      button.type = 'button';
+      button.disabled = Boolean(related.item.missing);
+      button.addEventListener('click', () => openResourceDetail(related.collection, related.item));
+      used.append(button);
+    }
+  } else {
+    used.append(configElement('p', 'config-empty', 'Nothing uses this config yet. Reference it under agentConfigRefs on a Task, TaskSpawner or Session.'));
+  }
+  container.append(used);
+
+  const instructionActions = canEdit && !config.instructionsTruncated
+    ? [configButton(config.instructions ? 'Edit' : 'Add instructions', () => openConfigDialog('instructions'), {ariaLabel: 'Edit instructions'})] : [];
+  const instructions = createConfigSection('Instructions', null, 'Standing rules written to the agent\'s instruction file (for example CLAUDE.md). They add to the repository\'s own instructions and never replace them.', instructionActions);
+  if (config.instructions) {
+    const details = configElement('details', 'config-details');
+    const first = config.instructions.split('\n').find(line => line.trim()) || '';
+    details.append(configElement('summary', '', `Show instructions · ${configSize(new TextEncoder().encode(config.instructions).length)}${first ? ` · ${first.replace(/^#+\s*/, '').slice(0, 80)}` : ''}`));
+    details.append(configElement('pre', 'config-instructions', config.instructions));
+    if (config.instructionsTruncated) details.append(configElement('p', 'config-hint', 'Only the first part is shown here, so it cannot be edited here. The YAML tab has the full text.'));
+    instructions.append(details);
+  } else {
+    instructions.append(configElement('p', 'config-empty', canEdit
+      ? 'No standing instructions yet. Use Add instructions to give agents house rules.'
+      : 'No standing instructions. They are set under spec.agentsMD.'));
+  }
+  container.append(instructions);
+
+  const skills = createConfigSection('Skills', config.skills.length, 'Reusable how-to guides. An agent loads a skill only when it matches the work, so many skills cost nothing until used.',
+    canEdit ? [configButton('Add skill', () => openConfigDialog('skill'))] : []);
+  if (config.skills.length) appendFilterableCards(skills, config.skills, 'skills', 'skill', canEdit);
+  else skills.append(configElement('p', 'config-empty', canEdit
+    ? 'No skills yet. Use Add skill: give it a name, say in one line when it applies, and write the steps.'
+    : 'No skills yet. They are added under spec.plugins[].skills.'));
+  container.append(skills);
+
+  const agents = createConfigSection('Subagents', config.agents.length, 'Specialists the main agent can hand work to, each with its own instructions and limited tools.',
+    canEdit ? [configButton('Add subagent', () => openConfigDialog('agent'))] : []);
+  if (config.agents.length) appendFilterableCards(agents, config.agents, 'subagents', 'agent', canEdit);
+  else agents.append(configElement('p', 'config-empty', canEdit
+    ? 'No subagents yet. Use Add subagent to let the main agent delegate, for example to a reviewer.'
+    : 'No subagents yet. They are added under spec.plugins[].agents.'));
+  container.append(agents);
+
+  if (config.mcpServers.length) {
+    const servers = createConfigSection('MCP servers', config.mcpServers.length, 'External tools the agent can call. Connection details are not shown here, and they are edited in the YAML tab.');
+    appendFilterableCards(servers, config.mcpServers, 'MCP servers', 'mcp', false);
+    container.append(servers);
+  }
+  if (config.packages.length) {
+    const packages = createConfigSection('Skill packages', config.packages.length, 'Skills installed from the skills.sh ecosystem when an agent starts. Edited in the YAML tab.');
+    const list = configElement('ul', 'config-package-list');
+    for (const name of config.packages) list.append(configElement('li', '', name));
+    packages.append(list);
+    container.append(packages);
+  }
+}
+
+function configDialogCopy(): Record<ConfigEditMode, {add: string; edit: string; description: string; bodyLabel: string; bodyHelp: string; save: string}> {
+  return {
+  skill: {
+    add: 'Add a skill', edit: 'Edit skill', save: 'Save skill',
+    description: 'A skill is a reusable how-to. The agent loads it only when the description matches the work.',
+    bodyLabel: 'Skill instructions', bodyHelp: 'Write steps to follow. Markdown works. Keep it focused: one skill, one job.',
+  },
+  agent: {
+    add: 'Add a subagent', edit: 'Edit subagent', save: 'Save subagent',
+    description: 'A subagent is a specialist the main agent can hand work to.',
+    bodyLabel: 'Role and instructions', bodyHelp: 'Say what it is responsible for, how it should work, and what it must never do.',
+  },
+  instructions: {
+    add: 'Edit instructions', edit: 'Edit instructions', save: 'Save instructions',
+    description: 'Standing rules for every agent that uses this config. They add to the repository\'s own instructions.',
+    bodyLabel: 'Instructions', bodyHelp: 'Markdown. Saving an empty box removes the instructions.',
+  },
+  create: {
+    add: 'New agent config', edit: 'New agent config', save: 'Create config',
+    description: 'Start with a name and optional standing instructions. You can add skills and subagents right after.',
+    bodyLabel: 'Instructions (optional)', bodyHelp: 'Rules every agent using this config should follow.',
+  },
+  };
+}
+
+function openConfigDialog(mode: ConfigEditMode, item?: AgentConfigItem) {
+  const config = state.resourceDetailConfig;
+  const detail = state.resourceDetail;
+  if (mode !== 'create' && (!config || !detail)) return;
+  const copy = configDialogCopy()[mode];
+  state.configEditing = {mode, namespace: state.namespace, configName: detail?.item.name || '', item};
+  const named = mode === 'skill' || mode === 'agent' || mode === 'create';
+  const described = mode === 'skill' || mode === 'agent';
+  elements.configDialogTitle.textContent = item ? `${copy.edit} ${item.name}` : copy.add;
+  elements.configDialogDescription.textContent = copy.description;
+  elements.configNameField.hidden = !named;
+  elements.configName.value = item?.name || '';
+  elements.configName.disabled = Boolean(item);
+  elements.configNameHelp.textContent = mode === 'create'
+    ? 'Lowercase letters, digits and hyphens, for example team-config. It cannot be changed later.'
+    : item ? 'The name cannot be changed. To rename, add a new one and remove this one.'
+      : 'Letters, digits, dots, underscores and hyphens, for example code-review. It cannot be changed later.';
+  const plugins = config?.plugins || [];
+  elements.configPluginField.hidden = !(described && !item && plugins.length > 1);
+  elements.configPlugin.replaceChildren();
+  for (const name of plugins) addOption(elements.configPlugin, name, name);
+  elements.configDescriptionField.hidden = !described;
+  elements.configDescription.value = item?.rawDescription || '';
+  elements.configToolsField.hidden = mode !== 'agent';
+  elements.configTools.value = item?.tools || '';
+  elements.configBodyLabel.textContent = copy.bodyLabel;
+  elements.configBodyHelp.textContent = copy.bodyHelp;
+  elements.configBody.value = mode === 'instructions' ? config?.instructions || '' : item?.body || '';
+  elements.configSave.textContent = copy.save;
+  elements.configSave.disabled = false;
+  elements.configDialogError.hidden = true;
+  elements.configDialog.showModal();
+  (named && !item ? elements.configName : described ? elements.configDescription : elements.configBody).focus();
+}
+
+function configPatchPath(namespace: string, name: string) {
+  return `/api/admin/agentconfigs/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;
+}
+
+async function saveConfigDialog() {
+  const editing = state.configEditing;
+  if (!editing || state.configSaving) return;
+  const {mode, item} = editing;
+  const name = elements.configName.value.trim();
+  const description = elements.configDescription.value.trim();
+  const itemNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+  const configNamePattern = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
+  const failure = (message: string) => {
+    elements.configDialogError.textContent = message;
+    elements.configDialogError.hidden = false;
+  };
+  if (mode === 'create' && !configNamePattern.test(name)) return failure('Use lowercase letters, digits and hyphens, starting and ending with a letter or digit.');
+  if ((mode === 'skill' || mode === 'agent') && !item && !itemNamePattern.test(name)) return failure('Use letters, digits, dots, underscores and hyphens, starting with a letter or digit.');
+  if ((mode === 'skill' || mode === 'agent') && !description) return failure('Say in one line when this should be used. The agent reads it to decide.');
+  let patch: Record<string, unknown>;
+  if (mode === 'instructions') patch = {op: 'setInstructions', agentsMD: elements.configBody.value};
+  else if (mode === 'create') patch = {op: 'create', agentsMD: elements.configBody.value};
+  else {
+    patch = {
+      op: mode === 'skill' ? 'upsertSkill' : 'upsertAgent', name: item?.name || name, description, body: elements.configBody.value,
+      ...(mode === 'agent' ? {tools: elements.configTools.value.trim()} : {}),
+      ...(item?.plugin ? {plugin: item.plugin} : elements.configPluginField.hidden ? {} : {plugin: elements.configPlugin.value}),
+    };
+  }
+  const target = mode === 'create' ? name : editing.configName;
+  state.configSaving = true;
+  elements.configSave.disabled = true;
+  elements.configDialogError.hidden = true;
+  try {
+    await api(configPatchPath(editing.namespace, target), {method: 'PATCH', body: JSON.stringify(patch)});
+    showToast(mode === 'create' ? `Created ${name}.` : mode === 'instructions' ? 'Instructions saved.' : `${mode === 'skill' ? 'Skill' : 'Subagent'} ${item?.name || name} saved.`);
+    if (state.configEditing === editing) {
+      elements.configDialog.close();
+      state.configEditing = null;
+    }
+    await showAgentConfigAfterChange(editing.namespace, target);
+  } catch (error) {
+    if (state.configEditing === editing) failure(errorMessage(error));
+  } finally {
+    state.configSaving = false;
+    elements.configSave.disabled = false;
+  }
+}
+
+async function removeConfigItem(kind: ConfigItemKind, item: AgentConfigItem) {
+  const detail = state.resourceDetail;
+  if (!detail || kind === 'mcp') return;
+  const noun = kind === 'skill' ? 'skill' : 'subagent';
+  if (!window.confirm(`Remove ${noun} ${item.name} from ${detail.item.name}? Agents started afterwards will no longer have it.`)) return;
+  try {
+    await api(configPatchPath(detail.item.namespace, detail.item.name), {
+      method: 'PATCH',
+      body: JSON.stringify({op: kind === 'skill' ? 'removeSkill' : 'removeAgent', name: item.name, ...(item.plugin ? {plugin: item.plugin} : {})}),
+    });
+    showToast(`Removed ${noun} ${item.name}.`);
+    await showAgentConfigAfterChange(detail.item.namespace, detail.item.name);
+  } catch (error) {
+    showToast(errorMessage(error));
+  }
+}
+
+async function showAgentConfigAfterChange(namespace: string, name: string) {
+  await loadResources({quiet: true});
+  const collection = resourceCollections().find(candidate => candidate.resource === 'agentconfigs');
+  const item = collection?.items.find(candidate => candidate.namespace === namespace && candidate.name === name);
+  if (collection && item) await openResourceDetail(collection, item);
+  if (state.consoleView === 'admin') await loadAdmin();
+}
+
 function renderResourceDetailSummary() {
   const entry = state.resourceDetail;
   if (!entry) return;
@@ -2201,6 +2683,7 @@ function renderResourceDetailSummary() {
   elements.resourceDetailMessage.textContent = item.message || '';
   elements.resourceDetailMessage.hidden = !item.message;
   const relationships = resourceRelationshipsForFocus(state.resourceRelationships, resourceReferenceKey({resource: collection.resource, name: item.name}));
+  renderResourceDetailConfig(collection, relationships.incoming);
   elements.resourceDetailRelationships.replaceChildren();
   for (const [title, edges, incoming] of [
     ['Related from', relationships.incoming, true], ['Connects to', relationships.outgoing, false],
@@ -2240,6 +2723,7 @@ function closeResourceDetail(restoreFocus = true, {updateLocation = true} = {}) 
   state.resourceDetailLogGeneration++;
   state.resourceDetail = null;
   state.resourceDetailTask = null;
+  state.resourceDetailConfig = null;
   state.resourceDetailSpawner = null;
   elements.resourceDetailPanel.hidden = true;
   if (state.consoleView === 'resource') state.consoleView = 'resources';
@@ -2304,6 +2788,7 @@ async function openResourceDetail(collection: ResourceDescriptor, item: Resource
   elements.taskSpawnerRunButton.disabled = true;
   elements.taskSpawnerRunButton.textContent = 'Run task';
   state.resourceDetailTask = showTaskLogs ? {namespace: item.namespace, name: item.name} : null;
+  state.resourceDetailConfig = null;
   if (!showTaskLogs) {
     state.resourceDetailLogGeneration++;
     elements.refreshResourceLogs.disabled = true;
@@ -2321,6 +2806,7 @@ async function openResourceDetail(collection: ResourceDescriptor, item: Resource
       if (generation !== state.resourceDetailGeneration) return;
       collection = {...collection, kind: detail.kind || collection.kind};
       state.resourceDetail!.collection = collection;
+      state.resourceDetailConfig = detail.config || null;
       elements.resourceDetailTitle.textContent = `${collection.kind} ${item.name}`;
       renderResourceDetailSummary();
       elements.resourceDetailYAML.textContent = detail.yaml;
@@ -7746,6 +8232,14 @@ function interruptActiveTurn() {
 
 elements.overviewButton.addEventListener('click', () => setConsoleView('overview'));
 elements.sessionsButton.addEventListener('click', () => setConsoleView('sessions'));
+elements.runsButton.addEventListener('click', () => {
+  setConsoleView('resources');
+  openResourceInventory(runsResource);
+});
+elements.automationButton.addEventListener('click', () => {
+  setConsoleView('resources');
+  openResourceInventory(automationResource);
+});
 elements.resourcesButton.addEventListener('click', () => setConsoleView('resources'));
 elements.adminButton.addEventListener('click', () => setConsoleView('admin'));
 elements.addMember.addEventListener('click', () => openMemberDialog());
@@ -7755,6 +8249,12 @@ elements.memberForm.addEventListener('submit', event => {
 });
 requiredElement('#cancel-member').addEventListener('click', () => elements.memberDialog.close());
 elements.memberDialog.addEventListener('close', () => { state.memberEditing = null; });
+elements.configForm.addEventListener('submit', event => {
+  event.preventDefault();
+  void saveConfigDialog();
+});
+elements.cancelConfig.addEventListener('click', () => elements.configDialog.close());
+elements.configDialog.addEventListener('close', () => { state.configEditing = null; });
 requiredElement('#refresh-admin').addEventListener('click', () => { void loadAdmin(); });
 elements.adminForm.addEventListener('submit', event => {
   event.preventDefault();

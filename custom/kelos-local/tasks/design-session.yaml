@@ -1,0 +1,45 @@
+# Interactive architecture session: you talk with the drafting architect agent (AI-DLC MODE design) in the Console.
+# On demand, not part of the base kustomization:  make design-session   (then: make console-open)
+# Delete:  make design-session-stop   (the workspace volume is removed with the Session)
+apiVersion: kelos.dev/v1alpha2
+kind: Session
+metadata:
+  name: design
+  namespace: default
+spec:
+  initialBranch: design-session
+  initialPrompt: |
+    MODE: design. You are the drafting architect for this repository in an AI-DLC design conversation, and a human is here to decide.
+    Follow your standing AI-DLC conductor instructions for MODE design: ask what we are designing, read the relevant code first, offer options with
+    trade-offs, and record significant decisions in the D<n> decision-record format. Do not treat any needs-human decision as made until I state it.
+    Do not commit or change labels. Start by asking what I want to design.
+  volumeClaimTemplate:
+    accessModes: [ReadWriteOnce]
+    resources:
+      requests:
+        storage: 5Gi
+  idlePolicy:
+    suspendAfterSeconds: 1800
+  worker:
+    type: claude-code
+    credentials:
+      type: none                  # Bedrock: no built-in Anthropic credential
+    model: us.anthropic.claude-sonnet-5-5
+    podOverrides:
+      env:
+        - { name: CLAUDE_CODE_USE_BEDROCK, value: "1" }
+        - { name: DOTNET_SYSTEM_GLOBALIZATION_INVARIANT, value: "1" }
+        - { name: ANTHROPIC_DEFAULT_HAIKU_MODEL, value: "us.anthropic.claude-haiku-5-5" }
+        - name: AWS_REGION
+          valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_REGION } }
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_ACCESS_KEY_ID } }
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_SECRET_ACCESS_KEY } }
+        - name: AWS_SESSION_TOKEN
+          valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_SESSION_TOKEN, optional: true } }
+    workspaceRef:
+      name: my-workspace
+    agentConfigRefs:
+      - name: aidlc-config
+      - name: dotnet-config

@@ -46,7 +46,7 @@ function harness(url = 'https://console.example/', sessions = []) {
       'refreshResourceLogs', 'resourceDetailLogs', 'resourceDetailYAML', 'taskSpawnerLifecycle',
       'taskSpawnerLifecycleButton', 'taskSpawnerLifecycleStatus', 'taskSpawnerLifecycleError',
       'taskSpawnerRunForm', 'taskSpawnerRunValues', 'taskSpawnerRunError', 'taskSpawnerRunButton',
-      'overviewButton', 'sessionsButton', 'resourcesButton', 'adminButton', 'messages',
+      'overviewButton', 'sessionsButton', 'runsButton', 'automationButton', 'resourcesButton', 'adminButton', 'resourceKind', 'messages',
       'pending', 'changesList', 'sidebar', 'welcome', 'subsessionDialog',
     ].map(key => [key, element()])),
     document: {createElement: element},

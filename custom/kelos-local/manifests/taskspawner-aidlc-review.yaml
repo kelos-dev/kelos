@@ -1,0 +1,65 @@
+# AI-DLC reviewer. Picks issues labelled `ready` + `aidlc:needs-review` (no comment needed: the label is set by the author agent).
+# Each Task is one independent expert review of the stage artifact: it posts APPROVE / CHANGES / ESCALATE and removes the label.
+# After 3 CHANGES for a stage, or when only a human can decide, it escalates (`aidlc:escalated`) and the human replies.
+apiVersion: kelos.dev/v1alpha2
+kind: TaskSpawner
+metadata:
+  name: aidlc-review
+spec:
+  when:
+    githubIssues:
+      state: open
+      labels: ["ready", "aidlc:needs-review"]
+      excludeLabels: ["aidlc:escalated", "aidlc:complete"]
+      pollInterval: 1m
+  taskTemplate:
+    metadata:
+      annotations:           # shown by the Console's Running now list
+        console.kelos.dev/title: "#{{.Number}} {{.Title}}"
+        console.kelos.dev/detail: "AI-DLC reviewer"
+    worker:
+      type: claude-code
+      credentials:
+        type: none                  # Bedrock: no built-in Anthropic credential
+      # Bedrock inference-profile ID. List yours: aws bedrock list-inference-profiles --region <r>
+      model: us.anthropic.claude-sonnet-5-5
+      podOverrides:
+        env:
+          - { name: CLAUDE_CODE_USE_BEDROCK, value: "1" }
+          - { name: DOTNET_SYSTEM_GLOBALIZATION_INVARIANT, value: "1" }
+          - { name: DOTNET_ROOT, value: "/tmp/dotnet" }
+          - { name: DOTNET_CLI_TELEMETRY_OPTOUT, value: "1" }
+          - { name: DOTNET_NOLOGO, value: "1" }
+          - { name: ANTHROPIC_DEFAULT_HAIKU_MODEL, value: "us.anthropic.claude-haiku-5-5" }   # small/background model
+          - name: AWS_REGION
+            valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_REGION } }
+          - name: AWS_ACCESS_KEY_ID
+            valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_ACCESS_KEY_ID } }
+          - name: AWS_SECRET_ACCESS_KEY
+            valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_SECRET_ACCESS_KEY } }
+          - name: AWS_SESSION_TOKEN          # only present for temporary credentials
+            valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_SESSION_TOKEN, optional: true } }
+      workspaceRef:
+        name: my-workspace
+      agentConfigRefs:
+        - name: aidlc-config     # AI-DLC conductor, stage skills and role subagents
+        - name: dotnet-config    # .NET expert subagent + review checklist used by pr-review fixes
+    branch: "aidlc/{{.Number}}"
+    nameTemplate: "aidlc-review-{{.Number}}"
+    ttlSecondsAfterFinished: 30   # frees the Task name so the next gate slice can start; logs are exported by make export
+    promptTemplate: |
+      MODE: reviewer
+      Review the current AI-DLC stage for GitHub issue #{{.Number}}: {{.Title}}
+      Issue labels: {{.Labels}}
+
+      Comments so far (the state comment, the stage artifact comment and earlier verdicts carry the markers described in your
+      standing instructions; reviews of a Unit's implementation and of pr-review rounds are pull request reviews on that Unit's pull request, with one
+      pointer comment here):
+      {{.Comments}}
+
+      Follow your standing AI-DLC conductor instructions for MODE reviewer exactly. You are an independent reviewer with a fresh
+      context: verify claims against the repository, post one verdict comment, escalate when the rules say so, and finish by
+      removing the label aidlc:needs-review. Do not edit product files, the state comment or the artifact comments, and do not
+      merge or push.
+  maxConcurrency: 1                 # one agent at a time; matches the 4 GiB cluster
+  maxTotalTasks: 200                # lifetime cost cap; raise deliberately

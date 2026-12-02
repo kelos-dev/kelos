@@ -848,3 +848,171 @@ button { color: inherit; }
   .session-title-row:has(.conversation-status:not([hidden])) { display: block; }
   .conversation-status { margin-top: 5px; }
 }
+
+/* ===== Console refresh: refined palette, status badges, icons and calmer tables ===== */
+:root {
+  --ink: #14161a;
+  --muted: #596070;
+  --faint: #8a91a0;
+  --line: #e3e6ec;
+  --line-soft: #eceff4;
+  --canvas: #ffffff;
+  --panel: #f6f7fa;
+  --card: #ffffff;
+  --accent: #4f46e5;
+  --accent-2: #4338ca;
+  --accent-soft: #eef0ff;
+  --ok: #197a45; --ok-bg: #e7f6ee;
+  --bad: #b4332b; --bad-bg: #fdecea;
+  --run: #2557d6; --run-bg: #e8efff;
+  --wait: #94610a; --wait-bg: #fdf3e0;
+  --shadow: 0 1px 2px rgba(20, 22, 26, .05), 0 8px 24px rgba(20, 22, 26, .06);
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.brand-mark { background: linear-gradient(135deg, #6366f1, #4338ca); }
+
+/* Navigation: real icons and a clear current item */
+.console-nav button span svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.console-nav button { color: var(--muted); font-weight: 500; }
+.console-nav button:hover { color: var(--ink); }
+.console-nav button span { color: inherit; }
+.console-nav button[aria-current="page"] { background: var(--accent-soft); color: var(--accent-2); font-weight: 600; }
+.console-nav button[aria-current="page"] span { color: var(--accent-2); }
+
+/* Overview cards: real data first, empty kinds recede */
+.resource-summary-card { border-radius: 14px; transition: border-color .15s, box-shadow .15s, transform .15s; }
+.resource-summary-card:hover { border-color: #c7caf5; background: var(--card); box-shadow: var(--shadow); transform: translateY(-1px); }
+.resource-summary-card strong { font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.resource-summary-card[data-empty="true"] { background: transparent; border-style: dashed; }
+.resource-summary-card[data-empty="true"] span, .resource-summary-card[data-empty="true"] strong { color: var(--faint); }
+
+/* Tables: quieter headers, readable names, supporting detail line */
+.resource-table th { font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.resource-name-button { font: 600 13.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.resource-name-button:hover { color: var(--accent-2); }
+.resource-row-detail { margin-top: 2px; overflow: hidden; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.resource-table tbody tr:hover { background: var(--accent-soft); }
+
+/* Status badges: a dot and colour carry the meaning at a glance */
+.resource-row-phase { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 8px; font-weight: 600; }
+.resource-row-phase::before { flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; content: ""; }
+.resource-row-phase[data-state="succeeded"], .resource-row-phase[data-state="ready"] { background: var(--ok-bg); color: var(--ok); }
+.resource-row-phase[data-state="failed"] { background: var(--bad-bg); color: var(--bad); }
+.resource-row-phase[data-state="running"], .resource-row-phase[data-state="active"], .resource-row-phase[data-state="scaling"] { background: var(--run-bg); color: var(--run); }
+.resource-row-phase[data-state="pending"], .resource-row-phase[data-state="waiting"] { background: var(--wait-bg); color: var(--wait); }
+.resource-row-phase[data-state="running"]::before, .resource-row-phase[data-state="active"]::before { animation: console-pulse 1.6s ease-in-out infinite; }
+@keyframes console-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .resource-row-phase::before { animation: none !important; } }
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #eceef2; --muted: #a4abb9; --faint: #7d8494;
+    --line: #2d313a; --line-soft: #252932;
+    --canvas: #15171c; --panel: #1a1d23; --card: #1d2027;
+    --accent: #818cf8; --accent-2: #a5b4fc; --accent-soft: #23264a;
+    --ok: #5fd08e; --ok-bg: #16301f;
+    --bad: #f28b82; --bad-bg: #3a1f1f;
+    --run: #8fb1ff; --run-bg: #1c2a4d;
+    --wait: #e9b765; --wait-bg: #382c14;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .35);
+  }
+  .brand-mark { background: linear-gradient(135deg, #818cf8, #6366f1); }
+  .new-session-button:hover, .session-item:hover, .session-item.active, .console-nav button:hover { background: var(--line-soft); }
+  .console-nav button[aria-current="page"] { background: var(--accent-soft); }
+  .conversation-header, .console-page-header { background: rgba(21, 23, 28, .9); }
+  .resource-summary-card:hover { border-color: #3b4180; }
+  .resource-row-phase[data-state] { background: var(--line-soft); }
+  .resource-row-phase[data-state="succeeded"], .resource-row-phase[data-state="ready"] { background: var(--ok-bg); }
+  .resource-row-phase[data-state="failed"] { background: var(--bad-bg); }
+  .resource-row-phase[data-state="running"], .resource-row-phase[data-state="active"], .resource-row-phase[data-state="scaling"] { background: var(--run-bg); }
+  .resource-row-phase[data-state="pending"], .resource-row-phase[data-state="waiting"] { background: var(--wait-bg); }
+}
+
+/* Running now: what is executing at this moment */
+.running-now { margin-bottom: 22px; }
+.running-now-list { display: grid; gap: 8px; }
+.running-now-list:empty { display: none; }
+.running-now-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: inherit; text-decoration: none; transition: border-color .15s, box-shadow .15s; }
+.running-now-row:hover { border-color: #c7caf5; box-shadow: var(--shadow); }
+.running-now-row:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+.running-now-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--run); animation: console-pulse 1.6s ease-in-out infinite; }
+.running-now-dot[data-state="pending"] { background: var(--wait); }
+.running-now-text { min-width: 0; display: grid; gap: 2px; }
+.running-now-text strong { overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.running-now-text span { overflow: hidden; color: var(--muted); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+.running-now-meta { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .running-now-dot { animation: none; } }
+@media (prefers-color-scheme: dark) { .running-now-row:hover { border-color: #3b4180; } }
+
+/* Agent config view: a readable summary of instructions, skills and subagents */
+.config-view { display: grid; gap: 22px; margin-top: 20px; }
+.config-guide { padding: 14px 16px; border: 1px solid #d9dcfb; border-radius: 12px; background: var(--accent-soft); }
+.config-guide strong { color: var(--accent-2); font-size: 13px; }
+.config-guide p { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+.config-section { display: grid; gap: 8px; }
+.config-heading { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.005em; }
+.config-count { padding: 1px 8px; border-radius: 999px; background: var(--line-soft); color: var(--muted); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.config-hint { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.config-empty { margin: 0; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.config-card-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.config-card { min-width: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.config-card[hidden] { display: none; }
+.config-card-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.config-card-name { overflow: hidden; font: 600 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.config-tag { flex: none; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-2); font-size: 11px; font-weight: 600; }
+.config-card-description { display: -webkit-box; margin: 6px 0 0; overflow: hidden; font-size: 13px; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.config-card-meta { margin: 6px 0 0; color: var(--faint); font-size: 12px; }
+.config-filter { width: 100%; max-width: 360px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 9px; outline: 0; background: var(--card); color: var(--ink); font-size: 13px; }
+.config-filter:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.config-details summary { padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); font-size: 13px; cursor: pointer; }
+.config-instructions { max-height: 420px; margin: 8px 0 0; padding: 14px; overflow: auto; border: 1px solid var(--code-border); border-radius: 10px; background: var(--code-bg); color: var(--code-ink); font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
+.config-package-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.7; }
+
+/* Members: say what each role can do, and put a face to each person */
+.role-guide { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0; padding: 12px 20px; border-bottom: 1px solid var(--line-soft); color: var(--muted); font-size: 12.5px; list-style: none; }
+.role-guide strong { color: var(--ink); }
+.admin-resource-name[data-initial]::before { display: inline-grid; place-items: center; width: 24px; height: 24px; margin-right: 10px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-2); font-size: 12px; font-weight: 700; vertical-align: middle; content: attr(data-initial); }
+.member-role-badge { background: var(--accent-soft); color: var(--accent-2); font-weight: 600; }
+.admin-resource-link { color: inherit; text-decoration: none; }
+.admin-resource-link:hover { color: var(--accent-2); text-decoration: underline; }
+.admin-resource-link:focus-visible { border-radius: 3px; outline: 2px solid var(--accent-2); outline-offset: 2px; }
+.config-section .resource-related-button { width: fit-content; max-width: 100%; }
+
+/* Guided agent config editor */
+.config-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.config-actions, .config-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.config-card-actions { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+.config-action { min-height: 30px; padding: 4px 12px; font-size: 12.5px; }
+.session-dialog.config-dialog { width: min(94vw, 640px); }
+.config-dialog .dialog-header { display: block; }
+.config-dialog .dialog-header p { font-size: 13px; line-height: 1.5; }
+.config-dialog label { display: block; margin: 18px 0 8px; font-size: 12px; font-weight: 600; }
+.config-dialog input, .config-dialog select, .config-dialog textarea { width: 100%; padding: 12px; border: 1px solid var(--line); border-radius: 8px; outline: 0; background: var(--card); color: var(--ink); font-size: 14px; }
+.config-dialog input:focus, .config-dialog select:focus, .config-dialog textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.config-dialog textarea { min-height: 220px; font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+.config-dialog label em { color: var(--faint); font-size: 12px; font-style: normal; font-weight: 400; }
+.config-dialog .dialog-actions { margin-top: 16px; }
+.config-field-hint { margin: 6px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+
+/* Popups never clip: fixed header and footer, scrolling middle, text area scales with the window */
+.config-dialog > form { display: flex; flex-direction: column; max-height: calc(100dvh - 32px); padding: 0; }
+.config-dialog .dialog-header { flex: none; padding: 23px 23px 4px; }
+.config-dialog-body { flex: 1 1 auto; min-height: 0; padding: 0 23px 12px; overflow-y: auto; overscroll-behavior: contain; }
+.config-dialog-footer { flex: none; padding: 12px 23px 20px; border-top: 1px solid var(--line-soft); }
+.config-dialog-footer .admin-error { margin: 0 0 10px; }
+.config-dialog-footer .dialog-actions { margin: 0; }
+.config-dialog textarea { min-height: 120px; height: clamp(140px, 34dvh, 320px); }
+@media (max-width: 700px) { .config-dialog input, .config-dialog select, .config-dialog textarea { font-size: 16px; } }
+
+/* Editing is easy to find: a toolbar on top, and skill names open their editor */
+.config-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.config-toolbar strong { margin-right: 6px; font-size: 13px; }
+.config-card[data-editable="true"]:hover { border-color: #c7caf5; box-shadow: var(--shadow); }
+.config-card-name-button { min-width: 0; padding: 0; overflow: hidden; border: 0; background: transparent; color: inherit; font: 600 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.config-card-name-button:hover { color: var(--accent-2); text-decoration: underline; }
+.config-card-name-button:focus-visible { border-radius: 3px; outline: 2px solid var(--accent-2); outline-offset: 2px; }
+
+/* Every form popup keeps its buttons in view: the button row sticks to the bottom edge while the form scrolls */
+.session-dialog:not(.config-dialog) > form .dialog-actions,
+.session-dialog:not(.config-dialog) > form .admin-editor-actions { position: sticky; bottom: 0; z-index: 2; margin: 16px -23px -23px; padding: 14px 23px 23px; border-top: 1px solid var(--line-soft); background: var(--card); }

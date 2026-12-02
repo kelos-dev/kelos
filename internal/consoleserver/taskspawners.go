@@ -47,7 +47,7 @@ func (s *Server) setTaskSpawnerSuspended(writer http.ResponseWriter, request *ht
 		return
 	}
 	definition, _ := consoleResourceDefinitionFor("taskspawners")
-	writeConsoleResourceDetail(writer, definition, &spawner)
+	writeConsoleResourceDetail(writer, definition, &spawner, false)
 }
 
 func (s *Server) runTaskSpawner(writer http.ResponseWriter, request *http.Request, namespace, name string) {

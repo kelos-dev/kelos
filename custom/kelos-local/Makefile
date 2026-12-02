@@ -26,7 +26,7 @@ AGENT_IMAGE ?= kelos-claude-dotnet:$(KELOS_VER)-1
 KUBECTL = kubectl --context $(CTX)
 KELOS   = kelos   # no --context flag; targets switch context first
 
-.PHONY: workspace agent-image console-secret console-token console-open export usage bedrock-check bedrock-watch bedrock-sso agentconfig up down stop-old cluster cert-manager cli install secrets apply task logs status stop-cluster destroy-cluster destroy
+.PHONY: design-session design-session-stop board-sync-live board-sync-dry workspace agent-image console-secret console-token console-open export usage bedrock-check bedrock-watch bedrock-sso agentconfig up down stop-old cluster cert-manager cli install secrets apply task logs status stop-cluster destroy-cluster destroy
 up: stop-old cluster cert-manager cli install secrets agentconfig apply  ## everything, end to end
 	@echo "Cluster ready. Run: make task logs"
 down: destroy-cluster  ## tear everything down
@@ -75,13 +75,26 @@ agentconfig:      ## generate manifests/agentconfig*.yaml from agent-config/<nam
 	  --dry-run > manifests/agentconfig.yaml
 	$(KELOS) create agentconfig dotnet-config -n $(NS) \
 	  --agents-md @agent-config/dotnet/agentsMD.md --dry-run > manifests/agentconfig-dotnet.yaml
-	@echo "wrote manifests/agentconfig.yaml manifests/agentconfig-dotnet.yaml"
+	$(KELOS) create agentconfig aidlc-config -n $(NS) \
+	  --agents-md @agent-config/aidlc/agentsMD.md \
+	  $(foreach d,$(wildcard agent-config/aidlc/skills/*),--skill $(notdir $(d))=@$(d)) \
+	  $(foreach f,$(wildcard agent-config/aidlc/agents/*.md),--agent $(basename $(notdir $f))=@$(f)) \
+	  --dry-run > manifests/agentconfig-aidlc.yaml
+	@echo "wrote manifests/agentconfig.yaml manifests/agentconfig-dotnet.yaml manifests/agentconfig-aidlc.yaml"
 workspace:        ## render manifests/workspace.yaml from the template (set vars in config.mk)
 	@case "$(REPO_URL)" in *YOUR_USER*) echo "Set REPO_URL in config.mk (see config.mk.example)" >&2; exit 1;; esac
 	@sed -e 's|@REPO_URL@|$(REPO_URL)|' -e 's|@REPO_REF@|$(REPO_REF)|' -e 's|@GIT_USER_NAME@|$(GIT_USER_NAME)|' -e 's|@GIT_USER_EMAIL@|$(GIT_USER_EMAIL)|' manifests/workspace.yaml.tmpl > manifests/workspace.yaml
 	@echo "wrote manifests/workspace.yaml for $(REPO_URL)"
 agent-image:      ## OPTIONAL: build agent image with .NET + ICU into minikube (see image/Dockerfile)
 	minikube -p $(PROFILE) image build -t $(AGENT_IMAGE) image
+design-session:   ## start an interactive AI-DLC architecture Session (then make console-open)
+	$(KUBECTL) apply -f tasks/design-session.yaml
+design-session-stop: ## delete the design Session and its workspace volume
+	$(KUBECTL) delete -f tasks/design-session.yaml --ignore-not-found
+board-sync-live:  ## board-sync changes labels and board Status (the default in manifests)
+	$(KUBECTL) -n $(NS) set env cronjob/board-sync DRY_RUN=0
+board-sync-dry:   ## log-only until the next make apply
+	$(KUBECTL) -n $(NS) set env cronjob/board-sync DRY_RUN=1
 apply: workspace  ## apply Workspace etc.
 	$(KUBECTL) apply --server-side --force-conflicts -k manifests
 task:             ## run the example Task

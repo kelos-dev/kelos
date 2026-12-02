@@ -1032,3 +1032,17 @@ button { color: inherit; }
   .config-card { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "desc" "meta" "actions"; row-gap: 6px; }
   .config-card-actions { justify-content: flex-start; }
 }
+
+/* Agents page: one panel per agent config */
+.agents-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.agent-panel { margin-bottom: 18px; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+.agent-panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px; background: var(--panel); border-bottom: 1px solid var(--line-soft); }
+.agent-panel-info { min-width: 0; }
+.agent-panel-name { color: var(--ink); font: 600 15px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; text-decoration: none; overflow-wrap: anywhere; }
+.agent-panel-name:hover { color: var(--accent-2); text-decoration: underline; }
+.agent-panel-meta { margin: 3px 0 0; color: var(--muted); font-size: 12.5px; }
+.agent-group { padding: 0 18px; border-bottom: 1px solid var(--line-soft); }
+.agent-group:last-child { border-bottom: 0; }
+.agent-group > summary { padding: 12px 0; font-size: 13px; font-weight: 600; cursor: pointer; }
+.agent-group-body { display: grid; gap: 10px; padding-bottom: 16px; }
+.agent-group-body .config-card-list { border-radius: 10px; }

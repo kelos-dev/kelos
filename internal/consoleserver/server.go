@@ -72,7 +72,7 @@ const (
 
 var errTaskLogSegmentUnavailable = errors.New("Task log segment is unavailable in the recent WorkerPool log window")
 
-var consolePagePattern = regexp.MustCompile(`^/namespaces/[a-z0-9.-]+/(sessions(/[a-z0-9.-]+)?|resources(/[a-z]+/[a-z0-9.-]+)?)/?$`)
+var consolePagePattern = regexp.MustCompile(`^/namespaces/[a-z0-9.-]+/(sessions(/[a-z0-9.-]+)?|resources(/[a-z]+/[a-z0-9.-]+)?|agents)/?$`)
 
 //go:embed web/*
 var webFiles embed.FS

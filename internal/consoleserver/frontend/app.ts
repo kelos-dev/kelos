@@ -142,6 +142,12 @@ interface ConfigEditing {
   item?: AgentConfigItem;
 }
 
+interface ConfigTarget {
+  namespace: string;
+  name: string;
+  view: AgentConfigView;
+}
+
 interface ResourceDetail {
   kind: string;
   yaml: string;
@@ -550,6 +556,12 @@ const elements = requireElements({
   resourceDetailLogs: document.querySelector('#resource-detail-logs'),
   resourceDetailYAML: document.querySelector('#resource-detail-yaml'),
   resourceDetailConfig: document.querySelector('#resource-detail-config'),
+  agentsView: document.querySelector('#agents-view'),
+  agentsButton: document.querySelector('#console-agents'),
+  agentsList: document.querySelector('#agents-list'),
+  agentsStatus: document.querySelector('#agents-status'),
+  newAgentConfig: document.querySelector('#new-agent-config'),
+  refreshAgents: document.querySelector('#refresh-agents'),
   configDialog: document.querySelector('#config-dialog'),
   configForm: document.querySelector('#config-form'),
   configDialogTitle: document.querySelector('#config-dialog-title'),
@@ -771,6 +783,8 @@ const state = {
   resourceDetailTask: null as {namespace: string; name: string} | null,
   resourceDetailConfig: null as AgentConfigView | null,
   configEditing: null as ConfigEditing | null,
+  agentConfigs: [] as ConfigTarget[],
+  agentConfigsGeneration: 0,
   configSaving: false,
   resourceDetailSpawner: null as {namespace: string; name: string; suspended?: boolean} | null,
   sourceStorageClassNamePresent: false,
@@ -1172,6 +1186,11 @@ function resourceLocation(pathname: string) {
   return match ? {namespace: match[1], resource: match[2], name: match[3]} : null;
 }
 
+function agentsLocation(pathname: string) {
+  const match = /^\/namespaces\/([a-z0-9.-]+)\/agents\/?$/.exec(pathname);
+  return match ? {namespace: match[1]} : null;
+}
+
 function sessionLocation(pathname: string) {
   const match = /^\/namespaces\/([a-z0-9.-]+)\/sessions(?:\/([a-z0-9.-]+))?\/?$/.exec(pathname);
   return match ? {namespace: match[1], name: match[2]} : null;
@@ -1192,7 +1211,7 @@ function updateConsoleLocation(replace = false) {
   url.pathname = state.consoleView === 'resource' && state.resourceDetail
     ? resourcePagePath(state.resourceDetail.collection.resource, state.resourceDetail.item)
     : state.consoleView === 'sessions' && state.selected ? sessionPagePath(state.selected)
-    : ['resources', 'sessions'].includes(state.consoleView) && state.namespace ? `/namespaces/${encodeURIComponent(state.namespace)}/${state.consoleView}` : '/';
+    : ['resources', 'sessions', 'agents'].includes(state.consoleView) && state.namespace ? `/namespaces/${encodeURIComponent(state.namespace)}/${state.consoleView}` : '/';
   if (state.namespace) url.searchParams.set('namespace', state.namespace);
   else url.searchParams.delete('namespace');
   if (url.pathname !== '/') url.searchParams.delete('namespace');
@@ -1209,14 +1228,15 @@ async function applyConsoleLocation() {
   const url = new URL(window.location.href);
   const resource = resourceLocation(url.pathname);
   const sessionRoute = sessionLocation(url.pathname);
-  const namespace = sessionRoute?.namespace || resource?.namespace || url.searchParams.get('namespace');
+  const agentsRoute = agentsLocation(url.pathname);
+  const namespace = sessionRoute?.namespace || resource?.namespace || agentsRoute?.namespace || url.searchParams.get('namespace');
   const name = sessionRoute ? sessionRoute.name : resource ? null : url.searchParams.get('session');
   const uid = url.searchParams.get('uid');
   try {
     await consoleReady;
     if (navigationID !== consoleNavigationID) return;
     consoleLocationReady = true;
-    if (url.pathname !== '/' && !resource && !sessionRoute) throw new Error('Unknown Console page');
+    if (url.pathname !== '/' && !resource && !sessionRoute && !agentsRoute) throw new Error('Unknown Console page');
     if (name && !namespace) throw new Error('A Session link requires a namespace');
     if (namespace && namespace !== state.namespace) {
       const accessible = await loadNamespaceOptions(namespace);
@@ -1247,13 +1267,13 @@ async function applyConsoleLocation() {
       setConsoleView('sessions', {updateLocation: false});
     } else {
       selectSession(null, false, {updateLocation: false});
-      setConsoleView(sessionRoute ? 'sessions' : 'overview', {updateLocation: false});
+      setConsoleView(sessionRoute ? 'sessions' : agentsRoute ? 'agents' : 'overview', {updateLocation: false});
     }
     updateConsoleLocation(true);
   } catch (error) {
     if (navigationID !== consoleNavigationID) return;
     selectSession(null, false, {updateLocation: false});
-    setConsoleView(resource ? 'resources' : name || sessionRoute ? 'sessions' : 'overview', {updateLocation: false});
+    setConsoleView(resource ? 'resources' : name || sessionRoute ? 'sessions' : agentsRoute ? 'agents' : 'overview', {updateLocation: false});
     showToast(errorMessage(error));
   }
 }
@@ -1287,10 +1307,11 @@ function resourceCollections() {
 }
 
 function setConsoleView(view: string, {updateLocation = true} = {}) {
-  state.consoleView = ['overview', 'sessions', 'resources', 'resource', 'admin'].includes(view) ? view : 'overview';
+  state.consoleView = ['overview', 'sessions', 'agents', 'resources', 'resource', 'admin'].includes(view) ? view : 'overview';
   if (state.resourceDetail && state.consoleView !== 'resource') closeResourceDetail(false, {updateLocation: false});
   elements.overviewView.hidden = state.consoleView !== 'overview';
   elements.sessionsView.hidden = state.consoleView !== 'sessions';
+  elements.agentsView.hidden = state.consoleView !== 'agents';
   elements.resourcesView.hidden = !['resources', 'resource'].includes(state.consoleView);
   elements.resourceDetailPanel.hidden = state.consoleView !== 'resource';
   elements.adminView.hidden = state.consoleView !== 'admin';
@@ -1302,6 +1323,7 @@ function setConsoleView(view: string, {updateLocation = true} = {}) {
     updateCurrentRequest();
   }
   if (state.consoleView === 'admin') void loadAdmin();
+  if (state.consoleView === 'agents') void loadAgentConfigs();
   if (updateLocation) updateConsoleLocation();
   updateJumpToLatest();
   setSidebarOpen(false);
@@ -1321,6 +1343,7 @@ function syncConsoleNav() {
     [elements.sessionsButton, 'sessions'],
     [elements.runsButton, 'runs'],
     [elements.automationButton, 'automation'],
+    [elements.agentsButton, 'agents'],
     [elements.resourcesButton, 'resources'],
     [elements.adminButton, 'admin'],
   ] as Array<[ConsoleElement, string]>) {
@@ -2397,7 +2420,7 @@ function configSize(bytes = 0) {
 
 type ConfigItemKind = 'skill' | 'agent' | 'mcp';
 
-function createConfigCard(item: AgentConfigItem, kind: ConfigItemKind, canEdit: boolean) {
+function createConfigCard(item: AgentConfigItem, kind: ConfigItemKind, canEdit: boolean, target?: ConfigTarget) {
   const card = configElement('div', 'config-card');
   card.dataset.search = [item.name, item.description, item.plugin, item.tools].filter(Boolean).join(' ').toLowerCase();
   const title = configElement('div', 'config-card-title');
@@ -2406,7 +2429,7 @@ function createConfigCard(item: AgentConfigItem, kind: ConfigItemKind, canEdit: 
     const nameButton = configElement('button', 'config-card-name-button', item.name);
     nameButton.type = 'button';
     nameButton.title = `Edit ${item.name}`;
-    nameButton.addEventListener('click', () => openConfigDialog(kind, item));
+    nameButton.addEventListener('click', () => openConfigDialog(kind, item, target));
     title.append(nameButton);
   } else title.append(configElement('strong', 'config-card-name', item.name));
   if (item.plugin) title.append(configElement('span', 'config-tag', item.plugin));
@@ -2421,17 +2444,17 @@ function createConfigCard(item: AgentConfigItem, kind: ConfigItemKind, canEdit: 
   if (meta.length) card.append(configElement('p', 'config-card-meta', meta.join(' · ')));
   if (canEdit && kind !== 'mcp') {
     const actions = configElement('div', 'config-card-actions');
-    if (item.editable) actions.append(configButton('Edit', () => openConfigDialog(kind, item), {ariaLabel: `Edit ${item.name}`}));
+    if (item.editable) actions.append(configButton('Edit', () => openConfigDialog(kind, item, target), {ariaLabel: `Edit ${item.name}`}));
     else actions.append(configElement('span', 'config-hint', 'Too large to edit here. Use the YAML tab.'));
-    actions.append(configButton('Remove', () => { void removeConfigItem(kind, item); }, {danger: true, ariaLabel: `Remove ${item.name}`}));
+    actions.append(configButton('Remove', () => { void removeConfigItem(kind, item, target); }, {danger: true, ariaLabel: `Remove ${item.name}`}));
     card.append(actions);
   }
   return card;
 }
 
-function appendFilterableCards(section: HTMLElement, items: AgentConfigItem[], noun: string, kind: ConfigItemKind, canEdit: boolean) {
+function appendFilterableCards(section: HTMLElement, items: AgentConfigItem[], noun: string, kind: ConfigItemKind, canEdit: boolean, target?: ConfigTarget) {
   const list = configElement('div', 'config-card-list');
-  const cards = items.map(item => createConfigCard(item, kind, canEdit));
+  const cards = items.map(item => createConfigCard(item, kind, canEdit, target));
   list.append(...cards);
   if (items.length > 6) {
     const filter = document.createElement('input');
@@ -2559,12 +2582,14 @@ function configDialogCopy(): Record<ConfigEditMode, {add: string; edit: string; 
   };
 }
 
-function openConfigDialog(mode: ConfigEditMode, item?: AgentConfigItem) {
-  const config = state.resourceDetailConfig;
+// target names the config to change. Without it the config open on its detail page is used.
+function openConfigDialog(mode: ConfigEditMode, item?: AgentConfigItem, target?: ConfigTarget) {
   const detail = state.resourceDetail;
-  if (mode !== 'create' && (!config || !detail)) return;
+  const context = target ?? (detail && state.resourceDetailConfig ? {namespace: detail.item.namespace, name: detail.item.name, view: state.resourceDetailConfig} : undefined);
+  const config = context?.view;
+  if (mode !== 'create' && !context) return;
   const copy = configDialogCopy()[mode];
-  state.configEditing = {mode, namespace: state.namespace, configName: detail?.item.name || '', item};
+  state.configEditing = {mode, namespace: context?.namespace || state.namespace, configName: context?.name || '', item};
   const named = mode === 'skill' || mode === 'agent' || mode === 'create';
   const described = mode === 'skill' || mode === 'agent';
   elements.configDialogTitle.textContent = item ? `${copy.edit} ${item.name}` : copy.add;
@@ -2643,29 +2668,132 @@ async function saveConfigDialog() {
   }
 }
 
-async function removeConfigItem(kind: ConfigItemKind, item: AgentConfigItem) {
+async function removeConfigItem(kind: ConfigItemKind, item: AgentConfigItem, target?: ConfigTarget) {
   const detail = state.resourceDetail;
-  if (!detail || kind === 'mcp') return;
+  const context = target ?? (detail ? {namespace: detail.item.namespace, name: detail.item.name} : undefined);
+  if (!context || kind === 'mcp') return;
   const noun = kind === 'skill' ? 'skill' : 'subagent';
-  if (!window.confirm(`Remove ${noun} ${item.name} from ${detail.item.name}? Agents started afterwards will no longer have it.`)) return;
+  if (!window.confirm(`Remove ${noun} ${item.name} from ${context.name}? Agents started afterwards will no longer have it.`)) return;
   try {
-    await api(configPatchPath(detail.item.namespace, detail.item.name), {
+    await api(configPatchPath(context.namespace, context.name), {
       method: 'PATCH',
       body: JSON.stringify({op: kind === 'skill' ? 'removeSkill' : 'removeAgent', name: item.name, ...(item.plugin ? {plugin: item.plugin} : {})}),
     });
     showToast(`Removed ${noun} ${item.name}.`);
-    await showAgentConfigAfterChange(detail.item.namespace, detail.item.name);
+    await showAgentConfigAfterChange(context.namespace, context.name);
   } catch (error) {
     showToast(errorMessage(error));
   }
 }
 
 async function showAgentConfigAfterChange(namespace: string, name: string) {
+  if (state.consoleView === 'agents') {
+    await loadResources({quiet: true});
+    await loadAgentConfigs();
+    return;
+  }
   await loadResources({quiet: true});
   const collection = resourceCollections().find(candidate => candidate.resource === 'agentconfigs');
   const item = collection?.items.find(candidate => candidate.namespace === namespace && candidate.name === name);
   if (collection && item) await openResourceDetail(collection, item);
   if (state.consoleView === 'admin') await loadAdmin();
+}
+
+function agentConfigCounts(view: AgentConfigView) {
+  const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+  return [
+    plural(view.skills.length, 'skill'), plural(view.agents.length, 'subagent'),
+    view.mcpServers.length ? plural(view.mcpServers.length, 'MCP server') : '',
+    view.instructions ? `instructions ${configSize(new TextEncoder().encode(view.instructions).length)}` : 'no instructions',
+  ].filter(Boolean).join(' · ');
+}
+
+function createAgentGroup(title: string, items: AgentConfigItem[], noun: string, kind: ConfigItemKind, target: ConfigTarget) {
+  const group = configElement('details', 'agent-group');
+  group.open = items.length > 0 && items.length <= 8;
+  group.append(configElement('summary', '', `${title} · ${items.length}`));
+  const body = configElement('div', 'agent-group-body');
+  if (items.length) appendFilterableCards(body, items, noun, kind, Boolean(target.view.canEdit), target);
+  else body.append(configElement('p', 'config-empty', Boolean(target.view.canEdit)
+    ? `No ${noun} yet. Use the buttons above to add one.`
+    : `No ${noun} yet.`));
+  group.append(body);
+  return group;
+}
+
+function createAgentPanel(target: ConfigTarget) {
+  const {namespace, name, view} = target;
+  const collection = resourceCollections().find(candidate => candidate.resource === 'agentconfigs')
+    || {resource: 'agentconfigs', kind: 'AgentConfig', label: 'Agent configs', items: []};
+  const item = collection.items.find(candidate => candidate.name === name && candidate.namespace === namespace) || {namespace, name};
+  const usedBy = resourceRelationshipsForFocus(state.resourceRelationships, resourceReferenceKey({resource: 'agentconfigs', name})).incoming.length;
+
+  const panel = configElement('section', 'agent-panel');
+  const head = configElement('div', 'agent-panel-head');
+  const info = configElement('div', 'agent-panel-info');
+  const title = configElement('a', 'agent-panel-name', name);
+  title.href = resourcePagePath('agentconfigs', item);
+  title.addEventListener('click', event => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    void openResourceDetail(collection, item);
+  });
+  info.append(title, configElement('p', 'agent-panel-meta', `${agentConfigCounts(view)} · used by ${usedBy}`));
+  head.append(info);
+  const actions = configElement('div', 'config-actions');
+  if (view.canEdit) {
+    actions.append(configButton('Add skill', () => openConfigDialog('skill', undefined, target)), configButton('Add subagent', () => openConfigDialog('agent', undefined, target)));
+    if (!view.instructionsTruncated) actions.append(configButton(view.instructions ? 'Edit instructions' : 'Add instructions', () => openConfigDialog('instructions', undefined, target)));
+  }
+  actions.append(configButton('Open', () => { void openResourceDetail(collection, item); }, {ariaLabel: `Open ${name}`}));
+  head.append(actions);
+  panel.append(head, createAgentGroup('Skills', view.skills, 'skills', 'skill', target), createAgentGroup('Subagents', view.agents, 'subagents', 'agent', target));
+  return panel;
+}
+
+function renderAgentsView() {
+  elements.agentsList.replaceChildren();
+  if (!state.namespace) return;
+  if (!state.agentConfigs.length) {
+    elements.agentsList.append(configElement('p', 'config-empty', 'No agent configs in this namespace yet. Create one to give agents shared instructions, skills and subagents.'));
+    return;
+  }
+  for (const target of state.agentConfigs) elements.agentsList.append(createAgentPanel(target));
+}
+
+async function loadAgentConfigs() {
+  const generation = ++state.agentConfigsGeneration;
+  const namespace = state.namespace;
+  const setStatus = (message: string) => {
+    elements.agentsStatus.textContent = message;
+    elements.agentsStatus.hidden = !message;
+  };
+  if (!namespace) {
+    state.agentConfigs = [];
+    setStatus('Select a namespace to see its agent configs.');
+    renderAgentsView();
+    return;
+  }
+  setStatus(state.agentConfigs.length ? '' : 'Loading agent configs…');
+  try {
+    let collection = resourceCollections().find(candidate => candidate.resource === 'agentconfigs');
+    if (!collection) {
+      await loadResources({quiet: true});
+      collection = resourceCollections().find(candidate => candidate.resource === 'agentconfigs');
+    }
+    const details = await Promise.all((collection?.items || []).map(async item => {
+      const detail = await api<ResourceDetail>(`/api/resources/agentconfigs/${encodeURIComponent(namespace)}/${encodeURIComponent(item.name)}`);
+      return detail.config ? {namespace, name: item.name, view: detail.config} : null;
+    }));
+    if (generation !== state.agentConfigsGeneration || namespace !== state.namespace) return;
+    state.agentConfigs = details.filter((entry): entry is ConfigTarget => Boolean(entry)).sort((left, right) => left.name.localeCompare(right.name));
+    setStatus('');
+  } catch (error) {
+    if (generation !== state.agentConfigsGeneration) return;
+    state.agentConfigs = [];
+    setStatus(`Unable to load agent configs: ${errorMessage(error)}`);
+  }
+  renderAgentsView();
 }
 
 function renderResourceDetailSummary() {
@@ -4449,7 +4577,7 @@ async function loadConfig() {
   state.defaultNamespace = config.defaultNamespace;
   let discoverNamespaces = false;
   try {
-    const preferred = sessionLocation(window.location.pathname)?.namespace || resourceLocation(window.location.pathname)?.namespace || new URLSearchParams(window.location.search).get('namespace') || window.localStorage.getItem('kelos-console-namespace') || state.defaultNamespace;
+    const preferred = sessionLocation(window.location.pathname)?.namespace || resourceLocation(window.location.pathname)?.namespace || agentsLocation(window.location.pathname)?.namespace || new URLSearchParams(window.location.search).get('namespace') || window.localStorage.getItem('kelos-console-namespace') || state.defaultNamespace;
     let namespace = await loadNamespaceOptions(preferred, {onlyPreferred: true});
     discoverNamespaces = Boolean(namespace);
     if (namespace === '') namespace = await loadNamespaceOptions(preferred);
@@ -8249,6 +8377,9 @@ elements.automationButton.addEventListener('click', () => {
   setConsoleView('resources');
   openResourceInventory(automationResource);
 });
+elements.agentsButton.addEventListener('click', () => setConsoleView('agents'));
+elements.newAgentConfig.addEventListener('click', () => openConfigDialog('create'));
+elements.refreshAgents.addEventListener('click', () => { void loadAgentConfigs(); });
 elements.resourcesButton.addEventListener('click', showResourcesEntry);
 elements.adminButton.addEventListener('click', () => setConsoleView('admin'));
 elements.addMember.addEventListener('click', () => openMemberDialog());

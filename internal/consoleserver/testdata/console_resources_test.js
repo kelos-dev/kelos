@@ -54,12 +54,14 @@ function testReturningToSessionsRefreshesCurrentRequest() {
   global.elements = {
     overviewView: {hidden: false},
     sessionsView: {hidden: true},
+    agentsView: {hidden: true},
     resourcesView: {hidden: true},
     resourceDetailPanel: {hidden: true},
     adminView: {hidden: true},
     sessionSidebar: {hidden: true},
     overviewButton: navigationButton(),
     sessionsButton: navigationButton(),
+    agentsButton: navigationButton(),
     runsButton: navigationButton(),
     automationButton: navigationButton(),
     resourcesButton: navigationButton(),
@@ -174,7 +176,7 @@ function testResourceTableShowsFriendlyTitleAndDetail() {
 function testConsoleNavShortcutsHighlightTheirKind() {
   const button = () => ({current: false, setAttribute(name) { if (name === 'aria-current') this.current = true; }, removeAttribute(name) { if (name === 'aria-current') this.current = false; }});
   global.elements = {
-    overviewButton: button(), sessionsButton: button(), runsButton: button(), automationButton: button(),
+    overviewButton: button(), sessionsButton: button(), agentsButton: button(), runsButton: button(), automationButton: button(),
     resourcesButton: button(), adminButton: button(), resourceKind: {value: ''},
   };
   const current = () => Object.entries(elements).filter(([, value]) => value.current).map(([name]) => name);
@@ -200,6 +202,11 @@ function testConsoleNavShortcutsHighlightTheirKind() {
   elements.resourceKind.value = 'taskrecords';
   syncConsoleNav();
   assert.deepEqual(current(), ['resourcesButton'], 'An open resource keeps the general Resources entry highlighted');
+
+  global.state = {consoleView: 'agents'};
+  elements.resourceKind.value = 'taskrecords';
+  syncConsoleNav();
+  assert.deepEqual(current(), ['agentsButton'], 'The Agents page has its own highlight');
 
   global.state = {consoleView: 'admin'};
   syncConsoleNav();
@@ -563,6 +570,172 @@ function testResourcesEntryClearsTheRunsAndAutomationShortcuts() {
   }
 }
 
+function testAgentsLocationRecognizesOnlyTheAgentsPage() {
+  assert.deepEqual(agentsLocation('/namespaces/team-a/agents'), {namespace: 'team-a'});
+  assert.deepEqual(agentsLocation('/namespaces/team-a/agents/'), {namespace: 'team-a'});
+  for (const other of ['/namespaces/team-a/agents/guide', '/namespaces/Team_A/agents', '/namespaces/team-a/resources', '/agents', '/']) {
+    assert.equal(agentsLocation(other), null, other);
+  }
+}
+
+function agentsPageSetup() {
+  const element = tag => ({
+    tag, dataset: {}, children: [], listeners: {}, attributes: {}, className: '', textContent: '', hidden: false, open: false, href: '',
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; },
+    addEventListener(event, listener) { this.listeners[event] = listener; },
+    setAttribute(name, value) { this.attributes[name] = value; },
+  });
+  const saved = Object.fromEntries(['document', 'elements', 'state', 'openConfigDialog', 'openResourceDetail', 'api', 'loadResources', 'loadAgentConfigs'].map(name => [name, global[name]]));
+  global.document = {createElement: element};
+  global.elements = {agentsList: element('div'), agentsStatus: element('p')};
+  const agentconfigs = {resource: 'agentconfigs', kind: 'AgentConfig', label: 'Agent configs', items: [
+    {namespace: 'default', name: 'zeta'}, {namespace: 'default', name: 'guide'},
+  ]};
+  global.state = {
+    namespace: 'default', consoleView: 'agents', agentConfigs: [], agentConfigsGeneration: 0,
+    resourceGroups: [{name: 'Configuration', resources: [agentconfigs]}],
+    resourceRelationships: [{source: {resource: 'taskspawners', kind: 'TaskSpawner', name: 'aidlc'}, target: {resource: 'agentconfigs', kind: 'AgentConfig', name: 'guide'}, relationship: 'uses'}],
+  };
+  const restore = () => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete global[name];
+      else global[name] = value;
+    }
+  };
+  return {agentconfigs, restore};
+}
+
+function testAgentsPageShowsEveryConfigWithItsSkillsAndSubagents() {
+  const {restore} = agentsPageSetup();
+  const names = panel => panel.children[0].children[1].children.map(button => button.textContent);
+  try {
+    const skill = index => ({name: `skill-${index}`, plugin: 'team', description: `does ${index}`, editable: true});
+    const editable = {
+      canEdit: true, plugins: ['team'], instructions: 'rules', skills: [skill(1), skill(2)], agents: [{name: 'reviewer', plugin: 'team', description: 'reviews', editable: true}],
+      mcpServers: [], packages: [],
+    };
+    const readOnly = {canEdit: false, plugins: [], skills: Array.from({length: 9}, (_, index) => skill(index)), agents: [], mcpServers: [{name: 'docs', type: 'http'}], packages: []};
+    state.agentConfigs = [{namespace: 'default', name: 'guide', view: editable}, {namespace: 'default', name: 'zeta', view: readOnly}];
+    renderAgentsView();
+    const [guide, zeta] = elements.agentsList.children;
+    assert.equal(elements.agentsList.children.length, 2, 'Every config gets a panel');
+
+    const head = guide.children[0];
+    assert.equal(head.children[0].children[0].textContent, 'guide');
+    assert.equal(head.children[0].children[0].href, '/namespaces/default/resources/agentconfigs/guide', 'The name links to the config page');
+    assert.equal(head.children[0].children[1].textContent, '2 skills · 1 subagent · instructions 5 B · used by 1', 'Counts and who uses it are in the header');
+    assert.deepEqual(names(guide), ['Add skill', 'Add subagent', 'Edit instructions', 'Open']);
+    const [skills, subagents] = guide.children.slice(1);
+    assert.equal(skills.children[0].textContent, 'Skills · 2');
+    assert.equal(skills.open, true, 'A short list is open');
+    assert.equal(skills.children[1].children[0].children.length, 2, 'Each skill is a row');
+    assert.equal(subagents.children[0].textContent, 'Subagents · 1');
+
+    assert.deepEqual(names(zeta), ['Open'], 'Without permission there are no editing buttons');
+    assert.equal(zeta.children[0].children[0].children[1].textContent, '9 skills · 0 subagents · 1 MCP server · no instructions · used by 0');
+    assert.equal(zeta.children[1].open, false, 'A long list starts collapsed so the page stays short');
+    assert.equal(zeta.children[2].children[1].children[0].textContent, 'No subagents yet.');
+
+    // The buttons edit that panel's own config, not whichever one is open elsewhere.
+    const calls = [];
+    global.openConfigDialog = (mode, item, target) => calls.push({mode, item: item?.name, target: target.name});
+    head.children[1].children[0].listeners.click();
+    head.children[1].children[1].listeners.click();
+    head.children[1].children[2].listeners.click();
+    skills.children[1].children[0].children[0].children[0].children[0].listeners.click();
+    assert.deepEqual(calls, [
+      {mode: 'skill', item: undefined, target: 'guide'}, {mode: 'agent', item: undefined, target: 'guide'},
+      {mode: 'instructions', item: undefined, target: 'guide'}, {mode: 'skill', item: 'skill-1', target: 'guide'},
+    ]);
+
+    state.agentConfigs = [];
+    renderAgentsView();
+    assert.match(elements.agentsList.children[0].textContent, /^No agent configs in this namespace yet/);
+    state.namespace = '';
+    renderAgentsView();
+    assert.equal(elements.agentsList.children.length, 0);
+  } finally {
+    restore();
+  }
+}
+
+async function testLoadAgentConfigsFetchesEachConfigAndHandlesFailure() {
+  const {restore} = agentsPageSetup();
+  try {
+    const paths = [];
+    global.api = async path => {
+      paths.push(path);
+      return path.endsWith('/zeta') ? {config: {canEdit: true, plugins: [], skills: [], agents: [], mcpServers: [], packages: []}} : {kind: 'AgentConfig'};
+    };
+    await loadAgentConfigs();
+    assert.deepEqual(paths.sort(), ['/api/resources/agentconfigs/default/guide', '/api/resources/agentconfigs/default/zeta']);
+    assert.deepEqual(state.agentConfigs.map(entry => entry.name), ['zeta'], 'A detail without the structured view is skipped');
+    assert.equal(elements.agentsStatus.hidden, true);
+    assert.equal(elements.agentsList.children.length, 1);
+
+    global.api = async () => { throw new Error('forbidden'); };
+    await loadAgentConfigs();
+    assert.equal(elements.agentsStatus.hidden, false);
+    assert.equal(elements.agentsStatus.textContent, 'Unable to load agent configs: forbidden');
+    assert.equal(state.agentConfigs.length, 0, 'A failed load never shows stale configs');
+
+    // A slow older request must not overwrite a newer one.
+    let release;
+    global.api = path => path.endsWith('/zeta')
+      ? new Promise(resolve => { release = () => resolve({config: {plugins: [], skills: [{name: 'stale'}], agents: [], mcpServers: [], packages: []}}); })
+      : Promise.resolve({kind: 'AgentConfig'});
+    const slow = loadAgentConfigs();
+    global.api = async () => ({config: {plugins: [], skills: [{name: 'fresh'}], agents: [], mcpServers: [], packages: []}});
+    await loadAgentConfigs();
+    release();
+    await slow;
+    assert.equal(state.agentConfigs[0].view.skills[0].name, 'fresh', 'The latest load wins');
+
+    state.namespace = '';
+    await loadAgentConfigs();
+    assert.equal(elements.agentsStatus.textContent, 'Select a namespace to see its agent configs.');
+  } finally {
+    restore();
+  }
+}
+
+async function testEditorWorksOnAnyConfigAndRefreshesTheAgentsPage() {
+  const {calls} = configEditorSetup();
+  const reloads = [];
+  const opened = [];
+  try {
+    global.loadAgentConfigs = async () => { reloads.push('agents'); };
+    global.openResourceDetail = async () => { opened.push('detail'); };
+    // The config open on a detail page is "guide"; the Agents page edits another one.
+    const target = {namespace: 'team-b', name: 'other', view: {canEdit: true, plugins: ['alpha', 'beta'], instructions: '', skills: [], agents: [], mcpServers: [], packages: []}};
+    state.consoleView = 'agents';
+    openConfigDialog('skill', undefined, target);
+    assert.equal(elements.configPluginField.hidden, false, 'The target config decides whether a plugin must be chosen');
+    assert.deepEqual(elements.configPlugin.children.map(option => option.value), ['alpha', 'beta']);
+    elements.configName.value = 'triage';
+    elements.configDescription.value = 'Sorts issues';
+    elements.configPlugin.value = 'beta';
+    await saveConfigDialog();
+    const call = calls.pop();
+    assert.equal(call.path, '/api/admin/agentconfigs/team-b/other', 'The request goes to the target config');
+    assert.deepEqual(call.body, {op: 'upsertSkill', name: 'triage', description: 'Sorts issues', body: '', plugin: 'beta'});
+    assert.deepEqual([reloads, opened], [['agents'], []], 'On the Agents page the list reloads and no detail page opens');
+
+    global.window.confirm = () => true;
+    await removeConfigItem('agent', {name: 'reviewer', plugin: 'alpha'}, target);
+    assert.equal(calls.pop().path, '/api/admin/agentconfigs/team-b/other');
+    assert.deepEqual(reloads, ['agents', 'agents']);
+
+    state.consoleView = 'resource';
+    openConfigDialog('instructions', undefined, undefined);
+    assert.equal(state.configEditing.configName, 'guide', 'Without a target the config on the detail page is used');
+  } finally {
+    delete global.loadAgentConfigs;
+    configEditorTeardown();
+  }
+}
+
 function testResourceLocations() {
   assert.deepEqual(resourceLocation('/namespaces/team-a/resources'), {namespace: 'team-a', resource: undefined, name: undefined});
   assert.deepEqual(resourceLocation('/namespaces/team-a/resources/tasks/build'), {namespace: 'team-a', resource: 'tasks', name: 'build'});
@@ -682,8 +855,8 @@ function setupResourceInspector() {
     resourceDetail: null, resourceDetailGeneration: 0, resourceDetailLogGeneration: 0,
   };
   global.elements = Object.fromEntries([
-    'overviewView', 'sessionsView', 'resourcesView', 'adminView', 'sessionSidebar',
-    'overviewButton', 'sessionsButton', 'runsButton', 'automationButton', 'resourcesButton', 'adminButton', 'backToResources',
+    'overviewView', 'sessionsView', 'agentsView', 'resourcesView', 'adminView', 'sessionSidebar',
+    'overviewButton', 'sessionsButton', 'agentsButton', 'runsButton', 'automationButton', 'resourcesButton', 'adminButton', 'backToResources',
     'resourceKind', 'resourceTypeList', 'resourceListTitle', 'resourceListCount', 'resourceListSummary',
     'resourceSearch', 'resourceStatus', 'resourceSort', 'resourceList',
     'resourceInventoryPanel', 'resourceDiagramPanel', 'resourceInventoryTab', 'resourceRelationshipFocus',
@@ -1109,6 +1282,8 @@ testRunningNowListsOnlyActiveTasks();
 testAgentConfigViewShowsStructuredSectionsAndHints();
 testAgentConfigViewShowsActionsOnlyToEditors();
 testResourcesEntryClearsTheRunsAndAutomationShortcuts();
+testAgentsLocationRecognizesOnlyTheAgentsPage();
+testAgentsPageShowsEveryConfigWithItsSkillsAndSubagents();
 testResourceLocations();
 testResourceInventoryFilteringSortingAndColumns();
 testResourceRelationshipHelpersResolveExistingAndMissingResources();
@@ -1124,5 +1299,7 @@ testResourceDetailsIgnoreStaleResponses()
   .then(() => testResourceInspectorSummaryRelationshipsAndClose())
   .then(() => testResourceDetailTabsSupportKeyboardNavigation())
   .then(() => testAgentConfigEditorSendsExactRequests())
+  .then(() => testLoadAgentConfigsFetchesEachConfigAndHandlesFailure())
+  .then(() => testEditorWorksOnAnyConfigAndRefreshesTheAgentsPage())
   .then(() => testAgentConfigEditorKeepsTheDialogOpenOnErrorAndRemovesOnConfirm())
   .then(() => process.stdout.write('Console resources tests passed\n'));

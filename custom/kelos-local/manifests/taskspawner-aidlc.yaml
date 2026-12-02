@@ -1,0 +1,73 @@
+# AI-DLC author. Picks issues that board-sync labelled `ready` and that carry a "/kelos go" comment from a collaborator.
+# Each Task runs one slice of the workflow, posts its artifact as an issue comment, adds `aidlc:needs-review` and exits.
+# The aidlc-review spawner then starts an independent reviewer; its verdict removes the label and the next author slice starts.
+apiVersion: kelos.dev/v1alpha2
+kind: TaskSpawner
+metadata:
+  name: aidlc
+spec:
+  when:
+    githubIssues:
+      state: open
+      labels: ["ready"]
+      excludeLabels: ["aidlc:needs-review", "aidlc:escalated", "aidlc:complete"]
+      pollInterval: 1m
+      commentPolicy:
+        triggerComment: "/kelos go"
+        excludeComments: ["/kelos stop"]
+        minimumPermission: write
+      reporting:
+        comments:
+          mode: Sticky              # one status comment per issue, updated in place
+  taskTemplate:
+    metadata:
+      annotations:           # shown by the Console's Running now list
+        console.kelos.dev/title: "#{{.Number}} {{.Title}}"
+        console.kelos.dev/detail: "AI-DLC author"
+    worker:
+      type: claude-code
+      credentials:
+        type: none                  # Bedrock: no built-in Anthropic credential
+      # Bedrock inference-profile ID. List yours: aws bedrock list-inference-profiles --region <r>
+      model: us.anthropic.claude-sonnet-5-5
+      podOverrides:
+        env:
+          - { name: CLAUDE_CODE_USE_BEDROCK, value: "1" }
+          - { name: DOTNET_SYSTEM_GLOBALIZATION_INVARIANT, value: "1" }
+          - { name: DOTNET_ROOT, value: "/tmp/dotnet" }
+          - { name: DOTNET_CLI_TELEMETRY_OPTOUT, value: "1" }
+          - { name: DOTNET_NOLOGO, value: "1" }
+          - { name: ANTHROPIC_DEFAULT_HAIKU_MODEL, value: "us.anthropic.claude-haiku-5-5" }   # small/background model
+          - name: AWS_REGION
+            valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_REGION } }
+          - name: AWS_ACCESS_KEY_ID
+            valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_ACCESS_KEY_ID } }
+          - name: AWS_SECRET_ACCESS_KEY
+            valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_SECRET_ACCESS_KEY } }
+          - name: AWS_SESSION_TOKEN          # only present for temporary credentials
+            valueFrom: { secretKeyRef: { name: bedrock-credentials, key: AWS_SESSION_TOKEN, optional: true } }
+      workspaceRef:
+        name: my-workspace
+      agentConfigRefs:
+        - name: aidlc-config     # AI-DLC conductor, stage skills and role subagents
+        - name: dotnet-config    # .NET expert subagent + review checklist used by pr-review fixes
+    branch: "aidlc/{{.Number}}"
+    nameTemplate: "aidlc-{{.Number}}"
+    ttlSecondsAfterFinished: 30   # frees the Task name so the next gate slice can start; logs are exported by make export
+    promptTemplate: |
+      MODE: author
+      Run the AI-DLC workflow for GitHub issue #{{.Number}}: {{.Title}}
+      Issue labels: {{.Labels}}
+
+      {{.Body}}
+
+      Comments so far (state, artifacts, reviewer verdicts and any human replies are comments carrying the markers described
+      in your standing instructions; reviews of a Unit's implementation and of pr-review rounds are pull request reviews, with one pointer comment here):
+      {{.Comments}}
+
+      Follow your standing AI-DLC conductor instructions for MODE author exactly: all workflow state lives in issue comments, never
+      in committed files; resume from the state comment and the newest reviewer verdict; end the slice with the label aidlc:needs-review.
+      Work on branch {{.Branch}} (already checked out) and commit only the product change itself. Never review your own work, never
+      merge, never push to the default branch.
+  maxConcurrency: 1                 # one agent at a time; matches the 4 GiB cluster
+  maxTotalTasks: 200                # lifetime cost cap; raise deliberately

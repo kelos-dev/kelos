@@ -5,4 +5,12 @@ resources:
   - workspace.yaml
   - agentconfig.yaml
   - agentconfig-dotnet.yaml
+  - agentconfig-aidlc.yaml
   - taskspawner-issues.yaml
+  - taskspawner-aidlc.yaml
+  - taskspawner-aidlc-review.yaml
+  - board-sync.yaml
+configMapGenerator:
+  - name: board-sync-script
+    files:
+      - board-sync.sh

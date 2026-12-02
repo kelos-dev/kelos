@@ -1,0 +1,39 @@
+# Board sync: bridges the GitHub Projects board to Kelos via labels (see board-sync.sh).
+# Live by default. For log-only runs set DRY_RUN to "1" here (`make board-sync-dry` is undone by the next `make apply`).
+# The token in Secret github-token must be able to read the user project: a classic PAT with `repo` + `project` scopes.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: board-sync
+  namespace: default
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 120
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: board-sync
+              image: alpine:3.20
+              command: ["sh", "-c", "apk add --no-cache -q github-cli jq >/dev/null && exec sh /scripts/board-sync.sh"]
+              env:
+                - name: GH_TOKEN
+                  valueFrom: { secretKeyRef: { name: github-token, key: GITHUB_TOKEN } }
+                - { name: PROJECT_OWNER, value: "hoibuikms" }
+                - { name: PROJECT_NUMBER, value: "2" }
+                - { name: TARGET_REPO, value: "hoibuikms/wolverine-martendb-sample" }
+                - { name: DRY_RUN, value: "0" }
+              volumeMounts:
+                - { name: scripts, mountPath: /scripts, readOnly: true }
+              resources:
+                requests: { cpu: 10m, memory: 32Mi }
+                limits: { cpu: 200m, memory: 128Mi }
+          volumes:
+            - name: scripts
+              configMap: { name: board-sync-script }

@@ -17,6 +17,7 @@ import (
 const (
 	consoleTitleAnnotation  = "console.kelos.dev/title"
 	consoleDetailAnnotation = "console.kelos.dev/detail"
+	consoleSpawnerLabel     = "kelos.dev/taskspawner"
 )
 
 // consoleResourceDisplay returns a human-friendly title and a one-line detail
@@ -39,7 +40,7 @@ func consoleResourceDisplay(object client.Object) (title, detail string) {
 	}
 	title = record.Spec.TaskRef.Name
 	var parts []string
-	if spawner := record.Labels["kelos.dev/taskspawner"]; spawner != "" {
+	if spawner := record.Labels[consoleSpawnerLabel]; spawner != "" {
 		parts = append(parts, spawner)
 	}
 	if record.Spec.StartTime != nil && record.Spec.CompletionTime != nil {
@@ -80,4 +81,20 @@ func consoleRepoDisplay(repo string) string {
 	}
 	parsed.User = nil
 	return parsed.String()
+}
+
+// consoleResourceGrouping returns what the Console needs to group and total
+// runs: the Task a record belongs to, the TaskSpawner that created it and its
+// cost. It is empty for every other kind of resource.
+func consoleResourceGrouping(object client.Object) (task, spawner string, costUSD float64) {
+	switch value := object.(type) {
+	case *kelos.TaskRecord:
+		task, spawner = value.Spec.TaskRef.Name, value.Labels[consoleSpawnerLabel]
+		if value.Spec.Usage != nil && value.Spec.Usage.CostUSD != nil {
+			costUSD = value.Spec.Usage.CostUSD.AsApproximateFloat64()
+		}
+	case *kelos.Task:
+		task, spawner = value.Name, value.Labels[consoleSpawnerLabel]
+	}
+	return task, spawner, costUSD
 }

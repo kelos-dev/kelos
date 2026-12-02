@@ -106,6 +106,9 @@ interface ResourceSummary {
   message?: string;
   title?: string;
   detail?: string;
+  task?: string;
+  spawner?: string;
+  costUSD?: number;
   missing?: boolean;
 }
 
@@ -537,6 +540,7 @@ const elements = requireElements({
   resourceSort: document.querySelector('#resource-sort'),
   resourceList: document.querySelector('#resource-list'),
   resourceStatusChips: document.querySelector('#resource-status-chips'),
+  resourceGroupBy: document.querySelector('#resource-group-by'),
   resourceDetailPanel: document.querySelector('#resource-detail-panel'),
   backToResources: document.querySelector('#back-to-resources'),
   resourceDetailTitle: document.querySelector('#resource-detail-title'),
@@ -785,6 +789,7 @@ const state = {
   resourceDetailConfig: null as AgentConfigView | null,
   configEditing: null as ConfigEditing | null,
   agentConfigs: [] as ConfigTarget[],
+  resourceGroupOpen: new Map<string, boolean>(),
   agentConfigsGeneration: 0,
   configSaving: false,
   resourceDetailSpawner: null as {namespace: string; name: string; suspended?: boolean} | null,
@@ -1358,7 +1363,17 @@ function syncConsoleNav() {
 // coming back through Resources must clear that choice or the click would appear to do nothing.
 function showResourcesEntry() {
   setConsoleView('resources');
-  if ([runsResource, automationResource].includes(elements.resourceKind.value)) selectResourceKind(allResourceKind);
+  if ([runsResource, automationResource].includes(elements.resourceKind.value)) {
+    elements.resourceGroupBy.value = '';
+    selectResourceKind(allResourceKind);
+  }
+}
+
+// Runs opens the run history grouped by issue, which is how people ask about it.
+function showRuns() {
+  setConsoleView('resources');
+  elements.resourceGroupBy.value = 'issue';
+  openResourceInventory(runsResource);
 }
 
 function resourceAge(createdAt?: string) {
@@ -1847,6 +1862,92 @@ function sortResourceEntries(entries: ResourceEntry[], sort: string) {
   });
 }
 
+// Grouping turns a long list of runs into a few collapsible sections, each with its own totals.
+interface GroupedResources {
+  key: string;
+  label: string;
+  entries: ResourceEntry[];
+  latest: string;
+  costUSD: number;
+  statuses: Map<string, number>;
+}
+
+// The issue number is the trailing number of a task name such as aidlc-25 or aidlc-review-25.
+function resourceIssueNumber(item: ResourceSummary) {
+  return /-(\d+)$/.exec(item.task || item.name)?.[1] || '';
+}
+
+function resourceGroupLabel({collection, item}: ResourceEntry, grouping: string) {
+  switch (grouping) {
+    case 'issue': return resourceIssueNumber(item) ? `Issue #${resourceIssueNumber(item)}` : 'No issue number';
+    case 'task': return item.task || item.title || item.name;
+    case 'spawner': return item.spawner || 'No spawner';
+    case 'status': return resourceStatus(item);
+    default: return collection.kind;
+  }
+}
+
+function groupResourceEntries(entries: ResourceEntry[], grouping: string): GroupedResources[] {
+  const groups = new Map<string, GroupedResources>();
+  for (const entry of entries) {
+    const label = resourceGroupLabel(entry, grouping);
+    let group = groups.get(label);
+    if (!group) {
+      group = {key: label, label, entries: [], latest: '', costUSD: 0, statuses: new Map()};
+      groups.set(label, group);
+    }
+    group.entries.push(entry);
+    group.latest = String(entry.item.createdAt || '') > group.latest ? String(entry.item.createdAt) : group.latest;
+    group.costUSD += entry.item.costUSD || 0;
+    const status = resourceStatus(entry.item);
+    group.statuses.set(status, (group.statuses.get(status) || 0) + 1);
+  }
+  return [...groups.values()].sort((left, right) => right.latest.localeCompare(left.latest) || left.label.localeCompare(right.label));
+}
+
+function createResourceGroups(entries: ResourceEntry[], emptyMessage: string, grouping: string, showKind: boolean) {
+  const wrap = document.createElement('div');
+  wrap.className = 'resource-groups';
+  const groups = groupResourceEntries(entries, grouping);
+  groups.forEach(group => {
+    const details = document.createElement('details');
+    details.className = 'resource-group';
+    const openKey = `${grouping}/${group.key}`;
+    details.open = state.resourceGroupOpen.has(openKey) ? Boolean(state.resourceGroupOpen.get(openKey)) : groups.length === 1;
+    details.addEventListener('toggle', () => state.resourceGroupOpen.set(openKey, details.open));
+    const summary = document.createElement('summary');
+    const title = document.createElement('strong');
+    title.className = 'resource-group-title';
+    title.textContent = group.label;
+    const count = document.createElement('span');
+    count.className = 'resource-group-meta';
+    count.textContent = `${group.entries.length} ${group.entries.length === 1 ? 'resource' : 'resources'}`;
+    summary.append(title, count);
+    for (const [status, total] of [...group.statuses].sort((left, right) => right[1] - left[1])) {
+      const badge = document.createElement('span');
+      badge.className = 'resource-group-status';
+      badge.dataset.state = status.toLowerCase();
+      badge.textContent = `${status} ${total}`;
+      summary.append(badge);
+    }
+    if (group.costUSD > 0) {
+      const cost = document.createElement('span');
+      cost.className = 'resource-group-meta';
+      cost.textContent = `$${group.costUSD.toFixed(2)}`;
+      summary.append(cost);
+    }
+    if (group.latest) {
+      const latest = document.createElement('span');
+      latest.className = 'resource-group-meta';
+      latest.textContent = `last ${resourceAge(group.latest)}`;
+      summary.append(latest);
+    }
+    details.append(summary, createResourceTable(group.entries, emptyMessage, {showKind, sortable: false}));
+    wrap.append(details);
+  });
+  return wrap;
+}
+
 // One chip per status with its count, so the common filter is a single click. The chips follow
 // the search box and drive the same Status filter as the drop-down.
 function renderResourceStatusChips(entries: ResourceEntry[], statuses: string[], selected: string) {
@@ -1910,7 +2011,10 @@ function renderResources() {
   const emptyMessage = !state.namespace ? 'Select a namespace to view resources.' : query || status
     ? 'No resources match your filters. Try another search or status.'
     : `No ${collection?.label.toLowerCase() || 'resources'} in ${state.namespace}.`;
-  elements.resourceList.replaceChildren(createResourceTable(filteredEntries, emptyMessage, {showKind: !collection, sortable: true}));
+  const grouping = elements.resourceGroupBy.value;
+  elements.resourceList.replaceChildren(grouping && filteredEntries.length
+    ? createResourceGroups(filteredEntries, emptyMessage, grouping, !collection)
+    : createResourceTable(filteredEntries, emptyMessage, {showKind: !collection, sortable: true}));
 }
 
 function memberName(member: ConsoleMember) {
@@ -8402,10 +8506,7 @@ function interruptActiveTurn() {
 
 elements.overviewButton.addEventListener('click', () => setConsoleView('overview'));
 elements.sessionsButton.addEventListener('click', () => setConsoleView('sessions'));
-elements.runsButton.addEventListener('click', () => {
-  setConsoleView('resources');
-  openResourceInventory(runsResource);
-});
+elements.runsButton.addEventListener('click', showRuns);
 elements.automationButton.addEventListener('click', () => {
   setConsoleView('resources');
   openResourceInventory(automationResource);
@@ -8456,6 +8557,7 @@ elements.backToResources.addEventListener('click', event => {
 });
 elements.resourceStatus.addEventListener('change', renderResources);
 elements.resourceSort.addEventListener('change', renderResources);
+elements.resourceGroupBy.addEventListener('change', renderResources);
 requiredElement('#refresh-resources').addEventListener('click', () => { void loadResources(); });
 document.querySelectorAll('.close-resource-detail').forEach(button => {
   button.addEventListener('click', () => closeResourceDetail());

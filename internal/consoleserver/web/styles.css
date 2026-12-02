@@ -1107,3 +1107,21 @@ td.resource-row-kind::before { display: inline-block; width: 8px; height: 8px; m
   .resource-table td { padding: 0; }
   .resource-table td.resource-row-kind::before { display: block; width: auto; height: auto; margin: 0; border-radius: 0; background: none; }
 }
+
+/* Grouped lists: one collapsible section per issue, task, spawner, status or kind */
+.resource-groups { display: grid; gap: 12px; }
+.resource-group { overflow: clip; border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: 0 1px 2px rgba(20, 22, 26, .04); }
+.resource-group > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 13px 16px; background: var(--panel); list-style: none; cursor: pointer; }
+.resource-group > summary::-webkit-details-marker { display: none; }
+.resource-group > summary::before { width: 7px; height: 7px; margin: 0 2px 2px 3px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); content: ""; transform: rotate(-45deg); transition: transform .15s; }
+.resource-group[open] > summary::before { transform: rotate(45deg); }
+.resource-group[open] > summary { border-bottom: 1px solid var(--line-soft); }
+.resource-group-title { font-size: 14.5px; font-weight: 600; }
+.resource-group-meta { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.resource-group-status { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; background: var(--line-soft); color: var(--muted); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.resource-group-status::before { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); content: ""; }
+.resource-group-status[data-state="succeeded"]::before, .resource-group-status[data-state="ready"]::before { background: var(--ok); }
+.resource-group-status[data-state="failed"]::before { background: var(--bad); }
+.resource-group-status[data-state="running"]::before, .resource-group-status[data-state="active"]::before { background: var(--run); }
+.resource-group-status[data-state="pending"]::before, .resource-group-status[data-state="waiting"]::before { background: var(--wait); }
+.resource-group .resource-table-wrap { border: 0; border-radius: 0; box-shadow: none; }

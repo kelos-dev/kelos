@@ -549,13 +549,15 @@ function testResourcesEntryClearsTheRunsAndAutomationShortcuts() {
   const calls = [];
   global.setConsoleView = view => calls.push(`view:${view}`);
   global.selectResourceKind = kind => calls.push(`kind:${kind}`);
-  global.elements = {resourceKind: {value: ''}};
+  global.elements = {resourceKind: {value: ''}, resourceGroupBy: {value: ''}};
   try {
     for (const shortcut of ['taskrecords', 'taskspawners']) {
       calls.length = 0;
       elements.resourceKind.value = shortcut;
+      elements.resourceGroupBy.value = 'issue';
       showResourcesEntry();
       assert.deepEqual(calls, ['view:resources', `kind:${allResourceKind}`], `Resources must reset the ${shortcut} shortcut, or the click appears to do nothing`);
+      assert.equal(elements.resourceGroupBy.value, '', 'Grouping by issue makes no sense for every kind, so Resources clears it');
     }
     for (const kind of ['workspaces', allResourceKind, '']) {
       calls.length = 0;
@@ -776,6 +778,89 @@ function testStatusChipsFilterAndFollowTheSearch() {
   assert.deepEqual(buttons.map(button => [button.dataset.resource, button.dataset.empty]), [[allResourceKind, 'false'], ['tasks', 'false'], ['taskbudgets', 'true']]);
 }
 
+function testResourcesCanBeGroupedWithTotals() {
+  setupResourceInspector();
+  global.formatSessionRecency = () => '5m ago';
+  state.resourceGroupOpen = new Map();
+  const record = (name, task, spawner, phase, createdAt, costUSD) => ({namespace: 'default', name, task, spawner, phase, createdAt, costUSD});
+  const records = {resource: 'taskrecords', kind: 'TaskRecord', label: 'Task records', items: [
+    record('r1', 'aidlc-25', 'aidlc', 'Succeeded', '2026-12-01T10:00:00Z', 0.5),
+    record('r2', 'aidlc-25', 'aidlc', 'Succeeded', '2026-12-01T11:00:00Z', 0.25),
+    record('r3', 'aidlc-review-25', 'aidlc-review', 'Failed', '2026-12-01T12:00:00Z', 0.1),
+    record('r4', 'aidlc-23', 'aidlc', 'Succeeded', '2026-11-30T09:00:00Z', 0),
+    record('r5', 'hello', '', 'Succeeded', '2026-11-29T09:00:00Z', 0),
+  ]};
+  state.resourceGroups = [{name: 'Workloads', resources: [records]}];
+  elements.resourceKind.value = 'taskrecords';
+  const groups = () => elements.resourceList.querySelectorAll('details');
+  const titles = () => groups().map(group => group.children[0].children[0].textContent);
+  const summaryOf = group => group.children[0].children.map(child => child.textContent);
+  try {
+    renderResources();
+    assert.equal(groups().length, 0, 'Without a grouping the list stays flat');
+
+    elements.resourceGroupBy.value = 'issue';
+    renderResources();
+    assert.deepEqual(titles(), ['Issue #25', 'Issue #23', 'No issue number'], 'Groups by issue number, most recent activity first; a name with no number is kept, not dropped');
+    assert.deepEqual(summaryOf(groups()[0]), ['Issue #25', '3 resources', 'Succeeded 2', 'Failed 1', '$0.85', 'last 5m ago'], 'A group shows its size, status mix, total cost and last activity');
+    assert.deepEqual(summaryOf(groups()[1]), ['Issue #23', '1 resource', 'Succeeded 1', 'last 5m ago'], 'No cost is shown when a group cost nothing');
+    assert.deepEqual(groups().map(group => group.open), [false, false, false], 'Groups start collapsed, so every issue is visible at once');
+    assert.equal(groups()[0].children[1].querySelectorAll('th button').length, 0, 'The sort controls of the flat table are not repeated in each group');
+    assert.equal(groups()[0].children[1].querySelectorAll('tbody')[0].children.length, 3);
+
+    // A group the person opens stays open when the list refreshes.
+    groups()[1].open = true;
+    groups()[1].handlers.toggle();
+    groups()[0].open = false;
+    groups()[0].handlers.toggle();
+    renderResources();
+    assert.deepEqual(groups().map(group => group.open), [false, true, false], 'Open and closed groups survive the 10 second refresh');
+
+    elements.resourceGroupBy.value = 'kind';
+    renderResources();
+    assert.deepEqual(groups().map(group => group.open), [true], 'A single group has nothing to hide behind, so it starts open');
+    elements.resourceGroupBy.value = 'issue';
+    renderResources();
+
+    for (const [grouping, expected] of [
+      ['task', ['aidlc-review-25', 'aidlc-25', 'aidlc-23', 'hello']],
+      ['spawner', ['aidlc-review', 'aidlc', 'No spawner']],
+      ['status', ['Failed', 'Succeeded']],
+      ['kind', ['TaskRecord']],
+    ]) {
+      elements.resourceGroupBy.value = grouping;
+      renderResources();
+      assert.deepEqual(titles(), expected, `Group by ${grouping}`);
+    }
+
+    elements.resourceGroupBy.value = 'issue';
+    elements.resourceSearch.value = 'no-such-run';
+    renderResources();
+    assert.equal(groups().length, 0, 'With nothing to show there are no empty groups');
+    assert.match(elements.resourceList.children[0].textContent, /^No resources match your filters/);
+  } finally {
+    delete global.formatSessionRecency;
+  }
+}
+
+function testRunsEntryOpensRunHistoryGroupedByIssue() {
+  const saved = {setConsoleView: global.setConsoleView, openResourceInventory: global.openResourceInventory, elements: global.elements};
+  const calls = [];
+  global.setConsoleView = view => calls.push(`view:${view}`);
+  global.openResourceInventory = kind => calls.push(`inventory:${kind}`);
+  global.elements = {resourceGroupBy: {value: ''}};
+  try {
+    showRuns();
+    assert.deepEqual(calls, ['view:resources', 'inventory:taskrecords']);
+    assert.equal(elements.resourceGroupBy.value, 'issue', 'Runs opens the history grouped by issue');
+  } finally {
+    global.setConsoleView = saved.setConsoleView;
+    global.openResourceInventory = saved.openResourceInventory;
+    if (saved.elements === undefined) delete global.elements;
+    else global.elements = saved.elements;
+  }
+}
+
 function testResourceLocations() {
   assert.deepEqual(resourceLocation('/namespaces/team-a/resources'), {namespace: 'team-a', resource: undefined, name: undefined});
   assert.deepEqual(resourceLocation('/namespaces/team-a/resources/tasks/build'), {namespace: 'team-a', resource: 'tasks', name: 'build'});
@@ -897,7 +982,7 @@ function setupResourceInspector() {
   global.elements = Object.fromEntries([
     'overviewView', 'sessionsView', 'agentsView', 'resourcesView', 'adminView', 'sessionSidebar',
     'overviewButton', 'sessionsButton', 'agentsButton', 'runsButton', 'automationButton', 'resourcesButton', 'adminButton', 'backToResources',
-    'resourceKind', 'resourceStatusChips', 'resourceTotalCount', 'resourceTypeList', 'resourceListTitle', 'resourceListCount', 'resourceListSummary',
+    'resourceKind', 'resourceStatusChips', 'resourceGroupBy', 'resourceTotalCount', 'resourceTypeList', 'resourceListTitle', 'resourceListCount', 'resourceListSummary',
     'resourceSearch', 'resourceStatus', 'resourceSort', 'resourceList',
     'resourceInventoryPanel', 'resourceDiagramPanel', 'resourceInventoryTab', 'resourceRelationshipFocus',
     'resourceDetailTitle', 'resourceDetailSubtitle', 'resourceDetailTabs', 'resourceDetailSummaryTab',
@@ -1325,6 +1410,8 @@ testResourcesEntryClearsTheRunsAndAutomationShortcuts();
 testAgentsLocationRecognizesOnlyTheAgentsPage();
 testAgentsPageShowsEveryConfigWithItsSkillsAndSubagents();
 testStatusChipsFilterAndFollowTheSearch();
+testResourcesCanBeGroupedWithTotals();
+testRunsEntryOpensRunHistoryGroupedByIssue();
 testResourceLocations();
 testResourceInventoryFilteringSortingAndColumns();
 testResourceRelationshipHelpersResolveExistingAndMissingResources();

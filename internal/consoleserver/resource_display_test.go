@@ -88,3 +88,35 @@ func TestFormatConsoleDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleResourceGroupingFields(t *testing.T) {
+	cost := resource.MustParse("2500m")
+	record := &kelos.TaskRecord{
+		ObjectMeta: metav1.ObjectMeta{Name: "uid-1", Labels: map[string]string{"kelos.dev/taskspawner": "aidlc"}},
+		Spec:       kelos.TaskRecordSpec{TaskRef: kelos.TaskReference{Name: "aidlc-25"}, Usage: &kelos.TaskUsage{CostUSD: &cost}},
+	}
+	task, spawner, costUSD := consoleResourceGrouping(record)
+	if task != "aidlc-25" || spawner != "aidlc" || costUSD != 2.5 {
+		t.Errorf("record: got %q %q %v", task, spawner, costUSD)
+	}
+
+	live := &kelos.Task{ObjectMeta: metav1.ObjectMeta{Name: "aidlc-review-25", Labels: map[string]string{"kelos.dev/taskspawner": "aidlc-review"}}}
+	if task, spawner, costUSD = consoleResourceGrouping(live); task != "aidlc-review-25" || spawner != "aidlc-review" || costUSD != 0 {
+		t.Errorf("task: got %q %q %v", task, spawner, costUSD)
+	}
+
+	if task, spawner, costUSD = consoleResourceGrouping(&kelos.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "repo"}}); task != "" || spawner != "" || costUSD != 0 {
+		t.Errorf("other kinds must have no grouping fields: got %q %q %v", task, spawner, costUSD)
+	}
+
+	// The fields reach the summary the Console receives.
+	definition, _ := consoleResourceDefinitionFor("taskrecords")
+	objects, err := consoleResourceObjects(definition, &kelos.TaskRecordList{Items: []kelos.TaskRecord{*record}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := objects[0].Summary
+	if summary.Task != "aidlc-25" || summary.Spawner != "aidlc" || summary.CostUSD != 2.5 {
+		t.Errorf("summary = %+v", summary)
+	}
+}

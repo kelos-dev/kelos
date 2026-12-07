@@ -73,6 +73,8 @@ type GitHubEventData struct {
 	// RequestedReviewer is requested_reviewer.login from the webhook payload.
 	// It is empty for events without an individual review request.
 	RequestedReviewer string
+	// RequestedTeam is the team slug targeted by this review request or removal.
+	RequestedTeam string
 }
 
 // ParseGitHubWebhook parses a GitHub webhook payload using the go-github SDK.
@@ -164,6 +166,7 @@ func ParseGitHubWebhook(eventType string, payload []byte) (*GitHubEventData, err
 		data.Action = e.GetAction()
 		data.Sender = e.GetSender().GetLogin()
 		data.RequestedReviewer = e.GetRequestedReviewer().GetLogin()
+		data.RequestedTeam = e.GetRequestedTeam().GetSlug()
 		if pr := e.GetPullRequest(); pr != nil {
 			data.ID = fmt.Sprintf("%d", pr.GetNumber())
 			data.Title = pr.GetTitle()
@@ -312,6 +315,9 @@ func ParseGitHubWebhook(eventType string, payload []byte) (*GitHubEventData, err
 			}
 			if reviewer, ok := raw["requested_reviewer"].(map[string]interface{}); ok {
 				data.RequestedReviewer, _ = reviewer["login"].(string)
+			}
+			if team, ok := raw["requested_team"].(map[string]interface{}); ok {
+				data.RequestedTeam, _ = team["slug"].(string)
 			}
 			// Recover the pull request author so pullRequestAuthor matching
 			// works here too. Of the event types that carry a top-level
@@ -476,6 +482,10 @@ func matchesFilterWithoutFilePatterns(filter kelos.GitHubWebhookFilter, eventDat
 	}
 
 	if filter.RequestedReviewer != "" && filter.RequestedReviewer != eventData.RequestedReviewer {
+		return false
+	}
+
+	if filter.RequestedTeam != "" && filter.RequestedTeam != eventData.RequestedTeam {
 		return false
 	}
 

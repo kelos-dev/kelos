@@ -23005,7 +23005,7 @@ spec:
                           it. Unlike Filters, an entry here may omit Event, in which case it applies
                           to every subscribed event type.
 
-                          Only Action, Author, PullRequestAuthor, RequestedReviewer, Branch, and Tag
+                          Only Action, Author, PullRequestAuthor, RequestedReviewer, RequestedTeam, Branch, and Tag
                           are safe to use in a rule that omits Event: a value the event does not carry never
                           matches, so the rule does not reject the event. An event carrying no pull
                           request author, such as push or check_run, is therefore never rejected by
@@ -23177,6 +23177,13 @@ spec:
                                 review_requested or review_request_removed. Set Action to review_requested
                                 to match only new review requests.
                               maxLength: 64
+                              type: string
+                            requestedTeam:
+                              description: |-
+                                RequestedTeam matches the top-level requested_team.slug exactly and
+                                case-sensitively on pull_request and pull_request_target events.
+                                Set Action to review_requested to match only new team review requests.
+                              maxLength: 255
                               type: string
                             state:
                               description: State filters by issue/PR state ("open",
@@ -23351,6 +23358,13 @@ spec:
                                 to match only new review requests.
                               maxLength: 64
                               type: string
+                            requestedTeam:
+                              description: |-
+                                RequestedTeam matches the top-level requested_team.slug exactly and
+                                case-sensitively on pull_request and pull_request_target events.
+                                Set Action to review_requested to match only new team review requests.
+                              maxLength: 255
+                              type: string
                             state:
                               description: State filters by issue/PR state ("open",
                                 "closed").
@@ -23434,9 +23448,10 @@ spec:
                         (has(f.action) && size(f.action) > 0) || (has(f.author) &&
                         size(f.author) > 0) || (has(f.pullRequestAuthor) && size(f.pullRequestAuthor)
                         > 0) || (has(f.requestedReviewer) && size(f.requestedReviewer)
-                        > 0) || (has(f.branch) && size(f.branch) > 0) || (has(f.tag)
-                        && size(f.tag) > 0) || (has(f.state) && size(f.state) > 0)
-                        || (has(f.commentOn) && size(f.commentOn) > 0) || (has(f.conclusion)
+                        > 0) || (has(f.requestedTeam) && size(f.requestedTeam) > 0)
+                        || (has(f.branch) && size(f.branch) > 0) || (has(f.tag) &&
+                        size(f.tag) > 0) || (has(f.state) && size(f.state) > 0) ||
+                        (has(f.commentOn) && size(f.commentOn) > 0) || (has(f.conclusion)
                         && size(f.conclusion) > 0) || (has(f.checkName) && size(f.checkName)
                         > 0) || (has(f.bodyPattern) && size(f.bodyPattern) > 0) ||
                         (has(f.labels) && size(f.labels) > 0) || has(f.draft))'

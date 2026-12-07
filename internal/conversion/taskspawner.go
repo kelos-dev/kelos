@@ -257,7 +257,7 @@ func restorePreservedGitHubWebhookExcludeFilters(annotations map[string]string, 
 
 // validGitHubWebhookExcludeFilters reports whether restored exclusion rules can
 // be applied safely. It re-checks the constraints whose violation would make a
-// rule match more than it should: the list bound, the username lengths,
+// rule match more than it should: the list bound, the username and team slug lengths,
 // the rejected criteria, the at-least-one-criterion requirement, the event scope
 // on criteria that only apply to certain event types, and the enum values.
 //
@@ -296,6 +296,9 @@ func validGitHubWebhookExcludeFilter(filter v1alpha2.GitHubWebhookFilter) bool {
 		return false
 	}
 	if utf8.RuneCountInString(filter.RequestedReviewer) > v1alpha2.GitHubWebhookFilterRequestedReviewerMaxLength {
+		return false
+	}
+	if utf8.RuneCountInString(filter.RequestedTeam) > v1alpha2.GitHubWebhookFilterRequestedTeamMaxLength {
 		return false
 	}
 

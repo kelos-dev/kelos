@@ -2728,15 +2728,17 @@ var _ = Describe("TaskSpawner Controller", func() {
 			Expect(stored.Spec.When.GitHubWebhook.ExcludeFilters[0].PullRequestAuthor).To(Equal("dependabot[bot]"))
 			Expect(stored.Spec.When.GitHubWebhook.ExcludeFilters[0].Event).To(BeEmpty())
 
-			By("Accepting requestedReviewer in filters and unscoped exclusions")
+			By("Accepting user and team review requests in filters and unscoped exclusions")
 			reviewer := newSpawner(ns.Name, "requested-reviewer-valid", &kelos.GitHubWebhook{
 				Events: []string{"pull_request"},
-				Filters: []kelos.GitHubWebhookFilter{{
-					Event:             "pull_request",
-					Action:            "review_requested",
-					RequestedReviewer: "gunju-kim",
-				}},
-				ExcludeFilters: []kelos.GitHubWebhookFilter{{RequestedReviewer: "reviewer-bot"}},
+				Filters: []kelos.GitHubWebhookFilter{
+					{Event: "pull_request", Action: "review_requested", RequestedReviewer: "gunju-kim"},
+					{Event: "pull_request", Action: "review_requested", RequestedTeam: "platform-reviewers"},
+				},
+				ExcludeFilters: []kelos.GitHubWebhookFilter{
+					{RequestedReviewer: "reviewer-bot"},
+					{RequestedTeam: "release-team"},
+				},
 			})
 			Expect(k8sClient.Create(ctx, reviewer)).Should(Succeed())
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: reviewer.Name, Namespace: ns.Name}, stored)).Should(Succeed())

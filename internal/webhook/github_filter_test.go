@@ -3058,6 +3058,44 @@ func TestMatchesGitHubEvent_RequestedReviewer(t *testing.T) {
 	}
 }
 
+func TestMatchesGitHubEvent_RequestedTeam(t *testing.T) {
+	const team = "platform-reviewers"
+	for _, event := range []string{"pull_request", "pull_request_target"} {
+		accept := &kelos.GitHubWebhook{
+			Events:  []string{event},
+			Filters: []kelos.GitHubWebhookFilter{{Event: event, Action: "review_requested", RequestedTeam: team}},
+		}
+		exclude := &kelos.GitHubWebhook{
+			Events:         []string{event},
+			ExcludeFilters: []kelos.GitHubWebhookFilter{{RequestedTeam: team}},
+		}
+		for _, tt := range []struct {
+			name         string
+			payload      string
+			wantAccepted bool
+			wantExcluded bool
+		}{
+			{"matching slug", `{"action":"review_requested","requested_team":{"name":"Platform Reviewers","slug":"platform-reviewers"}}`, true, true},
+			{"removed request", `{"action":"review_request_removed","requested_team":{"slug":"platform-reviewers"}}`, false, true},
+			{"different slug", `{"action":"review_requested","requested_team":{"name":"platform-reviewers","slug":"platform-reviewers-bot"}}`, false, false},
+			{"different case", `{"action":"review_requested","requested_team":{"slug":"Platform-Reviewers"}}`, false, false},
+			{"individual request with team pending", `{"action":"review_requested","requested_reviewer":{"login":"platform-reviewers"},"pull_request":{"requested_teams":[{"slug":"platform-reviewers"}]}}`, false, false},
+			{"missing slug", `{"action":"review_requested","requested_team":{"name":"platform-reviewers"}}`, false, false},
+		} {
+			t.Run(event+"/"+tt.name, func(t *testing.T) {
+				got, err := parseAndMatch(t, accept, event, []byte(tt.payload))
+				if err != nil || got != tt.wantAccepted {
+					t.Errorf("accepting filter matched = %v, want %v, err = %v", got, tt.wantAccepted, err)
+				}
+				got, err = parseAndMatch(t, exclude, event, []byte(tt.payload))
+				if err != nil || got != !tt.wantExcluded {
+					t.Errorf("unscoped exclusion allowed event = %v, want %v, err = %v", got, !tt.wantExcluded, err)
+				}
+			})
+		}
+	}
+}
+
 func TestMatchesGitHubEvent_RequestedReviewerWithAction(t *testing.T) {
 	spawner := &kelos.GitHubWebhook{
 		Events: []string{"pull_request"},
@@ -3519,6 +3557,7 @@ func TestMatchesCriteria_TypeSpecificCriteriaSkippedOutsideTheirArm(t *testing.T
 		{"author", kelos.GitHubWebhookFilter{Author: "someone-else"}},
 		{"pullRequestAuthor", kelos.GitHubWebhookFilter{PullRequestAuthor: "bot-user"}},
 		{"requestedReviewer", kelos.GitHubWebhookFilter{RequestedReviewer: "gunju-kim"}},
+		{"requestedTeam", kelos.GitHubWebhookFilter{RequestedTeam: "platform-reviewers"}},
 		{"tag", kelos.GitHubWebhookFilter{Tag: "v1.0.0"}},
 	} {
 		t.Run(tt.name+" is safe unscoped", func(t *testing.T) {

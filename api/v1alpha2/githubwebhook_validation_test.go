@@ -234,6 +234,10 @@ func TestMirroredBoundsMatchMarkers(t *testing.T) {
 		fmt.Sprintf("+kubebuilder:validation:MaxLength=%d", GitHubWebhookFilterRequestedReviewerMaxLength)) {
 		t.Errorf("requestedReviewer has no MaxLength=%d marker", GitHubWebhookFilterRequestedReviewerMaxLength)
 	}
+	if !slices.Contains(markers["requestedTeam"],
+		fmt.Sprintf("+kubebuilder:validation:MaxLength=%d", GitHubWebhookFilterRequestedTeamMaxLength)) {
+		t.Errorf("requestedTeam has no MaxLength=%d marker", GitHubWebhookFilterRequestedTeamMaxLength)
+	}
 
 	for _, tc := range []struct {
 		field string

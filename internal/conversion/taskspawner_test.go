@@ -1416,6 +1416,7 @@ func TestTaskSpawnerConvert_GitHubWebhookExcludeFiltersRoundTrip(t *testing.T) {
 						{PullRequestAuthor: "bot-user"},
 						{Event: "pull_request", Action: "closed"},
 						{RequestedReviewer: "reviewer"},
+						{RequestedTeam: "platform-reviewers"},
 					},
 				},
 			},
@@ -1450,17 +1451,8 @@ func TestTaskSpawnerConvert_GitHubWebhookExcludeFiltersRoundTrip(t *testing.T) {
 		t.Fatal("expected githubWebhook config after up-conversion")
 	}
 	got := up.Spec.When.GitHubWebhook.ExcludeFilters
-	if len(got) != 3 {
-		t.Fatalf("restored %d exclude filters, want 3: %#v", len(got), got)
-	}
-	if got[0].PullRequestAuthor != "bot-user" || got[0].Event != "" {
-		t.Errorf("unscoped rule not restored intact: %#v", got[0])
-	}
-	if got[1].Event != "pull_request" || got[1].Action != "closed" {
-		t.Errorf("scoped rule not restored intact: %#v", got[1])
-	}
-	if got[2].RequestedReviewer != "reviewer" || got[2].Event != "" {
-		t.Errorf("requested reviewer rule not restored intact: %#v", got[2])
+	if want := src.Spec.When.GitHubWebhook.ExcludeFilters; !reflect.DeepEqual(got, want) {
+		t.Errorf("restored excludeFilters = %#v, want %#v", got, want)
 	}
 	if _, ok := up.Annotations[preservedGitHubWebhookExcludeFiltersAnnotation]; ok {
 		t.Error("preservation annotation not cleaned up after restore")
@@ -1515,6 +1507,7 @@ func TestTaskSpawnerToHub_OutOfSchemaExcludeFiltersAnnotationIgnored(t *testing.
 		{name: "more rules than MaxItems", annotation: string(tooMany)},
 		{name: "pull request author over MaxLength", annotation: string(overLongAuthor)},
 		{name: "requested reviewer over MaxLength", annotation: `[{"requestedReviewer":"` + strings.Repeat("a", v1alpha2.GitHubWebhookFilterRequestedReviewerMaxLength+1) + `"}]`},
+		{name: "requested team over MaxLength", annotation: `[{"requestedTeam":"` + strings.Repeat("a", v1alpha2.GitHubWebhookFilterRequestedTeamMaxLength+1) + `"}]`},
 		{name: "rule with no criteria would exclude everything", annotation: `[{}]`},
 		{name: "rule using unsupported filePatterns", annotation: `[{"filePatterns":{"include":["**/*.go"]}}]`},
 		{name: "not a JSON array", annotation: `{"pullRequestAuthor":"bot"}`},
@@ -1584,7 +1577,7 @@ func TestTaskSpawnerConvert_FilterCriteriaDropOnRoundTrip(t *testing.T) {
 				GitHubWebhook: &v1alpha2.GitHubWebhook{
 					Events: []string{"pull_request"},
 					Filters: []v1alpha2.GitHubWebhookFilter{
-						{Event: "pull_request", PullRequestAuthor: "bot-user", RequestedReviewer: "reviewer"},
+						{Event: "pull_request", PullRequestAuthor: "bot-user", RequestedReviewer: "reviewer", RequestedTeam: "platform-reviewers"},
 					},
 				},
 			},
@@ -1611,6 +1604,9 @@ func TestTaskSpawnerConvert_FilterCriteriaDropOnRoundTrip(t *testing.T) {
 	}
 	if filter.RequestedReviewer != "" {
 		t.Errorf("filter requestedReviewer = %q, want dropped", filter.RequestedReviewer)
+	}
+	if filter.RequestedTeam != "" {
+		t.Errorf("filter requestedTeam = %q, want dropped", filter.RequestedTeam)
 	}
 }
 

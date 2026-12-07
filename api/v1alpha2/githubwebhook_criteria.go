@@ -33,7 +33,7 @@ var (
 	// safe unscoped: a value the event does not carry never matches, so the
 	// criterion is usable in a rule that omits Event.
 	gitHubWebhookExcludeFilterSafeUnscopedCriteria = []string{
-		"action", "author", "pullRequestAuthor", "requestedReviewer", "branch", "tag",
+		"action", "author", "pullRequestAuthor", "requestedReviewer", "requestedTeam", "branch", "tag",
 	}
 
 	// event scoped: evaluated only inside their arm of the matcher's event
@@ -85,6 +85,8 @@ const (
 	// GitHubWebhookFilterRequestedReviewerMaxLength bounds a filter's
 	// requestedReviewer, in runes.
 	GitHubWebhookFilterRequestedReviewerMaxLength = 64
+	// GitHubWebhookFilterRequestedTeamMaxLength bounds a team slug, in runes.
+	GitHubWebhookFilterRequestedTeamMaxLength = 255
 )
 
 // GitHubWebhookExcludeFilterSafeUnscopedCriteria returns the criteria usable in

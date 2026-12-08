@@ -177,6 +177,7 @@ jobs:
             resources:
               requests: "cpu=100m,memory=128Mi"
           controller:
+            replicas: 2
             resources:
               requests:
                 cpu: 10m
@@ -212,6 +213,7 @@ jobs:
           webhookServer:
             gatewayServer:
               enabled: true
+              replicas: 2
               service:
                 type: NodePort
             resources:

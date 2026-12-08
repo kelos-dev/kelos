@@ -464,6 +464,13 @@ rules:
   - apiGroups:
       - kelos.dev
     resources:
+      - taskpipelines
+    verbs:
+      - create
+      - get
+  - apiGroups:
+      - kelos.dev
+    resources:
       - sessions
     verbs:
       - create

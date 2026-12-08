@@ -1857,17 +1857,27 @@ With `spec.pipelineTemplate`, each work item creates a
 [conditional stages](#conditional-stages) to let a first stage decide which
 later stage handles the request.
 
-- `pipelineTemplate` is supported only with the `slack` source. It is mutually
-  exclusive with `taskTemplate` and with `spec.credentials`; each stage sets its
-  own `worker` or `workerPoolRef`.
-- The TaskPipeline is named and deduplicated the way the Task would have been,
-  carries the `kelos.dev/taskspawner` label and the same Slack reporting
-  annotations, and is owned by the TaskSpawner. Stage Tasks inherit the Slack
-  reporting annotations, so every stage that runs posts its status and result
-  to the originating thread. Skipped stages post nothing.
-- The work item's string template variables (for Slack: `ID`, `Title`, `Body`,
-  `URL`, and `Kind`) are copied to `TaskPipeline.spec.params`, and stage
-  templates read them as `{{.Params.Body}}`.
+- `pipelineTemplate` is supported only with the `slack` and `webhook` (generic
+  webhook) sources. It is mutually exclusive with `taskTemplate` and with
+  `spec.credentials`; each stage sets its own `worker` or `workerPoolRef`.
+  Because `taskTemplate` is absent, `contextSources`, `nameTemplate`, and the
+  other `taskTemplate` fields are not available to pipeline spawners.
+- The TaskPipeline is named and deduplicated the way the Task would have been
+  by default, carries the `kelos.dev/taskspawner` label, and is owned by the
+  TaskSpawner. A name collision with a TaskPipeline the spawner does not own is
+  an error, not deduplication.
+- From the `slack` source, the TaskPipeline also carries the Slack reporting
+  annotations. Stage Tasks inherit them, so every stage that runs posts its
+  status and result to the originating thread. Skipped stages post nothing.
+  Pipelines from the `webhook` source do not report anywhere.
+- The work item's string template variables are copied to
+  `TaskPipeline.spec.params`, and stage templates read them as
+  `{{.Params.Body}}`. For Slack these are `ID`, `Title`, `Body`, `URL`, and
+  `Kind`. For the `webhook` source they are every `fieldMapping` key, the
+  `ID`, `Title`, `Body`, and `URL` aliases, and `Kind`; `.Payload` is not a
+  string and is not copied, so map each value a stage needs in `fieldMapping`.
+  `spec.params` holds at most 64 entries, so a `fieldMapping` that produces
+  more fails to create the TaskPipeline.
 - `status.activeTasks` and `spec.maxConcurrency` count active TaskPipelines.
 - Manual runs (`kelos run --from taskspawner/<name>` and the Console) do not
   support `pipelineTemplate` spawners and return an error.

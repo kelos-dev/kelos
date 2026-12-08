@@ -53351,8 +53351,8 @@ spec:
               pipelineTemplate:
                 description: |-
                   PipelineTemplate creates a TaskPipeline for each work item instead of a
-                  single Task. Supported only with the slack source, and mutually exclusive
-                  with taskTemplate and spec.credentials.
+                  single Task. Supported only with the slack and webhook sources, and
+                  mutually exclusive with taskTemplate and spec.credentials.
                 properties:
                   stages:
                     description: |-
@@ -76269,11 +76269,12 @@ spec:
                 || !has(self.taskTemplate.worker.credentials)))'
             - message: exactly one of taskTemplate or pipelineTemplate is required
               rule: has(self.taskTemplate) != has(self.pipelineTemplate)
-            - message: pipelineTemplate is supported only with the slack source
-              rule: '!has(self.pipelineTemplate) || (has(self.when.slack) && !has(self.when.githubIssues)
-                && !has(self.when.githubPullRequests) && !has(self.when.cron) && !has(self.when.jira)
-                && !has(self.when.githubWebhook) && !has(self.when.linearWebhook)
-                && !has(self.when.webhook))'
+            - message: pipelineTemplate is supported only with the slack or webhook
+                source
+              rule: '!has(self.pipelineTemplate) || ((has(self.when.slack) || has(self.when.webhook))
+                && !has(self.when.githubIssues) && !has(self.when.githubPullRequests)
+                && !has(self.when.cron) && !has(self.when.jira) && !has(self.when.githubWebhook)
+                && !has(self.when.linearWebhook))'
             - message: spec.credentials is not supported with pipelineTemplate
               rule: '!has(self.pipelineTemplate) || !has(self.credentials)'
           status:

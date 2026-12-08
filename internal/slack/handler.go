@@ -516,19 +516,13 @@ func (h *SlackHandler) createTaskPipeline(
 	pipeline := h.taskBuilder.BuildTaskPipeline(name, spawner.Namespace, spawner.Spec.PipelineTemplate, templateVars, spawnerRef)
 	setSlackReporting(pipeline, msg)
 
-	if err := h.client.Create(ctx, pipeline); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			existing := &kelos.TaskPipeline{}
-			if getErr := h.client.Get(ctx, client.ObjectKey{Namespace: pipeline.Namespace, Name: pipeline.Name}, existing); getErr != nil {
-				return fmt.Errorf("reading existing TaskPipeline %s after create conflict: %w", pipeline.Name, getErr)
-			}
-			if taskbuilder.ObjectBelongsToSpawner(existing, spawner.Name, spawner.UID) {
-				h.log.Info("TaskPipeline already exists for spawner, skipping", "taskPipeline", pipeline.Name)
-				return nil
-			}
-			return fmt.Errorf("TaskPipeline %s name collides with an existing TaskPipeline not owned by spawner %s", pipeline.Name, spawner.Name)
-		}
-		return fmt.Errorf("Creating TaskPipeline %s: %w", pipeline.Name, err)
+	created, err := taskbuilder.CreateSpawnedTaskPipeline(ctx, h.client, pipeline, spawner.Name, spawner.UID)
+	if err != nil {
+		return err
+	}
+	if !created {
+		h.log.Info("TaskPipeline already exists for spawner, skipping", "taskPipeline", pipeline.Name)
+		return nil
 	}
 
 	h.log.Info("Created task pipeline from Slack message", "taskPipeline", pipeline.Name, "spawner", spawner.Name)

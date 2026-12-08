@@ -1279,7 +1279,7 @@ type TaskSpawnerPipelineTemplate struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.taskTemplate) || has(self.taskTemplate.workerPoolRef) || (has(self.taskTemplate.worker) && (has(self.taskTemplate.worker.credentials) || has(self.credentials))) || (has(self.taskTemplate.type) && (has(self.taskTemplate.credentials) || has(self.credentials)))",message="inline task templates require taskTemplate credentials or spec.credentials"
 // +kubebuilder:validation:XValidation:rule="!has(self.credentials) || !has(self.taskTemplate) || (!has(self.taskTemplate.workerPoolRef) && !has(self.taskTemplate.credentials) && (!has(self.taskTemplate.worker) || !has(self.taskTemplate.worker.credentials)))",message="spec.credentials is mutually exclusive with taskTemplate credentials and workerPoolRef"
 // +kubebuilder:validation:XValidation:rule="has(self.taskTemplate) != has(self.pipelineTemplate)",message="exactly one of taskTemplate or pipelineTemplate is required"
-// +kubebuilder:validation:XValidation:rule="!has(self.pipelineTemplate) || (has(self.when.slack) && !has(self.when.githubIssues) && !has(self.when.githubPullRequests) && !has(self.when.cron) && !has(self.when.jira) && !has(self.when.githubWebhook) && !has(self.when.linearWebhook) && !has(self.when.webhook))",message="pipelineTemplate is supported only with the slack source"
+// +kubebuilder:validation:XValidation:rule="!has(self.pipelineTemplate) || ((has(self.when.slack) || has(self.when.webhook)) && !has(self.when.githubIssues) && !has(self.when.githubPullRequests) && !has(self.when.cron) && !has(self.when.jira) && !has(self.when.githubWebhook) && !has(self.when.linearWebhook))",message="pipelineTemplate is supported only with the slack or webhook source"
 // +kubebuilder:validation:XValidation:rule="!has(self.pipelineTemplate) || !has(self.credentials)",message="spec.credentials is not supported with pipelineTemplate"
 type TaskSpawnerSpec struct {
 	// When defines the conditions that trigger task spawning.
@@ -1294,8 +1294,8 @@ type TaskSpawnerSpec struct {
 	TaskTemplate TaskTemplate `json:"taskTemplate,omitzero"`
 
 	// PipelineTemplate creates a TaskPipeline for each work item instead of a
-	// single Task. Supported only with the slack source, and mutually exclusive
-	// with taskTemplate and spec.credentials.
+	// single Task. Supported only with the slack and webhook sources, and
+	// mutually exclusive with taskTemplate and spec.credentials.
 	// +optional
 	PipelineTemplate *TaskSpawnerPipelineTemplate `json:"pipelineTemplate,omitempty"`
 

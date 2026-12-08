@@ -2,12 +2,14 @@ package taskbuilder
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"strings"
 	"text/template"
 	"text/template/parse"
 	"unicode/utf8"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -324,6 +326,28 @@ func (tb *TaskBuilder) BuildTaskPipeline(
 		})
 	}
 	return pipeline
+}
+
+// CreateSpawnedTaskPipeline creates a TaskPipeline built by BuildTaskPipeline.
+// It returns true when the TaskPipeline was created. A name collision with a
+// TaskPipeline that belongs to the identified spawner is deduplication: it
+// returns false and no error. A collision with any other TaskPipeline is an
+// error.
+func CreateSpawnedTaskPipeline(ctx context.Context, cl client.Client, pipeline *kelos.TaskPipeline, spawnerName string, spawnerUID types.UID) (bool, error) {
+	if err := cl.Create(ctx, pipeline); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return false, fmt.Errorf("Creating TaskPipeline %s: %w", pipeline.Name, err)
+		}
+		existing := &kelos.TaskPipeline{}
+		if getErr := cl.Get(ctx, client.ObjectKey{Namespace: pipeline.Namespace, Name: pipeline.Name}, existing); getErr != nil {
+			return false, fmt.Errorf("reading existing TaskPipeline %s after create conflict: %w", pipeline.Name, getErr)
+		}
+		if ObjectBelongsToSpawner(existing, spawnerName, spawnerUID) {
+			return false, nil
+		}
+		return false, fmt.Errorf("TaskPipeline %s name collides with an existing TaskPipeline not owned by spawner %s", pipeline.Name, spawnerName)
+	}
+	return true, nil
 }
 
 // TaskBelongsToSpawner reports whether task was created by the identified

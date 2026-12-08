@@ -84,12 +84,29 @@ var _ = Describe("TaskSpawner pipelineTemplate validation", func() {
 		Expect(err.Error()).To(ContainSubstring("exactly one of taskTemplate or pipelineTemplate is required"))
 	})
 
-	It("rejects pipelineTemplate with a non-Slack source", func() {
+	It("accepts pipelineTemplate with the generic webhook source", func() {
+		spawner := pipelineSpawner("webhook-source")
+		spawner.Spec.When = kelos.When{GenericWebhook: &kelos.GenericWebhook{
+			Source:       "gong",
+			FieldMapping: map[string]string{"id": "$.callId"},
+		}}
+		Expect(k8sClient.Create(ctx, spawner, client.DryRunAll)).To(Succeed())
+	})
+
+	It("rejects pipelineTemplate with an unsupported source", func() {
 		spawner := pipelineSpawner("cron-source")
 		spawner.Spec.When = kelos.When{Cron: &kelos.Cron{Schedule: "0 * * * *"}}
 		err := k8sClient.Create(ctx, spawner, client.DryRunAll)
 		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("pipelineTemplate is supported only with the slack source"))
+		Expect(err.Error()).To(ContainSubstring("pipelineTemplate is supported only with the slack or webhook source"))
+	})
+
+	It("rejects pipelineTemplate with the githubWebhook source", func() {
+		spawner := pipelineSpawner("github-webhook-source")
+		spawner.Spec.When = kelos.When{GitHubWebhook: &kelos.GitHubWebhook{Events: []string{"issues"}}}
+		err := k8sClient.Create(ctx, spawner, client.DryRunAll)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("pipelineTemplate is supported only with the slack or webhook source"))
 	})
 
 	It("rejects pipelineTemplate with spec.credentials", func() {

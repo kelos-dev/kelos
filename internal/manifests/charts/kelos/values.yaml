@@ -45,6 +45,7 @@ codexAuthRefresher:
 
 controllerImage: ghcr.io/kelos-dev/kelos-controller
 ghproxy:
+  replicas: 1
   image: ghcr.io/kelos-dev/ghproxy
   allowedUpstreams: "https://api.github.com"
   cacheTTL: ""
@@ -57,6 +58,7 @@ geminiImage: ghcr.io/kelos-dev/gemini
 opencodeImage: ghcr.io/kelos-dev/opencode
 cursorImage: ghcr.io/kelos-dev/cursor
 spawner:
+  replicas: 1
   image: ghcr.io/kelos-dev/kelos-spawner
   resources:
     requests: ""
@@ -99,6 +101,7 @@ consoleServer:
       cpu: 10m
       memory: 64Mi
 controller:
+  replicas: 1
   resources:
     requests: {}
     limits: {}

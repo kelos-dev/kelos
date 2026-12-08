@@ -30,6 +30,7 @@ const (
 
 // DeploymentBuilder constructs Kubernetes Deployments for TaskSpawners.
 type DeploymentBuilder struct {
+	Replicas               int32
 	SpawnerImage           string
 	SpawnerImagePullPolicy corev1.PullPolicy
 	SpawnerResources       *corev1.ResourceRequirements
@@ -38,6 +39,7 @@ type DeploymentBuilder struct {
 // NewDeploymentBuilder creates a new DeploymentBuilder.
 func NewDeploymentBuilder() *DeploymentBuilder {
 	return &DeploymentBuilder{
+		Replicas:     DefaultServiceReplicas,
 		SpawnerImage: DefaultSpawnerImage,
 	}
 }
@@ -201,14 +203,15 @@ func (b *DeploymentBuilder) buildPodParts(ts *kelos.TaskSpawner, workspace *kelo
 // the workspace secret contains GitHub App credentials, which are injected as
 // env vars for in-process token generation.
 func (b *DeploymentBuilder) Build(ts *kelos.TaskSpawner, workspace *kelos.WorkspaceSpec, isGitHubApp bool) *appsv1.Deployment {
-	replicas := int32(1)
+	replicas := b.Replicas
 	p := b.buildPodParts(ts, workspace, isGitHubApp)
 
 	spawnerContainer := corev1.Container{
 		Name:            "spawner",
+		ReadinessProbe:  tcpReadinessProbe("metrics"),
 		Image:           b.SpawnerImage,
 		ImagePullPolicy: b.SpawnerImagePullPolicy,
-		Args:            p.args,
+		Args:            append(p.args, "--leader-election-id="+spawnerElectionName(ts)),
 		Env:             p.envVars,
 		Ports: []corev1.ContainerPort{
 			{
@@ -238,9 +241,10 @@ func (b *DeploymentBuilder) Build(ts *kelos.TaskSpawner, workspace *kelos.Worksp
 					Labels: p.labels,
 				},
 				Spec: corev1.PodSpec{
-					ServiceAccountName: SpawnerServiceAccount,
-					RestartPolicy:      corev1.RestartPolicyAlways,
-					Containers:         []corev1.Container{spawnerContainer},
+					TopologySpreadConstraints: nodeSpread(p.labels),
+					ServiceAccountName:        SpawnerServiceAccount,
+					RestartPolicy:             corev1.RestartPolicyAlways,
+					Containers:                []corev1.Container{spawnerContainer},
 				},
 			},
 		},

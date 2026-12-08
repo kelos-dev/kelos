@@ -26,6 +26,7 @@ const (
 
 // WorkspaceGHProxyBuilder constructs Services and Deployments for workspace-scoped ghproxy instances.
 type WorkspaceGHProxyBuilder struct {
+	Replicas               int32
 	GHProxyImage           string
 	GHProxyImagePullPolicy corev1.PullPolicy
 	GHProxyResources       *corev1.ResourceRequirements
@@ -35,6 +36,7 @@ type WorkspaceGHProxyBuilder struct {
 // NewWorkspaceGHProxyBuilder creates a new WorkspaceGHProxyBuilder.
 func NewWorkspaceGHProxyBuilder() *WorkspaceGHProxyBuilder {
 	return &WorkspaceGHProxyBuilder{
+		Replicas:     DefaultServiceReplicas,
 		GHProxyImage: DefaultGHProxyImage,
 	}
 }
@@ -163,6 +165,7 @@ func (b *WorkspaceGHProxyBuilder) BuildDeployment(workspace *kelos.Workspace, is
 
 	container := corev1.Container{
 		Name:            "ghproxy",
+		ReadinessProbe:  tcpReadinessProbe("http"),
 		Image:           b.GHProxyImage,
 		ImagePullPolicy: b.GHProxyImagePullPolicy,
 		Args:            args,
@@ -190,7 +193,7 @@ func (b *WorkspaceGHProxyBuilder) BuildDeployment(workspace *kelos.Workspace, is
 		container.Resources = *b.GHProxyResources
 	}
 
-	replicas := int32(1)
+	replicas := b.Replicas
 	return &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      WorkspaceGHProxyName(workspace.Name),
@@ -207,6 +210,7 @@ func (b *WorkspaceGHProxyBuilder) BuildDeployment(workspace *kelos.Workspace, is
 					Labels: labels,
 				},
 				Spec: corev1.PodSpec{
+					TopologySpreadConstraints: nodeSpread(labels),
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot: ptrTo(true),
 					},

@@ -19,6 +19,40 @@ for the current recommended installation method.
 `kelos install` checks for cert-manager and fails fast with this guidance if it
 is missing.
 
+## High availability
+
+Each service defaults to one replica. To enable a standby controller and
+polling spawner, and a second pod for each workspace GitHub proxy, install with:
+
+```bash
+kelos install --set controller.replicas=2,spawner.replicas=2,ghproxy.replicas=2
+```
+
+The same values work with Helm. Choose replica counts independently. For
+optional services you enable, set `consoleServer.replicas`, `slackServer.replicas`,
+`webhookServer.gatewayServer.replicas`, or the relevant
+`webhookServer.sources.<source>.replicas` to two for redundancy.
+
+All ready controller replicas serve conversion and admission webhooks. One
+holds the `kelos-controller-leader-election` Lease and reconciles resources.
+If the leader fails, reconciliation pauses until another pod acquires the
+Lease. Running task Jobs continue under Kubernetes supervision.
+
+Each polling TaskSpawner elects one pod to discover work and report status.
+Upgrading a polling spawner that has no leader election briefly pauses polling
+while its pods terminate. Suspending a spawner scales it to zero. Cron
+triggers use one-shot Jobs. Slack elects one listener, and the GitHub and
+gateway webhook servers elect one reporter per Deployment while all replicas
+accept deliveries.
+
+Node-failure tolerance requires ready replicas on different nodes. Kubernetes
+prefers to spread replicas across hostnames and can place them together when
+placement is constrained. Each service Deployment has a disruption budget
+allowing one unavailable pod during voluntary evictions.
+The Kubernetes API, storage for persistent sessions, and external event
+providers have their own availability requirements. A session still runs on a
+single pod, and clients must reconnect when a serving pod disappears.
+
 ## Release Namespace
 
 The chart installs every namespaced resource, including the controller

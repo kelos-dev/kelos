@@ -1125,7 +1125,7 @@ func TestUpdateDeployment_SuspendScalesDown(t *testing.T) {
 		},
 	}
 
-	// Build a deployment with replicas=1 (running state)
+	// Start with the default running replica count.
 	deploy := builder.Build(ts, nil, false)
 	if deploy.Spec.Replicas == nil || *deploy.Spec.Replicas != 1 {
 		t.Fatalf("expected initial Replicas=1, got %v", deploy.Spec.Replicas)
@@ -1207,19 +1207,19 @@ func TestUpdateDeployment_ResumeScalesUp(t *testing.T) {
 		DeploymentBuilder: builder,
 	}
 
-	// Call updateDeployment with desiredReplicas=1 (resumed)
+	// Call updateDeployment with desiredReplicas=2 (resumed)
 	ctx := context.Background()
-	if err := r.updateDeployment(ctx, ts, deploy, nil, false, 1); err != nil {
+	if err := r.updateDeployment(ctx, ts, deploy, nil, false, 2); err != nil {
 		t.Fatalf("updateDeployment error: %v", err)
 	}
 
-	// Verify the deployment was updated to 1 replica
+	// Verify the deployment was updated to 2 replicas
 	var updated appsv1.Deployment
 	if err := cl.Get(ctx, client.ObjectKeyFromObject(deploy), &updated); err != nil {
 		t.Fatalf("getting deployment: %v", err)
 	}
-	if updated.Spec.Replicas == nil || *updated.Spec.Replicas != 1 {
-		t.Errorf("expected Replicas=1 after resume, got %v", updated.Spec.Replicas)
+	if updated.Spec.Replicas == nil || *updated.Spec.Replicas != 2 {
+		t.Errorf("expected Replicas=2 after resume, got %v", updated.Spec.Replicas)
 	}
 }
 
@@ -1241,7 +1241,7 @@ func TestUpdateDeployment_NoUpdateWhenReplicasMatch(t *testing.T) {
 		},
 	}
 
-	// Build a deployment with replicas=1
+	builder.Replicas = 2
 	deploy := builder.Build(ts, nil, false)
 
 	scheme := runtime.NewScheme()
@@ -1261,19 +1261,19 @@ func TestUpdateDeployment_NoUpdateWhenReplicasMatch(t *testing.T) {
 		DeploymentBuilder: builder,
 	}
 
-	// Call updateDeployment with desiredReplicas=1 (no change needed)
+	// Call updateDeployment with desiredReplicas=2 (no change needed)
 	ctx := context.Background()
-	if err := r.updateDeployment(ctx, ts, deploy, nil, false, 1); err != nil {
+	if err := r.updateDeployment(ctx, ts, deploy, nil, false, 2); err != nil {
 		t.Fatalf("updateDeployment error: %v", err)
 	}
 
-	// Verify the deployment still has 1 replica (no unnecessary update)
+	// Verify the deployment still has 2 replicas (no unnecessary update)
 	var updated appsv1.Deployment
 	if err := cl.Get(ctx, client.ObjectKeyFromObject(deploy), &updated); err != nil {
 		t.Fatalf("getting deployment: %v", err)
 	}
-	if updated.Spec.Replicas == nil || *updated.Spec.Replicas != 1 {
-		t.Errorf("expected Replicas=1 (unchanged), got %v", updated.Spec.Replicas)
+	if updated.Spec.Replicas == nil || *updated.Spec.Replicas != 2 {
+		t.Errorf("expected Replicas=2 (unchanged), got %v", updated.Spec.Replicas)
 	}
 }
 
@@ -3092,6 +3092,8 @@ func TestReconcileDeployment_DeletesDeploymentWithOldSelectorLabels(t *testing.T
 		},
 	}
 
+	oldDeploy.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(ts, kelos.GroupVersion.WithKind("TaskSpawner"))}
+
 	cl := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithObjects(ts, oldDeploy).
@@ -3111,7 +3113,12 @@ func TestReconcileDeployment_DeletesDeploymentWithOldSelectorLabels(t *testing.T
 		t.Fatalf("reconcileDeployment error: %v", err)
 	}
 
-	// Verify a new Deployment was created with kelos.dev/* labels.
+	if err := cl.Get(ctx, req.NamespacedName, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("polling deployment must drain before replacement, got %v", err)
+	}
+	if _, err := r.reconcileDeployment(ctx, req, ts, false); err != nil {
+		t.Fatalf("reconciling after drain: %v", err)
+	}
 	var deploy appsv1.Deployment
 	if err := cl.Get(ctx, types.NamespacedName{Name: "my-spawner", Namespace: "default"}, &deploy); err != nil {
 		t.Fatalf("expected Deployment to be recreated, got error: %v", err)
@@ -3144,8 +3151,8 @@ func TestReconcileDeployment_KeepsDeploymentWithNewLabels(t *testing.T) {
 		},
 	}
 
-	// A Deployment that already has the new kelos.dev/* labels.
 	deploy := builder.Build(ts, nil, false)
+	deploy.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(ts, kelos.GroupVersion.WithKind("TaskSpawner"))}
 
 	cl := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -3174,4 +3181,5 @@ func TestReconcileDeployment_KeepsDeploymentWithNewLabels(t *testing.T) {
 	if _, ok := updated.Spec.Selector.MatchLabels["kelos.dev/component"]; !ok {
 		t.Errorf("expected kelos.dev/component label in selector")
 	}
+	requireDeploymentDisruptionBudget(t, cl, &updated)
 }

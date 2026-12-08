@@ -4,17 +4,21 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/distribution/reference"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -86,6 +90,8 @@ func main() {
 	var openCodeImagePullPolicy string
 	var cursorImage string
 	var cursorImagePullPolicy string
+	var spawnerReplicas int
+	var ghproxyReplicas int
 	var spawnerImage string
 	var spawnerImagePullPolicy string
 	var spawnerResourceRequests string
@@ -121,6 +127,8 @@ func main() {
 	flag.StringVar(&openCodeImagePullPolicy, "opencode-image-pull-policy", "", "The image pull policy for OpenCode agent containers (e.g., Always, Never, IfNotPresent).")
 	flag.StringVar(&cursorImage, "cursor-image", controller.CursorImageRepository, "The image repository or tagged image to use for Cursor CLI agent containers.")
 	flag.StringVar(&cursorImagePullPolicy, "cursor-image-pull-policy", "", "The image pull policy for Cursor CLI agent containers (e.g., Always, Never, IfNotPresent).")
+	flag.IntVar(&spawnerReplicas, "spawner-replicas", controller.DefaultServiceReplicas, "Number of pods per spawner Deployment.")
+	flag.IntVar(&ghproxyReplicas, "ghproxy-replicas", controller.DefaultServiceReplicas, "Number of pods per ghproxy Deployment.")
 	flag.StringVar(&spawnerImage, "spawner-image", controller.SpawnerImageRepository, "The image repository or tagged image to use for spawner Deployments.")
 	flag.StringVar(&spawnerImagePullPolicy, "spawner-image-pull-policy", "", "The image pull policy for spawner Deployments (e.g., Always, Never, IfNotPresent).")
 	flag.StringVar(&spawnerResourceRequests, "spawner-resource-requests", "", "Resource requests for spawner containers as comma-separated name=value pairs (e.g., cpu=250m,memory=512Mi).")
@@ -174,6 +182,14 @@ func main() {
 		*imageFlag.value = resolved
 	}
 
+	if spawnerReplicas < 1 || spawnerReplicas > math.MaxInt32 {
+		fmt.Fprintln(os.Stderr, "Error: --spawner-replicas must be a positive int32")
+		os.Exit(1)
+	}
+	if ghproxyReplicas < 1 || ghproxyReplicas > math.MaxInt32 {
+		fmt.Fprintln(os.Stderr, "Error: --ghproxy-replicas must be a positive int32")
+		os.Exit(1)
+	}
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(opts)))
 
 	// Parse resource flags.
@@ -246,6 +262,10 @@ func main() {
 		os.Exit(0)
 	}
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+		// Node heartbeats also use Leases. Cache only the locks Kelos reconciles.
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&coordinationv1.Lease{}: {Label: labels.SelectorFromSet(labels.Set{"kelos.dev/component": "spawner"})},
+		}},
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
 		HealthProbeBindAddress: probeAddr,
@@ -314,10 +334,12 @@ func main() {
 	}
 
 	deploymentBuilder := controller.NewDeploymentBuilder()
+	deploymentBuilder.Replicas = int32(spawnerReplicas)
 	deploymentBuilder.SpawnerImage = spawnerImage
 	deploymentBuilder.SpawnerImagePullPolicy = corev1.PullPolicy(spawnerImagePullPolicy)
 	deploymentBuilder.SpawnerResources = spawnerResources
 	workspaceProxyBuilder := controller.NewWorkspaceGHProxyBuilder()
+	workspaceProxyBuilder.Replicas = int32(ghproxyReplicas)
 	workspaceProxyBuilder.GHProxyImage = ghProxyImage
 	workspaceProxyBuilder.GHProxyImagePullPolicy = corev1.PullPolicy(ghProxyImagePullPolicy)
 	workspaceProxyBuilder.GHProxyResources = ghProxyResources
@@ -419,7 +441,7 @@ func main() {
 		setupLog.Error(err, "unable to set up health check")
 		os.Exit(1)
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+	if err := mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker()); err != nil {
 		setupLog.Error(err, "unable to set up ready check")
 		os.Exit(1)
 	}

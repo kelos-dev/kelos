@@ -117,11 +117,7 @@ func TestIsWebhookBased(t *testing.T) {
 }
 
 func TestReconcileDeploymentResolvesEffectiveWorkspace(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, kelos.AddToScheme(scheme))
-	require.NoError(t, appsv1.AddToScheme(scheme))
-	require.NoError(t, batchv1.AddToScheme(scheme))
-	require.NoError(t, corev1.AddToScheme(scheme))
+	scheme := newTestScheme()
 
 	tests := []struct {
 		name     string

@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -22,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -49,6 +52,8 @@ type TaskSpawnerReconciler struct {
 // +kubebuilder:rbac:groups=kelos.dev,resources=workspaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kelos.dev,resources=workerpools,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create
@@ -299,19 +304,21 @@ func (r *TaskSpawnerReconciler) reconcileDeployment(ctx context.Context, req ctr
 		}
 	}
 
-	// FIXME: Remove this migration block after a couple of releases.
-	// Delete Deployments with old app.kubernetes.io/* selector labels so they
-	// get recreated with the new kelos.dev/* labels. spec.selector.matchLabels
-	// is immutable, so an in-place update is not possible.
+	// Drain pollers that run without a Lease before starting elected replicas.
 	if deployExists {
-		if _, ok := deploy.Spec.Selector.MatchLabels["app.kubernetes.io/component"]; ok {
-			logger.Info("Deleting Deployment with stale app.kubernetes.io/* selector labels for migration", "deployment", deploy.Name)
-			if err := r.Delete(ctx, &deploy); err != nil && !apierrors.IsNotFound(err) {
-				logger.Error(err, "Unable to delete Deployment with stale selector labels", "deployment", deploy.Name)
-				return ctrl.Result{}, err
+		if !metav1.IsControlledBy(&deploy, ts) {
+			return ctrl.Result{}, fmt.Errorf("Deployment %s is not owned by TaskSpawner %s", deploy.Name, ts.Name)
+		}
+		if !deploy.DeletionTimestamp.IsZero() {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		if len(deploy.Spec.Template.Spec.Containers) > 0 && !slices.Contains(deploy.Spec.Template.Spec.Containers[0].Args, "--leader-election-id="+spawnerElectionName(ts)) {
+			if err := r.Delete(ctx, &deploy, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
+				return ctrl.Result{}, client.IgnoreNotFound(err)
 			}
-			r.recordEvent(ts, corev1.EventTypeNormal, "DeploymentMigrated", "Deleted Deployment %s with old app.kubernetes.io/* labels; it will be recreated with kelos.dev/* labels", deploy.Name)
-			deployExists = false
+			logger.Info("Draining polling Deployment for leader election", "deployment", deploy.Name)
+			r.recordEvent(ts, corev1.EventTypeNormal, "DeploymentDraining", "Draining polling Deployment %s for leader election", deploy.Name)
+			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
 	}
 
@@ -351,9 +358,13 @@ func (r *TaskSpawnerReconciler) reconcileDeployment(ctx context.Context, req ctr
 	}
 
 	// Determine desired replica count based on suspend state
-	desiredReplicas := int32(1)
+	desiredReplicas := r.DeploymentBuilder.Replicas
 	if isSuspended {
 		desiredReplicas = 0
+	}
+
+	if err := r.ensureSpawnerElection(ctx, ts); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// Create Deployment if it doesn't exist
@@ -364,6 +375,10 @@ func (r *TaskSpawnerReconciler) reconcileDeployment(ctx context.Context, req ctr
 	// Update Deployment if spec changed
 	if err := r.updateDeployment(ctx, buildTS, &deploy, workspace, isGitHubApp, desiredReplicas); err != nil {
 		logger.Error(err, "unable to update Deployment")
+		return ctrl.Result{}, err
+	}
+
+	if err := ensureDisruptionBudget(ctx, r.Client, r.Scheme, &deploy); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -571,6 +586,10 @@ func (r *TaskSpawnerReconciler) updateDeployment(ctx context.Context, ts *kelos.
 	desired := r.DeploymentBuilder.Build(ts, workspace, isGitHubApp)
 
 	needsUpdate := false
+	if !reflect.DeepEqual(deploy.Spec.Template.Spec.TopologySpreadConstraints, desired.Spec.Template.Spec.TopologySpreadConstraints) {
+		deploy.Spec.Template.Spec.TopologySpreadConstraints = desired.Spec.Template.Spec.TopologySpreadConstraints
+		needsUpdate = true
+	}
 
 	// Compare main container spec (image, args, env, volumeMounts)
 	if len(deploy.Spec.Template.Spec.Containers) > 0 {
@@ -582,12 +601,14 @@ func (r *TaskSpawnerReconciler) updateDeployment(ctx context.Context, ts *kelos.
 			!equalEnvVars(current.Env, target.Env) ||
 			!reflect.DeepEqual(current.VolumeMounts, target.VolumeMounts) ||
 			!reflect.DeepEqual(current.Ports, target.Ports) ||
+			!reflect.DeepEqual(current.ReadinessProbe, target.ReadinessProbe) ||
 			!resourceRequirementsEqual(current.Resources, target.Resources) {
 			deploy.Spec.Template.Spec.Containers[0].Image = target.Image
 			deploy.Spec.Template.Spec.Containers[0].Args = target.Args
 			deploy.Spec.Template.Spec.Containers[0].Env = target.Env
 			deploy.Spec.Template.Spec.Containers[0].VolumeMounts = target.VolumeMounts
 			deploy.Spec.Template.Spec.Containers[0].Ports = target.Ports
+			deploy.Spec.Template.Spec.Containers[0].ReadinessProbe = target.ReadinessProbe
 			deploy.Spec.Template.Spec.Containers[0].Resources = target.Resources
 			needsUpdate = true
 		}
@@ -860,6 +881,9 @@ func (r *TaskSpawnerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&kelos.TaskSpawner{}).
 		Owns(&appsv1.Deployment{}).
+		Owns(&rbacv1.Role{}).
+		Owns(&rbacv1.RoleBinding{}).
+		Owns(&coordinationv1.Lease{}, builder.WithPredicates(predicate.Funcs{UpdateFunc: func(event.UpdateEvent) bool { return false }})).
 		Owns(&batchv1.CronJob{}).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.findTaskSpawnersForSecret)).
 		Watches(&kelos.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.findTaskSpawnersForWorkspace)).

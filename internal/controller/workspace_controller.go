@@ -160,13 +160,17 @@ func (r *WorkspaceReconciler) reconcileDeployment(ctx context.Context, workspace
 			return err
 		}
 		r.recordEvent(workspace, corev1.EventTypeNormal, "WorkspaceProxyDeploymentCreated", "Created workspace ghproxy Deployment %s", desired.Name)
-		return nil
+		return ensureDisruptionBudget(ctx, r.Client, r.Scheme, desired)
 	}
 	if err != nil {
 		return err
 	}
 
 	needsUpdate := false
+	if !reflect.DeepEqual(current.Spec.Template.Spec.TopologySpreadConstraints, desired.Spec.Template.Spec.TopologySpreadConstraints) {
+		current.Spec.Template.Spec.TopologySpreadConstraints = desired.Spec.Template.Spec.TopologySpreadConstraints
+		needsUpdate = true
+	}
 	if !reflect.DeepEqual(current.Labels, desired.Labels) {
 		current.Labels = desired.Labels
 		needsUpdate = true
@@ -194,14 +198,14 @@ func (r *WorkspaceReconciler) reconcileDeployment(ctx context.Context, workspace
 	}
 
 	if !needsUpdate {
-		return nil
+		return ensureDisruptionBudget(ctx, r.Client, r.Scheme, &current)
 	}
 
 	if err := r.Update(ctx, &current); err != nil {
 		return err
 	}
 	r.recordEvent(workspace, corev1.EventTypeNormal, "WorkspaceProxyDeploymentUpdated", "Updated workspace ghproxy Deployment %s", desired.Name)
-	return nil
+	return ensureDisruptionBudget(ctx, r.Client, r.Scheme, &current)
 }
 
 func (r *WorkspaceReconciler) recordEvent(obj runtime.Object, eventType, reason, messageFmt string, args ...interface{}) {

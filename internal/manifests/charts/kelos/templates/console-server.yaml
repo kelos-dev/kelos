@@ -29,6 +29,7 @@ data:
   oauth2-proxy.yaml: |
     {{- include "kelos.console.proxyConfig" . | nindent 4 }}
 {{- end }}
+{{ include "kelos.disruptionBudget" (dict "namespace" .Release.Namespace "name" "kelos-console-server" "component" "console-server") }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -54,6 +55,7 @@ spec:
         app.kubernetes.io/name: kelos
         app.kubernetes.io/component: console-server
     spec:
+      {{- include "kelos.nodeSpread" "console-server" | nindent 6 }}
       serviceAccountName: kelos-console-server
       {{- if $proxyMode }}
       automountServiceAccountToken: false

@@ -221,7 +221,8 @@ TaskPipeline is available only in `kelos.dev/v1alpha2`.
 | `spec.stages[].taskTemplate.prompt` | Go template rendered into each stage Task's prompt | Yes |
 | `spec.stages[].taskTemplate.branch` | Optional Go template rendered into each stage Task's branch. Not supported with workerPoolRef | No |
 | `spec.stages[].taskTemplate.concurrency.group` | Go template rendered into each stage Task's `Task.spec.concurrency.group`, using the same data as `branch`. A group that renders empty or longer than 256 characters fails the stage. Not supported with workerPoolRef | No |
-| `spec.stages[].matrix.items` | Ordered value maps (1–256). Each item contains 1–16 string values, creates one Task, and defines the same keys as every other item | Yes when matrix is set |
+| `spec.stages[].matrix.items` | Ordered value maps (1–256). Each item contains 1–16 string values, creates one Task, and defines the same keys as every other item | Exactly one of items or itemsFrom when matrix is set |
+| `spec.stages[].matrix.itemsFrom` | Go template rendered with `.Params` and `.Stages` when the stage would start; the result must be a JSON array of items with the same limits as `items`. See [Dynamic Matrix](#dynamic-matrix) | Exactly one of items or itemsFrom when matrix is set |
 | `spec.params` | String values (up to 64) exposed to stage templates as `.Params`. Set from the work item by a TaskSpawner with `pipelineTemplate`. Immutable after creation | No |
 | `spec.stages[].when` | When expressions (0–8) that must all be met for the stage to run. See [Conditional Stages](#conditional-stages) | No |
 | `spec.stages[].when[].input` | Go template rendered with `.Params` and `.Stages`; surrounding whitespace is trimmed before comparison | Yes |
@@ -393,8 +394,44 @@ spec:
 Any value listed in a stage's when expressions can be selected by the agent, so treat
 every conditional stage as reachable by any request the selecting stage reads.
 
+### Dynamic Matrix
+
+A matrix with `itemsFrom` takes its items from earlier stages' results instead
+of listing them in the spec. When the stage would otherwise start, after its
+when expressions are met, Kelos renders `itemsFrom` with `.Params` and
+`.Stages` (`.Matrix` is not available), trims surrounding whitespace, and
+parses the text as a JSON array of objects whose values are all strings, for
+example `[{"service": "api"}, {"service": "web"}]`. The array has the same
+limits as `items`: at most 256 objects, 1–16 keys in each, and the same keys in
+every object. Each object creates one Task in array order, and its keys are
+available as `.Matrix` in the stage's templates and to later stages through
+`.Stages.<stage>[].Matrix`, the same as static items.
+
+- An empty array `[]` makes the stage `Skipped`, the same as unmet when
+  expressions.
+- Text that is not valid JSON, is not an array of objects, has a value that is
+  not a string, or breaks a limit fails the stage and the pipeline, and the
+  `Succeeded` condition names the problem. A template that cannot be rendered
+  fails the stage after the same output-capture grace period that applies to
+  prompts. No Task is created from an invalid result.
+- Until the stage starts, its status reports `Total: 0`.
+
+Agents usually return a list through `results.response`, so prompt the listing
+stage to reply with only the JSON array and decode it with `b64dec`:
+
+```yaml
+- name: review
+  matrix:
+    itemsFrom: '{{index .Stages "list" 0 "Results" "response" | b64dec}}'
+  taskTemplate:
+    workerPoolRef:
+      name: reviewers
+    prompt: "Review {{.Matrix.service}}"
+```
+
 `status.stageStatuses` reports expected, active, successful, and failed Task
-counts for each stage, and `Skipped` for stages whose when expressions were not met. Child Task names, outputs, and structured results remain
+counts for each stage, and `Skipped` for stages whose when expressions were not
+met or whose `itemsFrom` rendered an empty array. Child Task names, outputs, and structured results remain
 on the owned Task resources and are not copied into TaskPipeline status. The
 `Succeeded` condition reports pipeline progress and failure details. Any failed
 child Task prevents later stages from starting. Child Tasks that are already

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -32,7 +33,9 @@ const (
 	taskPipelineStageLabel = "kelos.dev/taskpipeline-stage"
 	taskPipelineIndexLabel = "kelos.dev/taskpipeline-index"
 	maxPipelineStageTasks  = 256
-	pipelineCollisionWait  = 2 * time.Second
+	// maxPipelineMatrixItemKeys matches PipelineMatrix.items' MaxProperties.
+	maxPipelineMatrixItemKeys = 16
+	pipelineCollisionWait     = 2 * time.Second
 
 	// Slack reporting keys a TaskPipeline passes to its stage Tasks so the
 	// Slack reporter answers in the thread that started the pipeline. They
@@ -88,9 +91,9 @@ func (r *TaskPipelineReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	skipped := skippedPipelineStages(&pipeline)
-	stageStatuses := summarizePipelineStages(&pipeline, tasksByStage, skipped, nil)
-	hasFailure := firstPipelineFailure(stageStatuses, tasksByStage, nil) != ""
-	stageErrors := make(map[string]string)
+	stageItems, stageErrors := startedPipelineStageItems(&pipeline, tasksByStage)
+	stageStatuses := summarizePipelineStages(&pipeline, tasksByStage, stageItems, skipped, stageErrors)
+	hasFailure := firstPipelineFailure(stageStatuses, tasksByStage, stageErrors) != ""
 	var requeueAfter time.Duration
 
 	if !hasFailure {
@@ -106,7 +109,7 @@ func (r *TaskPipelineReconciler) Reconcile(ctx context.Context, req ctrl.Request
 				continue
 			}
 			if len(stage.When) > 0 && len(tasksByStage[stage.Name]) == 0 {
-				met, whenErr := pipelineStageWhenMet(&pipeline, stage, tasksByStage)
+				met, whenErr := pipelineStageWhenMet(&pipeline, stage, tasksByStage, stageItems)
 				if whenErr != nil {
 					if wait := pipelineResultRetryAfter(&pipeline, i, tasksByStage, time.Now()); wait > 0 {
 						requeueAfter = minimumPositiveDuration(requeueAfter, wait)
@@ -122,14 +125,32 @@ func (r *TaskPipelineReconciler) Reconcile(ctx context.Context, req ctrl.Request
 				}
 			}
 
-			matrixItems, _ := pipelineMatrixItems(stage.Matrix)
+			matrixItems, resolved := stageItems[stage.Name]
+			if !resolved {
+				items, itemsErr := resolvePipelineMatrixItemsFrom(&pipeline, stage, tasksByStage, stageItems)
+				if itemsErr != nil {
+					if wait := pipelineResultRetryAfter(&pipeline, i, tasksByStage, time.Now()); wait > 0 {
+						requeueAfter = minimumPositiveDuration(requeueAfter, wait)
+						break
+					}
+					stageErrors[stage.Name] = itemsErr.Error()
+					break
+				}
+				if len(items) == 0 {
+					logger.Info("Skipped pipeline stage with an empty matrix", "taskPipeline", pipeline.Name, "stage", stage.Name)
+					skipped[stage.Name] = true
+					continue
+				}
+				stageItems[stage.Name] = items
+				matrixItems = items
+			}
 			existing := pipelineTasksByIndex(tasksByStage[stage.Name])
 			for index, matrix := range matrixItems {
 				if _, ok := existing[index]; ok {
 					continue
 				}
 
-				task, buildErr := buildPipelineTask(&pipeline, stage, index, len(matrixItems), matrix, tasksByStage)
+				task, buildErr := buildPipelineTask(&pipeline, stage, index, len(matrixItems), matrix, tasksByStage, stageItems)
 				if buildErr != nil {
 					if wait := pipelineResultRetryAfter(&pipeline, i, tasksByStage, time.Now()); wait > 0 {
 						requeueAfter = minimumPositiveDuration(requeueAfter, wait)
@@ -178,7 +199,7 @@ func (r *TaskPipelineReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 	}
 
-	stageStatuses = summarizePipelineStages(&pipeline, tasksByStage, skipped, stageErrors)
+	stageStatuses = summarizePipelineStages(&pipeline, tasksByStage, stageItems, skipped, stageErrors)
 	failure := firstPipelineFailure(stageStatuses, tasksByStage, stageErrors)
 	if err := r.updateTaskPipelineStatus(ctx, &pipeline, stageStatuses, failure); err != nil {
 		return ctrl.Result{}, err
@@ -245,8 +266,14 @@ func validateTaskPipeline(pipeline *kelos.TaskPipeline) error {
 		}
 		stageNames[stage.Name] = struct{}{}
 
-		_, err := pipelineMatrixItems(stage.Matrix)
-		if err != nil {
+		if pipelineMatrixIsDynamic(stage.Matrix) {
+			if len(stage.Matrix.Items) > 0 {
+				return fmt.Errorf("stage %q: matrix must set exactly one of items or itemsFrom", stage.Name)
+			}
+			if err := parsePipelineTemplate(stage.Name+" matrix itemsFrom", stage.Matrix.ItemsFrom); err != nil {
+				return fmt.Errorf("stage %q matrix itemsFrom: %w", stage.Name, err)
+			}
+		} else if _, err := pipelineMatrixItems(stage.Matrix); err != nil {
 			return fmt.Errorf("stage %q: %w", stage.Name, err)
 		}
 		for j := range stage.When {
@@ -271,32 +298,143 @@ func validateTaskPipeline(pipeline *kelos.TaskPipeline) error {
 	return nil
 }
 
+// pipelineMatrixItems returns the items of a stage without a matrix, which
+// creates one Task, or with static matrix items.
 func pipelineMatrixItems(matrix *kelos.PipelineMatrix) ([]map[string]string, error) {
 	if matrix == nil {
 		return []map[string]string{{}}, nil
 	}
-	if len(matrix.Items) == 0 {
-		return nil, errors.New("matrix must contain at least one item")
+	if err := validatePipelineMatrixItems(matrix.Items); err != nil {
+		return nil, err
 	}
-	if len(matrix.Items) > maxPipelineStageTasks {
-		return nil, fmt.Errorf("matrix contains more than the maximum of %d items", maxPipelineStageTasks)
+	return matrix.Items, nil
+}
+
+func validatePipelineMatrixItems(items []map[string]string) error {
+	if len(items) == 0 {
+		return errors.New("matrix must contain at least one item")
+	}
+	if len(items) > maxPipelineStageTasks {
+		return fmt.Errorf("matrix contains more than the maximum of %d items", maxPipelineStageTasks)
 	}
 
-	keys := matrix.Items[0]
-	for index, item := range matrix.Items {
+	keys := items[0]
+	for index, item := range items {
 		if len(item) == 0 {
-			return nil, fmt.Errorf("matrix item %d must not be empty", index)
+			return fmt.Errorf("matrix item %d must not be empty", index)
+		}
+		if len(item) > maxPipelineMatrixItemKeys {
+			return fmt.Errorf("matrix item %d has more than the maximum of %d keys", index, maxPipelineMatrixItemKeys)
 		}
 		if len(item) != len(keys) {
-			return nil, fmt.Errorf("matrix item %d must define the same keys as item 0", index)
+			return fmt.Errorf("matrix item %d must define the same keys as item 0", index)
 		}
 		for key := range keys {
 			if _, ok := item[key]; !ok {
-				return nil, fmt.Errorf("matrix item %d must define the same keys as item 0", index)
+				return fmt.Errorf("matrix item %d must define the same keys as item 0", index)
 			}
 		}
 	}
-	return matrix.Items, nil
+	return nil
+}
+
+func pipelineMatrixIsDynamic(matrix *kelos.PipelineMatrix) bool {
+	return matrix != nil && matrix.ItemsFrom != ""
+}
+
+// startedPipelineStageItems returns the matrix items of every stage whose
+// items are already known: stages without a matrix, stages with static items,
+// and itemsFrom stages that have created Tasks. An itemsFrom stage renders
+// from earlier stages' results, which are final once it starts, so rendering
+// it again yields the items it started with. A started itemsFrom stage that
+// no longer renders valid items is reported in the returned stage errors.
+func startedPipelineStageItems(
+	pipeline *kelos.TaskPipeline,
+	tasksByStage map[string][]*kelos.Task,
+) (map[string][]map[string]string, map[string]string) {
+	stageItems := make(map[string][]map[string]string, len(pipeline.Spec.Stages))
+	stageErrors := make(map[string]string)
+	for i := range pipeline.Spec.Stages {
+		stage := &pipeline.Spec.Stages[i]
+		if !pipelineMatrixIsDynamic(stage.Matrix) {
+			stageItems[stage.Name], _ = pipelineMatrixItems(stage.Matrix)
+			continue
+		}
+		if len(tasksByStage[stage.Name]) == 0 {
+			continue
+		}
+		items, err := resolvePipelineMatrixItemsFrom(pipeline, stage, tasksByStage, stageItems)
+		if err == nil && len(items) == 0 {
+			err = errors.New("matrix itemsFrom rendered no items after the stage started")
+		}
+		if err != nil {
+			stageErrors[stage.Name] = err.Error()
+			continue
+		}
+		stageItems[stage.Name] = items
+	}
+	return stageItems, stageErrors
+}
+
+// resolvePipelineMatrixItemsFrom renders a stage's matrix itemsFrom template
+// with the pipeline's params and earlier stages' results and parses the
+// result. An empty list means the stage has nothing to run.
+func resolvePipelineMatrixItemsFrom(
+	pipeline *kelos.TaskPipeline,
+	stage *kelos.PipelineStage,
+	tasksByStage map[string][]*kelos.Task,
+	stageItems map[string][]map[string]string,
+) ([]map[string]string, error) {
+	templateData := map[string]interface{}{
+		"Params": pipeline.Spec.Params,
+		"Stages": pipelineStageTemplateData(pipeline, stage, tasksByStage, stageItems),
+	}
+	rendered, err := renderPipelineTemplate(stage.Name+" matrix itemsFrom", stage.Matrix.ItemsFrom, templateData)
+	if err != nil {
+		return nil, fmt.Errorf("rendering matrix itemsFrom: %w", err)
+	}
+	return parsePipelineMatrixItemsJSON(rendered)
+}
+
+// parsePipelineMatrixItemsJSON parses rendered itemsFrom text: a JSON array of
+// objects with string values, held to the same limits as static items.
+func parsePipelineMatrixItemsJSON(rendered string) ([]map[string]string, error) {
+	var decoded interface{}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(rendered)), &decoded); err != nil {
+		return nil, fmt.Errorf("matrix itemsFrom did not render valid JSON: %w", err)
+	}
+	list, ok := decoded.([]interface{})
+	if !ok {
+		return nil, errors.New("matrix itemsFrom must render a JSON array of objects")
+	}
+	items := make([]map[string]string, 0, len(list))
+	for index, entry := range list {
+		object, ok := entry.(map[string]interface{})
+		if !ok {
+			return nil, fmt.Errorf("matrix itemsFrom item %d is not a JSON object", index)
+		}
+		keys := make([]string, 0, len(object))
+		for key := range object {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		item := make(map[string]string, len(object))
+		for _, key := range keys {
+			value, ok := object[key].(string)
+			if !ok {
+				return nil, fmt.Errorf("matrix itemsFrom item %d value %q is not a string", index, key)
+			}
+			item[key] = value
+		}
+		items = append(items, item)
+	}
+	if len(items) == 0 {
+		return items, nil
+	}
+	if err := validatePipelineMatrixItems(items); err != nil {
+		return nil, fmt.Errorf("matrix itemsFrom: %w", err)
+	}
+	return items, nil
 }
 
 func parsePipelineTemplate(name, source string) error {
@@ -328,10 +466,11 @@ func pipelineStageWhenMet(
 	pipeline *kelos.TaskPipeline,
 	stage *kelos.PipelineStage,
 	tasksByStage map[string][]*kelos.Task,
+	stageItems map[string][]map[string]string,
 ) (bool, error) {
 	templateData := map[string]interface{}{
 		"Params": pipeline.Spec.Params,
-		"Stages": pipelineStageTemplateData(pipeline, stage, tasksByStage),
+		"Stages": pipelineStageTemplateData(pipeline, stage, tasksByStage, stageItems),
 	}
 	for i := range stage.When {
 		expression := &stage.When[i]
@@ -470,11 +609,12 @@ func buildPipelineTask(
 	index, total int,
 	matrix map[string]string,
 	tasksByStage map[string][]*kelos.Task,
+	stageItems map[string][]map[string]string,
 ) (*kelos.Task, error) {
 	templateData := map[string]interface{}{
 		"Matrix": matrix,
 		"Params": pipeline.Spec.Params,
-		"Stages": pipelineStageTemplateData(pipeline, stage, tasksByStage),
+		"Stages": pipelineStageTemplateData(pipeline, stage, tasksByStage, stageItems),
 	}
 	prompt, err := renderPipelineTemplate(stage.Name+" prompt", stage.TaskTemplate.Prompt, templateData)
 	if err != nil {
@@ -579,6 +719,7 @@ func pipelineStageTemplateData(
 	pipeline *kelos.TaskPipeline,
 	stage *kelos.PipelineStage,
 	tasksByStage map[string][]*kelos.Task,
+	stageItems map[string][]map[string]string,
 ) map[string]interface{} {
 	data := make(map[string]interface{})
 	for i := range pipeline.Spec.Stages {
@@ -587,7 +728,7 @@ func pipelineStageTemplateData(
 			break
 		}
 		tasks := append([]*kelos.Task(nil), tasksByStage[completedStage.Name]...)
-		matrixItems, _ := pipelineMatrixItems(completedStage.Matrix)
+		matrixItems := stageItems[completedStage.Name]
 		sort.Slice(tasks, func(i, j int) bool {
 			return pipelineTaskIndex(tasks[i]) < pipelineTaskIndex(tasks[j])
 		})
@@ -664,13 +805,15 @@ func pipelineTaskIndex(task *kelos.Task) int {
 func summarizePipelineStages(
 	pipeline *kelos.TaskPipeline,
 	tasksByStage map[string][]*kelos.Task,
+	stageItems map[string][]map[string]string,
 	skipped map[string]bool,
 	stageErrors map[string]string,
 ) []kelos.PipelineStageStatus {
 	statuses := make([]kelos.PipelineStageStatus, 0, len(pipeline.Spec.Stages))
 	for i := range pipeline.Spec.Stages {
 		stage := &pipeline.Spec.Stages[i]
-		matrixItems, _ := pipelineMatrixItems(stage.Matrix)
+		// An itemsFrom stage reports Total 0 until its items are resolved.
+		matrixItems, resolved := stageItems[stage.Name]
 		tasks := append([]*kelos.Task(nil), tasksByStage[stage.Name]...)
 		sort.Slice(tasks, func(i, j int) bool {
 			return pipelineTaskIndex(tasks[i]) < pipelineTaskIndex(tasks[j])
@@ -699,7 +842,7 @@ func summarizePipelineStages(
 			status.Phase = kelos.TaskPhaseFailed
 		case status.Failed > 0:
 			status.Phase = kelos.TaskPhaseFailed
-		case status.Succeeded == status.Total && int32(len(tasks)) == status.Total:
+		case resolved && status.Succeeded == status.Total && int32(len(tasks)) == status.Total:
 			status.Phase = kelos.TaskPhaseSucceeded
 		case len(tasks) > 0:
 			status.Phase = kelos.TaskPhaseRunning

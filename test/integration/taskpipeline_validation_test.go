@@ -90,6 +90,40 @@ var _ = Describe("TaskPipeline API validation", func() {
 		Expect(k8sClient.Create(ctx, pipeline, client.DryRunAll)).NotTo(Succeed())
 	})
 
+	It("accepts a matrix with itemsFrom", func() {
+		pipeline := validPipeline("matrix-items-from")
+		pipeline.Spec.Stages[1].Matrix = &kelos.PipelineMatrix{
+			ItemsFrom: `{{index .Stages "plan" 0 "Results" "response" | b64dec}}`,
+		}
+		Expect(k8sClient.Create(ctx, pipeline, client.DryRunAll)).To(Succeed())
+	})
+
+	It("rejects a matrix with both items and itemsFrom", func() {
+		pipeline := validPipeline("matrix-items-and-items-from")
+		pipeline.Spec.Stages[0].Matrix.ItemsFrom = `[{"component": "api"}]`
+		err := k8sClient.Create(ctx, pipeline, client.DryRunAll)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("exactly one of items or itemsFrom is required"))
+	})
+
+	It("rejects a matrix with neither items nor itemsFrom", func() {
+		pipeline := validPipeline("matrix-without-items")
+		pipeline.Spec.Stages[0].Matrix = &kelos.PipelineMatrix{}
+		err := k8sClient.Create(ctx, pipeline, client.DryRunAll)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("exactly one of items or itemsFrom is required"))
+	})
+
+	It("accepts the dynamic matrix pipeline example", func() {
+		data, err := os.ReadFile(filepath.Join("..", "..", "examples", "07-task-pipeline", "dynamic-matrix-pipeline.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		pipeline := &kelos.TaskPipeline{}
+		Expect(yaml.UnmarshalStrict(data, pipeline)).To(Succeed())
+		pipeline.Namespace = ns
+		Expect(pipeline.Spec.Stages[1].Matrix.ItemsFrom).NotTo(BeEmpty())
+		Expect(k8sClient.Create(ctx, pipeline, client.DryRunAll)).To(Succeed())
+	})
+
 	It("accepts stage when expressions", func() {
 		pipeline := validPipeline("when-expressions")
 		pipeline.Spec.Stages[1].When = []kelos.PipelineWhenExpression{

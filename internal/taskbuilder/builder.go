@@ -23,6 +23,12 @@ import (
 // spawner.
 const SpawnerLabel = "kelos.dev/taskspawner"
 
+// PipelineSpawnerLabel is set on the child Tasks of a TaskPipeline that a
+// TaskSpawner created, and names that spawner. It is distinct from
+// SpawnerLabel so that listing a spawner's Tasks by SpawnerLabel does not also
+// count its pipelines' children.
+const PipelineSpawnerLabel = "kelos.dev/pipeline-taskspawner"
+
 // TaskBuilder creates Tasks from templates and work item data.
 type TaskBuilder struct {
 	client client.Client
@@ -313,6 +319,10 @@ func (tb *TaskBuilder) BuildTaskPipeline(
 			Stages: stages,
 			Params: params,
 		},
+	}
+	if pipelineTemplate.TTLSecondsAfterFinished != nil {
+		ttl := *pipelineTemplate.TTLSecondsAfterFinished
+		pipeline.Spec.TTLSecondsAfterFinished = &ttl
 	}
 	if spawnerRef != nil {
 		pipeline.Labels = map[string]string{SpawnerLabel: spawnerRef.Name}

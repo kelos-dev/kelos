@@ -224,6 +224,7 @@ TaskPipeline is available only in `kelos.dev/v1alpha2`.
 | `spec.stages[].matrix.items` | Ordered value maps (1–256). Each item contains 1–16 string values, creates one Task, and defines the same keys as every other item | Exactly one of items or itemsFrom when matrix is set |
 | `spec.stages[].matrix.itemsFrom` | Go template rendered with `.Params` and `.Stages` when the stage would start; the result must be a JSON array of items with the same limits as `items`. See [Dynamic Matrix](#dynamic-matrix) | Exactly one of items or itemsFrom when matrix is set |
 | `spec.params` | String values (up to 64) exposed to stage templates as `.Params`. Set from the work item by a TaskSpawner with `pipelineTemplate`. Immutable after creation | No |
+| `spec.ttlSecondsAfterFinished` | Delete the TaskPipeline and its child Tasks this many seconds after it reaches `Succeeded` or `Failed`. `0` deletes it as soon as it finishes; unset keeps it | No |
 | `spec.stages[].when` | When expressions (0–8) that must all be met for the stage to run. See [Conditional Stages](#conditional-stages) | No |
 | `spec.stages[].when[].input` | Go template rendered with `.Params` and `.Stages`; surrounding whitespace is trimmed before comparison | Yes |
 | `spec.stages[].when[].operator` | `In` or `NotIn` | Yes |
@@ -245,6 +246,7 @@ Child Tasks have these labels:
 | `kelos.dev/taskpipeline` | Stable identifier for the owning TaskPipeline. This is the pipeline name when it fits in a label value; longer names are shortened with a hash suffix |
 | `kelos.dev/taskpipeline-stage` | Stage name |
 | `kelos.dev/taskpipeline-index` | Zero-based index of the Task within the stage |
+| `kelos.dev/pipeline-taskspawner` | Name of the TaskSpawner that created the TaskPipeline, copied from its `kelos.dev/taskspawner` label. Absent when the TaskPipeline has no such label |
 
 Child Tasks also inherit the TaskPipeline's Slack reporting metadata: the
 `kelos.dev/slack-reporting` label and the `kelos.dev/slack-reporting`,
@@ -252,7 +254,12 @@ Child Tasks also inherit the TaskPipeline's Slack reporting metadata: the
 `kelos.dev/slack-user-id` annotations. A TaskSpawner with `pipelineTemplate`
 sets these from the Slack message, so each stage Task reports to the
 originating thread the way a spawned Task does. No other labels or annotations
-are copied.
+are copied; in particular child Tasks do not carry `kelos.dev/taskspawner`, so
+they do not count toward the spawner's `status.activeTasks`. Select them with
+`kelos.dev/pipeline-taskspawner`, for example in a TaskBudget's `taskSelector`.
+A child Task with that label that runs with an inline `worker` also receives
+the spawner name as `KELOS_TASKSPAWNER` in its agent environment, the same as a
+spawned Task.
 
 ### Pipeline Templates and Results
 
@@ -1883,6 +1890,7 @@ bundled skills. Reading an AgentConfig through `kelos.dev/v1alpha1` omits
 | `spec.taskTemplate.contextSources` | External data sources fetched in parallel before task creation; each source's value is exposed as `{{.Context.NAME}}` in `branch`, `promptTemplate`, and `metadata` templates — but not in `nameTemplate` (see [Context Sources](#context-sources) below). Maximum 8 entries; names must be unique | No |
 | `spec.taskTemplate.upstreamRepo` | Upstream repository in `owner/repo` format; injected as `KELOS_UPSTREAM_REPO` into the agent container. Typically auto-derived from `githubIssues.repo`/`githubPullRequests.repo`, but can be set explicitly for fork workflows | No |
 | `spec.pipelineTemplate.stages` | Creates a TaskPipeline with these stages for each work item, instead of a Task. Uses the same stage fields as `TaskPipeline.spec.stages`. Exactly one of `taskTemplate` or `pipelineTemplate` is required. See [Pipeline Templates](#taskspawner-pipeline-templates) | No |
+| `spec.pipelineTemplate.ttlSecondsAfterFinished` | Copied to each created TaskPipeline's `spec.ttlSecondsAfterFinished`, so finished TaskPipelines and their child Tasks are deleted after this many seconds | No |
 | `spec.maxConcurrency` | Limit max concurrent running tasks (important for cost control). With `pipelineTemplate`, each active TaskPipeline counts as one | No |
 | `spec.maxTotalTasks` | Lifetime limit on total tasks created by this spawner | No |
 | `spec.suspend` | Pause the spawner without deleting it; resume with `spec.suspend: false` (default: `false`) | No |
@@ -1916,6 +1924,13 @@ later stage handles the request.
   `spec.params` holds at most 64 entries, so a `fieldMapping` that produces
   more fails to create the TaskPipeline.
 - `status.activeTasks` and `spec.maxConcurrency` count active TaskPipelines.
+- Stage Tasks carry `kelos.dev/pipeline-taskspawner: <spawner>` rather than
+  `kelos.dev/taskspawner`, so a TaskBudget can select every stage Task of a
+  spawner's pipelines.
+- With `pipelineTemplate.ttlSecondsAfterFinished`, finished TaskPipelines and
+  their stage Tasks are deleted after the TTL. A later delivery of the same work
+  item then creates a new TaskPipeline, the same as for Tasks with
+  `taskTemplate.ttlSecondsAfterFinished`.
 - Manual runs (`kelos run --from taskspawner/<name>` and the Console) do not
   support `pipelineTemplate` spawners and return an error.
 

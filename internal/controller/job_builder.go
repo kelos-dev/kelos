@@ -174,6 +174,17 @@ func resolveTaskSpawner(task *kelos.Task) string {
 	return task.Labels[taskbuilder.SpawnerLabel]
 }
 
+// resolveTaskSpawnerEnv returns the KELOS_TASKSPAWNER value for a Task: the
+// spawner that created it, or for a TaskPipeline child Task the spawner that
+// created the pipeline. Only the environment variable falls back to the
+// pipeline label; metrics keep using resolveTaskSpawner.
+func resolveTaskSpawnerEnv(task *kelos.Task) string {
+	if spawner := resolveTaskSpawner(task); spawner != "" {
+		return spawner
+	}
+	return task.Labels[taskbuilder.PipelineSpawnerLabel]
+}
+
 // resolveTaskWorkspaceRef returns the effective workspace reference for a Task,
 // preferring spec.worker.workspaceRef over the legacy spec.workspaceRef field.
 func resolveTaskWorkspaceRef(task *kelos.Task) *kelos.WorkspaceReference {
@@ -392,7 +403,7 @@ func (b *JobBuilder) buildAgentJob(task *kelos.Task, workspace *kelos.WorkspaceS
 		Value: agentType,
 	})
 
-	if spawner := resolveTaskSpawner(task); spawner != "" {
+	if spawner := resolveTaskSpawnerEnv(task); spawner != "" {
 		envVars = append(envVars, corev1.EnvVar{
 			Name:  "KELOS_TASKSPAWNER",
 			Value: spawner,

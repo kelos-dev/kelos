@@ -84,6 +84,18 @@ var _ = Describe("TaskSpawner pipelineTemplate validation", func() {
 		Expect(err.Error()).To(ContainSubstring("exactly one of taskTemplate or pipelineTemplate is required"))
 	})
 
+	It("accepts pipelineTemplate ttlSecondsAfterFinished and rejects a negative value", func() {
+		spawner := pipelineSpawner("pipeline-ttl")
+		ttl := int32(86400)
+		spawner.Spec.PipelineTemplate.TTLSecondsAfterFinished = &ttl
+		Expect(k8sClient.Create(ctx, spawner, client.DryRunAll)).To(Succeed())
+
+		negative := pipelineSpawner("pipeline-negative-ttl")
+		ttl = -1
+		negative.Spec.PipelineTemplate.TTLSecondsAfterFinished = &ttl
+		Expect(k8sClient.Create(ctx, negative, client.DryRunAll)).NotTo(Succeed())
+	})
+
 	It("accepts pipelineTemplate with the generic webhook source", func() {
 		spawner := pipelineSpawner("webhook-source")
 		spawner.Spec.When = kelos.When{GenericWebhook: &kelos.GenericWebhook{

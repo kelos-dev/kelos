@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
+	"github.com/kelos-dev/kelos/internal/taskbuilder"
 )
 
 const (
@@ -65,7 +66,7 @@ type TaskPipelineReconciler struct {
 	Scheme *runtime.Scheme
 }
 
-// +kubebuilder:rbac:groups=kelos.dev,resources=taskpipelines,verbs=get;list;watch
+// +kubebuilder:rbac:groups=kelos.dev,resources=taskpipelines,verbs=get;list;watch;delete
 // +kubebuilder:rbac:groups=kelos.dev,resources=taskpipelines/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=kelos.dev,resources=tasks,verbs=create;get;list;watch
 
@@ -79,7 +80,10 @@ func (r *TaskPipelineReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	if err := validateTaskPipeline(&pipeline); err != nil {
-		return ctrl.Result{}, r.failInvalidPipeline(ctx, &pipeline, err)
+		if err := r.failInvalidPipeline(ctx, &pipeline, err); err != nil {
+			return ctrl.Result{}, err
+		}
+		return r.applyTaskPipelineTTL(ctx, &pipeline, ctrl.Result{})
 	}
 
 	tasksByStage, err := r.listPipelineTasks(ctx, &pipeline)
@@ -87,7 +91,7 @@ func (r *TaskPipelineReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, err
 	}
 	if isTerminalTaskPipelinePhase(pipeline.Status.Phase) {
-		return ctrl.Result{}, nil
+		return r.applyTaskPipelineTTL(ctx, &pipeline, ctrl.Result{})
 	}
 
 	skipped := skippedPipelineStages(&pipeline)
@@ -204,7 +208,49 @@ func (r *TaskPipelineReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err := r.updateTaskPipelineStatus(ctx, &pipeline, stageStatuses, failure); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: requeueAfter}, nil
+	return r.applyTaskPipelineTTL(ctx, &pipeline, ctrl.Result{RequeueAfter: requeueAfter})
+}
+
+// applyTaskPipelineTTL deletes a finished TaskPipeline whose
+// ttlSecondsAfterFinished has passed, or requeues until it does. Child Tasks
+// are deleted with it through their controller owner reference.
+func (r *TaskPipelineReconciler) applyTaskPipelineTTL(ctx context.Context, pipeline *kelos.TaskPipeline, result ctrl.Result) (ctrl.Result, error) {
+	expired, requeueAfter := taskPipelineTTLExpired(pipeline, time.Now())
+	if expired {
+		log.FromContext(ctx).Info("Deleting TaskPipeline due to TTL expiration", "taskPipeline", pipeline.Name)
+		if err := r.Delete(ctx, pipeline, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil {
+			if apierrors.IsNotFound(err) {
+				return ctrl.Result{}, nil
+			}
+			return ctrl.Result{}, fmt.Errorf("deleting expired TaskPipeline %q: %w", pipeline.Name, err)
+		}
+		return ctrl.Result{}, nil
+	}
+	if requeueAfter > 0 {
+		result.RequeueAfter = minimumPositiveDuration(result.RequeueAfter, requeueAfter)
+	}
+	return result, nil
+}
+
+// taskPipelineTTLExpired reports whether a finished TaskPipeline has outlived
+// its TTL. It returns (true, 0) when the pipeline should be deleted now, or
+// (false, d) when it should be checked again after d. The pipeline finished
+// when its Succeeded condition last changed to True or False.
+func taskPipelineTTLExpired(pipeline *kelos.TaskPipeline, now time.Time) (bool, time.Duration) {
+	if pipeline.Spec.TTLSecondsAfterFinished == nil || !isTerminalTaskPipelinePhase(pipeline.Status.Phase) {
+		return false, 0
+	}
+	succeeded := apiMeta.FindStatusCondition(pipeline.Status.Conditions, kelos.TaskPipelineConditionSucceeded)
+	if succeeded == nil || succeeded.Status == metav1.ConditionUnknown || succeeded.LastTransitionTime.IsZero() {
+		// The terminal condition has not been recorded yet; check again soon.
+		return false, 5 * time.Second
+	}
+	ttl := time.Duration(*pipeline.Spec.TTLSecondsAfterFinished) * time.Second
+	remaining := succeeded.LastTransitionTime.Add(ttl).Sub(now)
+	if remaining <= 0 {
+		return true, 0
+	}
+	return false, remaining
 }
 
 func (r *TaskPipelineReconciler) failInvalidPipeline(ctx context.Context, pipeline *kelos.TaskPipeline, validationErr error) error {
@@ -664,6 +710,12 @@ func buildPipelineTask(
 		if value, ok := pipeline.Labels[key]; ok {
 			task.Labels[key] = value
 		}
+	}
+	// Name the spawner that created the pipeline under a separate key, so a
+	// TaskBudget can select the children without them counting as the
+	// spawner's own Tasks.
+	if spawner, ok := pipeline.Labels[taskbuilder.SpawnerLabel]; ok {
+		task.Labels[taskbuilder.PipelineSpawnerLabel] = spawner
 	}
 	for _, key := range pipelineInheritedAnnotations {
 		if value, ok := pipeline.Annotations[key]; ok {

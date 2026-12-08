@@ -15561,6 +15561,14 @@ spec:
                     minItems: 1
                     type: array
                     x-kubernetes-list-type: atomic
+                  ttlSecondsAfterFinished:
+                    description: |-
+                      TTLSecondsAfterFinished is copied to each created TaskPipeline's
+                      spec.ttlSecondsAfterFinished, so finished TaskPipelines and their child
+                      Tasks are deleted after the given number of seconds.
+                    format: int32
+                    minimum: 0
+                    type: integer
                 required:
                 - stages
                 type: object

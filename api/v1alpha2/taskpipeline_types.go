@@ -167,6 +167,15 @@ type TaskPipelineSpec struct {
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64
 	Params map[string]string `json:"params,omitempty"`
+
+	// TTLSecondsAfterFinished limits the lifetime of a TaskPipeline that has
+	// finished (either Succeeded or Failed). If set, the TaskPipeline and its
+	// child Tasks are deleted the given number of seconds after it reaches a
+	// terminal phase. If unset, the TaskPipeline is not deleted automatically.
+	// If set to zero, it is eligible for deletion as soon as it finishes.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	TTLSecondsAfterFinished *int32 `json:"ttlSecondsAfterFinished,omitempty"`
 }
 
 // PipelineStageStatus summarizes the Tasks created for one pipeline stage.

@@ -1272,6 +1272,13 @@ type TaskSpawnerPipelineTemplate struct {
 	// +kubebuilder:validation:MaxItems=64
 	// +listType=atomic
 	Stages []PipelineStage `json:"stages"`
+
+	// TTLSecondsAfterFinished is copied to each created TaskPipeline's
+	// spec.ttlSecondsAfterFinished, so finished TaskPipelines and their child
+	// Tasks are deleted after the given number of seconds.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	TTLSecondsAfterFinished *int32 `json:"ttlSecondsAfterFinished,omitempty"`
 }
 
 // TaskSpawnerSpec defines the desired state of TaskSpawner.

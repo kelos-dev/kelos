@@ -7273,6 +7273,16 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: atomic
+              ttlSecondsAfterFinished:
+                description: |-
+                  TTLSecondsAfterFinished limits the lifetime of a TaskPipeline that has
+                  finished (either Succeeded or Failed). If set, the TaskPipeline and its
+                  child Tasks are deleted the given number of seconds after it reaches a
+                  terminal phase. If unset, the TaskPipeline is not deleted automatically.
+                  If set to zero, it is eligible for deletion as soon as it finishes.
+                format: int32
+                minimum: 0
+                type: integer
             required:
             - stages
             type: object

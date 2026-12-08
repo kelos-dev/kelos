@@ -124,6 +124,20 @@ var _ = Describe("TaskPipeline API validation", func() {
 		Expect(k8sClient.Create(ctx, pipeline, client.DryRunAll)).To(Succeed())
 	})
 
+	It("accepts ttlSecondsAfterFinished", func() {
+		pipeline := validPipeline("ttl")
+		ttl := int32(3600)
+		pipeline.Spec.TTLSecondsAfterFinished = &ttl
+		Expect(k8sClient.Create(ctx, pipeline, client.DryRunAll)).To(Succeed())
+	})
+
+	It("rejects a negative ttlSecondsAfterFinished", func() {
+		pipeline := validPipeline("negative-ttl")
+		ttl := int32(-1)
+		pipeline.Spec.TTLSecondsAfterFinished = &ttl
+		Expect(k8sClient.Create(ctx, pipeline, client.DryRunAll)).NotTo(Succeed())
+	})
+
 	It("accepts stage when expressions", func() {
 		pipeline := validPipeline("when-expressions")
 		pipeline.Spec.Stages[1].When = []kelos.PipelineWhenExpression{

@@ -102,3 +102,27 @@ func TestBuildManualTaskRejectsPipelineTemplate(t *testing.T) {
 		t.Fatalf("BuildManualTask() error = %v, want a pipelineTemplate error naming the spawner", err)
 	}
 }
+
+func TestBuildTaskPipelineCopiesTTLSecondsAfterFinished(t *testing.T) {
+	tb, err := NewTaskBuilder(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := testSpawnerPipelineTemplate()
+	ttl := int32(3600)
+	template.TTLSecondsAfterFinished = &ttl
+
+	pipeline := tb.BuildTaskPipeline("chat-slack-abc", "default", template, nil, nil)
+	if pipeline.Spec.TTLSecondsAfterFinished == nil || *pipeline.Spec.TTLSecondsAfterFinished != 3600 {
+		t.Fatalf("ttlSecondsAfterFinished = %v, want 3600", pipeline.Spec.TTLSecondsAfterFinished)
+	}
+	*pipeline.Spec.TTLSecondsAfterFinished = 1
+	if *template.TTLSecondsAfterFinished != 3600 {
+		t.Error("BuildTaskPipeline shares ttlSecondsAfterFinished storage with the spawner template")
+	}
+
+	template.TTLSecondsAfterFinished = nil
+	if pipeline := tb.BuildTaskPipeline("chat-slack-def", "default", template, nil, nil); pipeline.Spec.TTLSecondsAfterFinished != nil {
+		t.Fatalf("ttlSecondsAfterFinished = %d, want unset when the template has none", *pipeline.Spec.TTLSecondsAfterFinished)
+	}
+}

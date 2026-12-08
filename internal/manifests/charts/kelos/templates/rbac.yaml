@@ -105,7 +105,6 @@ rules:
   - agentconfigs
   - sessionspawners
   - taskbudgets
-  - taskpipelines
   - webhookgateways
   - workspaces
   verbs:
@@ -137,6 +136,15 @@ rules:
   - get
   - patch
   - update
+- apiGroups:
+  - kelos.dev
+  resources:
+  - taskpipelines
+  verbs:
+  - delete
+  - get
+  - list
+  - watch
 - apiGroups:
   - kelos.dev
   resources:

@@ -182,10 +182,12 @@ var _ = BeforeSuite(func() {
 	}).SetupWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
+	spawnerBuilder := controller.NewDeploymentBuilder()
+	spawnerBuilder.Replicas = 2
 	err = (&controller.TaskSpawnerReconciler{
 		Client:            mgr.GetClient(),
 		Scheme:            mgr.GetScheme(),
-		DeploymentBuilder: controller.NewDeploymentBuilder(),
+		DeploymentBuilder: spawnerBuilder,
 		Recorder:          mgr.GetEventRecorderFor("kelos-controller"),
 	}).SetupWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())

@@ -19,6 +19,7 @@
 {{- end }}
 {{- end }}
 {{- if .Values.webhookServer.sources.github.enabled }}
+{{ include "kelos.disruptionBudget" (dict "namespace" .Release.Namespace "name" "kelos-webhook-github" "component" "webhook-github") }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -40,6 +41,7 @@ spec:
         app.kubernetes.io/name: kelos
         app.kubernetes.io/component: webhook-github
     spec:
+      {{- include "kelos.nodeSpread" "webhook-github" | nindent 6 }}
       serviceAccountName: kelos-webhook
       securityContext:
         runAsNonRoot: true
@@ -50,6 +52,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- end }}
           args:
+            - --leader-elect
             - --source=github
             - --webhook-bind-address=:8443
             - --metrics-bind-address=:8080
@@ -148,6 +151,7 @@ spec:
 {{- end }}
 
 {{- if .Values.webhookServer.sources.linear.enabled }}
+{{ include "kelos.disruptionBudget" (dict "namespace" .Release.Namespace "name" "kelos-webhook-linear" "component" "webhook-linear") }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -169,6 +173,7 @@ spec:
         app.kubernetes.io/name: kelos
         app.kubernetes.io/component: webhook-linear
     spec:
+      {{- include "kelos.nodeSpread" "webhook-linear" | nindent 6 }}
       serviceAccountName: kelos-webhook
       securityContext:
         runAsNonRoot: true
@@ -258,6 +263,7 @@ spec:
 {{- end }}
 
 {{- if .Values.webhookServer.sources.generic.enabled }}
+{{ include "kelos.disruptionBudget" (dict "namespace" .Release.Namespace "name" "kelos-webhook-generic" "component" "webhook-generic") }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -279,6 +285,7 @@ spec:
         app.kubernetes.io/name: kelos
         app.kubernetes.io/component: webhook-generic
     spec:
+      {{- include "kelos.nodeSpread" "webhook-generic" | nindent 6 }}
       serviceAccountName: kelos-webhook
       securityContext:
         runAsNonRoot: true
@@ -361,6 +368,7 @@ spec:
 {{- if .Values.webhookServer.gatewayServer.enabled }}
 {{- $gatewayLabels := merge (dict "app.kubernetes.io/name" "kelos" "app.kubernetes.io/component" "webhook-gateway-server") .Values.webhookServer.gatewayServer.labels }}
 {{- $gatewayPodLabels := merge (dict "app.kubernetes.io/name" "kelos" "app.kubernetes.io/component" "webhook-gateway-server") .Values.webhookServer.gatewayServer.podLabels }}
+{{ include "kelos.disruptionBudget" (dict "namespace" .Release.Namespace "name" "kelos-webhook-gateway-server" "component" "webhook-gateway-server") }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -388,6 +396,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
+      {{- include "kelos.nodeSpread" "webhook-gateway-server" | nindent 6 }}
       serviceAccountName: {{ .Values.webhookServer.gatewayServer.serviceAccountName }}
       securityContext:
         runAsNonRoot: true
@@ -398,6 +407,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- end }}
           args:
+            - --leader-elect
             - --gateway-mode
             - --webhook-bind-address=:8443
             - --metrics-bind-address=:8080

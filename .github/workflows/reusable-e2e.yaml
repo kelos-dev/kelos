@@ -154,6 +154,7 @@ jobs:
             --version e2e \
             --image-pull-policy Never \
             --disable-heartbeat \
+            --set controller.replicas=2 \
             --set consoleServer.enabled=true \
             --set-string consoleServer.secretName=kelos-console-e2e-auth \
             --set-string consoleServer.defaultNamespace=default \

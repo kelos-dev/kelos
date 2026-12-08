@@ -100,6 +100,16 @@ rules:
   - update
   - watch
 - apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - create
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
   - kelos.dev
   resources:
   - agentconfigs
@@ -178,6 +188,16 @@ rules:
   - update
   - watch
 - apiGroups:
+  - policy
+  resources:
+  - poddisruptionbudgets
+  verbs:
+  - create
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
   - rbac.authorization.k8s.io
   resources:
   - rolebindings
@@ -196,6 +216,9 @@ kind: ClusterRole
 metadata:
   name: kelos-spawner-role
 rules:
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
   - apiGroups:
       - ""
     resources:
@@ -420,6 +443,46 @@ subjects:
 {{- $gatewayServerEnabled := .Values.webhookServer.gatewayServer.enabled }}
 {{- $gatewayServiceAccountName := .Values.webhookServer.gatewayServer.serviceAccountName }}
 {{- if or $sourceWebhooksEnabled $gatewayServerEnabled }}
+{{- if or .Values.webhookServer.sources.github.enabled $gatewayServerEnabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kelos-webhook-election
+  namespace: {{ .Release.Namespace }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [kelos-webhook-github, kelos-webhook-gateway]
+    verbs: [get, update]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kelos-webhook-election
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kelos-webhook-election
+subjects:
+  {{- if or .Values.webhookServer.sources.github.enabled (eq $gatewayServiceAccountName "kelos-webhook") }}
+  - kind: ServiceAccount
+    name: kelos-webhook
+    namespace: {{ .Release.Namespace }}
+  {{- end }}
+  {{- if and $gatewayServerEnabled (ne $gatewayServiceAccountName "kelos-webhook") }}
+  - kind: ServiceAccount
+    name: {{ $gatewayServiceAccountName }}
+    namespace: {{ .Release.Namespace }}
+  {{- end }}
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

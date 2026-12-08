@@ -121,6 +121,7 @@ var _ = Describe("TaskSpawner Controller", func() {
 			Expect(container.Args).To(ConsistOf(
 				"--taskspawner-name="+ts.Name,
 				"--taskspawner-namespace="+ns.Name,
+				"--leader-election-id=kelos-poller-"+ts.Name,
 				"--github-owner=kelos-dev",
 				"--github-repo=kelos",
 			))
@@ -943,7 +944,7 @@ var _ = Describe("TaskSpawner Controller", func() {
 	})
 
 	Context("When resuming a suspended TaskSpawner", func() {
-		It("Should scale the Deployment to 1 replica and set phase to Running", func() {
+		It("Should scale the Deployment to 2 replicas and set phase to Running", func() {
 			By("Creating a namespace")
 			ns := &corev1.Namespace{
 				ObjectMeta: metav1.ObjectMeta{
@@ -1029,14 +1030,14 @@ var _ = Describe("TaskSpawner Controller", func() {
 				return k8sClient.Update(ctx, createdTS)
 			}, timeout, interval).Should(Succeed())
 
-			By("Verifying the Deployment is scaled to 1 replica")
+			By("Verifying the Deployment is scaled to 2 replicas")
 			Eventually(func() int32 {
 				err := k8sClient.Get(ctx, deployLookupKey, createdDeploy)
 				if err != nil || createdDeploy.Spec.Replicas == nil {
 					return -1
 				}
 				return *createdDeploy.Spec.Replicas
-			}, timeout, interval).Should(Equal(int32(1)))
+			}, timeout, interval).Should(Equal(int32(2)))
 
 			By("Verifying TaskSpawner phase is Running")
 			Eventually(func() kelos.TaskSpawnerPhase {
@@ -1178,14 +1179,14 @@ var _ = Describe("TaskSpawner Controller", func() {
 			tsLookupKey := types.NamespacedName{Name: ts.Name, Namespace: ns.Name}
 			deployLookupKey := types.NamespacedName{Name: ts.Name, Namespace: ns.Name}
 
-			By("Waiting for Deployment to be created with 1 replica")
+			By("Waiting for Deployment to be created with 2 replicas")
 			createdDeploy := &appsv1.Deployment{}
 			Eventually(func() bool {
 				err := k8sClient.Get(ctx, deployLookupKey, createdDeploy)
 				if err != nil {
 					return false
 				}
-				return createdDeploy.Spec.Replicas != nil && *createdDeploy.Spec.Replicas == 1
+				return createdDeploy.Spec.Replicas != nil && *createdDeploy.Spec.Replicas == 2
 			}, timeout, interval).Should(BeTrue())
 
 			By("Waiting for phase to be Pending")

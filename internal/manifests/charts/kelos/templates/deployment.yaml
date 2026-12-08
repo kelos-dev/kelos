@@ -1,3 +1,4 @@
+{{ include "kelos.disruptionBudget" (dict "namespace" .Release.Namespace "name" "kelos-controller-manager" "component" "manager") }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -8,7 +9,7 @@ metadata:
     app.kubernetes.io/name: kelos
     app.kubernetes.io/component: manager
 spec:
-  replicas: 1
+  replicas: {{ .Values.controller.replicas }}
   selector:
     matchLabels:
       app.kubernetes.io/name: kelos
@@ -25,6 +26,7 @@ spec:
         # conversion endpoints.
         kelos.dev/conversion-webhook: "true"
     spec:
+      {{- include "kelos.nodeSpread" "manager" | nindent 6 }}
       serviceAccountName: kelos-controller
       securityContext:
         runAsNonRoot: true
@@ -59,6 +61,8 @@ spec:
             {{- if .Values.image.pullPolicy }}
             - --cursor-image-pull-policy={{ .Values.image.pullPolicy }}
             {{- end }}
+            - --spawner-replicas={{ .Values.spawner.replicas }}
+            - --ghproxy-replicas={{ .Values.ghproxy.replicas }}
             - --spawner-image={{ .Values.spawner.image }}
             {{- if .Values.image.pullPolicy }}
             - --spawner-image-pull-policy={{ .Values.image.pullPolicy }}

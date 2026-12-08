@@ -6,15 +6,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -69,9 +73,9 @@ func TestWorkspaceReconciler_CreatesGitHubAppProxyResources(t *testing.T) {
 		ProxyBuilder: NewWorkspaceGHProxyBuilder(),
 	}
 
-	_, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Namespace: "default", Name: "example-workspace"},
-	})
+	r.ProxyBuilder.Replicas = 2
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(workspace)}
+	_, err := r.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Reconcile error: %v", err)
 	}
@@ -80,6 +84,8 @@ func TestWorkspaceReconciler_CreatesGitHubAppProxyResources(t *testing.T) {
 	if err := cl.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: WorkspaceGHProxyName("example-workspace")}, &deploy); err != nil {
 		t.Fatalf("getting Deployment: %v", err)
 	}
+	require.Equal(t, ptr.To(int32(2)), deploy.Spec.Replicas)
+	requireDeploymentDisruptionBudget(t, cl, &deploy)
 	if len(deploy.OwnerReferences) != 1 || deploy.OwnerReferences[0].Name != "example-workspace" {
 		t.Fatalf("expected Deployment ownerReference to Workspace, got %v", deploy.OwnerReferences)
 	}
@@ -116,6 +122,25 @@ func TestWorkspaceReconciler_CreatesGitHubAppProxyResources(t *testing.T) {
 	if len(svc.OwnerReferences) != 1 || svc.OwnerReferences[0].Name != "example-workspace" {
 		t.Fatalf("expected Service ownerReference to Workspace, got %v", svc.OwnerReferences)
 	}
+
+	r.ProxyBuilder.Replicas = 3
+	_, err = r.Reconcile(t.Context(), req)
+	require.NoError(t, err)
+	require.NoError(t, cl.Get(t.Context(), client.ObjectKeyFromObject(&deploy), &deploy))
+	require.Equal(t, ptr.To(int32(3)), deploy.Spec.Replicas)
+}
+
+func requireDeploymentDisruptionBudget(t *testing.T, cl client.Client, deploy *appsv1.Deployment) {
+	t.Helper()
+	var budget policyv1.PodDisruptionBudget
+	require.NoError(t, cl.Get(t.Context(), client.ObjectKeyFromObject(deploy), &budget))
+	require.Equal(t, ptr.To(intstr.FromInt32(1)), budget.Spec.MaxUnavailable)
+	require.Equal(t, deploy.Spec.Selector, budget.Spec.Selector)
+	owner := metav1.GetControllerOf(&budget)
+	require.NotNil(t, owner)
+	require.Equal(t, "Deployment", owner.Kind)
+	require.Equal(t, deploy.Name, owner.Name)
+	require.Equal(t, deploy.UID, owner.UID)
 }
 
 func TestWorkspaceReconciler_SkipsProxyResourcesByDefault(t *testing.T) {

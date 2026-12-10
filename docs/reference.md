@@ -1291,7 +1291,7 @@ webhook-driven TaskSpawner.
 | `spec.sessionTemplate.worker` | Worker configuration copied to each Session | Yes |
 | `spec.sessionTemplate.worker.workspaceRef.name` | Workspace cloned into each Session | Yes |
 | `spec.sessionTemplate.initialBranch` | Go text/template rendered for the Session's initial branch | No |
-| `spec.sessionTemplate.initialPrompt` | Go text/template submitted when the created Session starts | Yes |
+| `spec.sessionTemplate.initialPrompt` | Go text/template submitted when the created Session starts. Omit to wait for the first user message | No |
 | `spec.sessionTemplate.suspend` | Whether each created Session starts suspended (defaults to `false`) | No |
 | `spec.sessionTemplate.volumeClaimTemplate` | Persistent workspace for each Session; recommended so conversation history survives Pod replacement | No |
 | `spec.sessionTemplate.idlePolicy.suspendAfterSeconds` | Applied to each created Session as `Session.spec.idlePolicy.suspendAfterSeconds`: automatically stop its runtime after this much continuous idleness without changing `Session.spec.suspend`. When deletion is also configured, this value must be less than `deleteAfterSeconds` | No |

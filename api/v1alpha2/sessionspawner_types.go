@@ -26,7 +26,6 @@ type SessionTemplate struct {
 // +kubebuilder:validation:XValidation:rule="has(self.when.githubWebhook)",message="when.githubWebhook is required"
 // +kubebuilder:validation:XValidation:rule="!has(self.when.githubWebhook.reporting)",message="when.githubWebhook.reporting is not supported"
 // +kubebuilder:validation:XValidation:rule="has(self.sessionTemplate.worker.workspaceRef) && size(self.sessionTemplate.worker.workspaceRef.name) > 0",message="sessionTemplate.worker.workspaceRef.name is required"
-// +kubebuilder:validation:XValidation:rule="has(self.sessionTemplate.initialPrompt) && size(self.sessionTemplate.initialPrompt) > 0",message="sessionTemplate.initialPrompt is required"
 // +kubebuilder:validation:XValidation:rule="has(self.sessionTemplate.worker.credentials) || has(self.credentials)",message="sessionTemplate.worker.credentials or spec.credentials is required"
 // +kubebuilder:validation:XValidation:rule="!has(self.credentials) || !has(self.sessionTemplate.worker.credentials)",message="spec.credentials is mutually exclusive with sessionTemplate.worker.credentials"
 type SessionSpawnerSpec struct {

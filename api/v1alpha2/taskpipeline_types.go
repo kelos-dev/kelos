@@ -12,33 +12,83 @@ const (
 	TaskPipelinePhasePending TaskPipelinePhase = "Pending"
 	// TaskPipelinePhaseRunning means at least one pipeline Task has started.
 	TaskPipelinePhaseRunning TaskPipelinePhase = "Running"
-	// TaskPipelinePhaseSucceeded means every stage completed successfully.
+	// TaskPipelinePhaseSucceeded means every stage completed successfully or was skipped.
 	TaskPipelinePhaseSucceeded TaskPipelinePhase = "Succeeded"
 	// TaskPipelinePhaseFailed means the pipeline cannot complete successfully.
 	TaskPipelinePhaseFailed TaskPipelinePhase = "Failed"
 )
 
 const (
-	// TaskPipelineConditionSucceeded reports whether every pipeline stage succeeded.
+	// TaskPipelineConditionSucceeded reports whether every pipeline stage
+	// succeeded or was skipped.
 	TaskPipelineConditionSucceeded = "Succeeded"
 )
 
+// PipelineStagePhaseSkipped means the stage's when expressions were not met, so the
+// stage created no Tasks. It appears only in PipelineStageStatus.
+const PipelineStagePhaseSkipped TaskPhase = "Skipped"
+
+// PipelineWhenOperator compares a rendered when expression input against a set of values.
+// +kubebuilder:validation:Enum=In;NotIn
+type PipelineWhenOperator string
+
+const (
+	// PipelineWhenOperatorIn is met when the input equals one of the values.
+	PipelineWhenOperatorIn PipelineWhenOperator = "In"
+	// PipelineWhenOperatorNotIn is met when the input equals none of the values.
+	PipelineWhenOperatorNotIn PipelineWhenOperator = "NotIn"
+)
+
+// PipelineWhenExpression gates a stage on a value rendered from earlier stages.
+type PipelineWhenExpression struct {
+	// Input is a Go template rendered with .Params and .Stages, the results of
+	// completed earlier stages. Leading and trailing whitespace is trimmed from the
+	// rendered value before it is compared.
+	// +kubebuilder:validation:MinLength=1
+	Input string `json:"input"`
+
+	// Operator compares the rendered input against values.
+	Operator PipelineWhenOperator `json:"operator"`
+
+	// Values is the set the rendered input is compared against. Comparison is
+	// exact and case-sensitive. Values must not have leading or trailing
+	// whitespace, because the rendered input is trimmed and could never match.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:Pattern=`^([^\s\v\x{85}\p{Z}]([\s\S]*[^\s\v\x{85}\p{Z}])?)?$`
+	// +listType=atomic
+	Values []string `json:"values"`
+}
+
 // PipelineMatrix defines an ordered set of values used to create stage Tasks.
+// Exactly one of items or itemsFrom is required.
+//
+// +kubebuilder:validation:XValidation:rule="has(self.items) != has(self.itemsFrom)",message="exactly one of items or itemsFrom is required"
 type PipelineMatrix struct {
 	// Items contains the values exposed under .Matrix for each Task. Each item
 	// creates one Task, and item order determines child Task indexes.
+	// +optional
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=256
 	// +kubebuilder:validation:items:MinProperties=1
 	// +kubebuilder:validation:items:MaxProperties=16
 	// +kubebuilder:validation:XValidation:rule="self.all(item, size(item) == size(self[0]) && item.all(key, key in self[0]))",message="matrix items must define the same keys"
 	// +listType=atomic
-	Items []map[string]string `json:"items"`
+	Items []map[string]string `json:"items,omitempty"`
+
+	// ItemsFrom is a Go template rendered with .Params and .Stages when the
+	// stage would start, after its when expressions are met. The rendered text,
+	// with surrounding whitespace trimmed, must be a JSON array of objects whose
+	// values are all strings, with the same limits as items. An empty array
+	// skips the stage; any other invalid result fails it.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	ItemsFrom string `json:"itemsFrom,omitempty"`
 }
 
 // PipelineTaskTemplate defines Tasks created for a pipeline stage.
-// Prompt and branch support Go text/template expressions. The current matrix
-// values are available as .Matrix. Results from completed stages are available
+// Prompt and branch support Go text/template expressions. The pipeline's params
+// are available as .Params, and the current matrix values as .Matrix. Results from completed stages are available
 // as .Stages, keyed by stage name. Each value lists that stage's Task results
 // in index order, with Name, Matrix, Results, and Outputs fields.
 //
@@ -88,18 +138,35 @@ type PipelineStage struct {
 	// Matrix expands the stage into parallel Tasks.
 	// +optional
 	Matrix *PipelineMatrix `json:"matrix,omitempty"`
+
+	// When lists expressions that must all be met for the stage to run. They
+	// are evaluated when the stage would otherwise start. A stage whose
+	// expressions are not met is Skipped: it creates no Tasks, and later stages
+	// proceed as if it succeeded.
+	// +optional
+	// +kubebuilder:validation:MaxItems=8
+	// +listType=atomic
+	When []PipelineWhenExpression `json:"when,omitempty"`
 }
 
 // TaskPipelineSpec defines an ordered sequence of stages.
 //
 // +kubebuilder:validation:XValidation:rule="self.stages.all(stage, self.stages.exists_one(candidate, candidate.name == stage.name))",message="stage names must be unique"
 // +kubebuilder:validation:XValidation:rule="self.stages == oldSelf.stages",message="TaskPipeline stages are immutable after creation"
+// +kubebuilder:validation:XValidation:rule="has(self.params) == has(oldSelf.params) && (!has(self.params) || self.params == oldSelf.params)",message="TaskPipeline params are immutable after creation"
 type TaskPipelineSpec struct {
 	// Stages execute in order. Tasks within a matrix stage execute in parallel.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=64
 	// +listType=atomic
 	Stages []PipelineStage `json:"stages"`
+
+	// Params are string values exposed to stage prompt, branch, and when expression
+	// templates as .Params. A TaskSpawner with pipelineTemplate sets them from
+	// the work item's template variables.
+	// +optional
+	// +kubebuilder:validation:MaxProperties=64
+	Params map[string]string `json:"params,omitempty"`
 }
 
 // PipelineStageStatus summarizes the Tasks created for one pipeline stage.
@@ -107,7 +174,8 @@ type PipelineStageStatus struct {
 	// Name identifies the pipeline stage.
 	Name string `json:"name"`
 
-	// Phase uses the Task phase vocabulary to summarize this stage's Tasks.
+	// Phase uses the Task phase vocabulary to summarize this stage's Tasks,
+	// plus Skipped when the stage's when expressions were not met.
 	// +optional
 	Phase TaskPhase `json:"phase,omitempty"`
 

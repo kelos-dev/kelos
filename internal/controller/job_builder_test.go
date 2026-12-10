@@ -15,12 +15,53 @@ import (
 	"testing"
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
+	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
+
+func TestBuiltInInitContainerSecurityContexts(t *testing.T) {
+	ws := newTestWorkspace("default")
+	ws.Spec.Remotes = []kelos.GitRemote{{Name: "upstream", URL: "https://github.com/example/upstream.git"}}
+	ws.Spec.Files = []kelos.WorkspaceFile{{Path: "notes", Content: "example"}}
+	config := &kelos.AgentConfigSpec{
+		Plugins: []kelos.PluginSpec{{Name: "tools", Skills: []kelos.SkillDefinition{{Name: "review", Content: "Review changes"}}}},
+		Skills:  []kelos.SkillsShSpec{{Source: "example/skills"}},
+	}
+	pool := newTestWorkerPool("workers", ws.Namespace, 1)
+	task := &kelos.Task{Spec: kelos.TaskSpec{Worker: &pool.Spec.Worker, Branch: "feature"}}
+	job, err := NewJobBuilder().Build(task, &ws.Spec, config, "Review changes")
+	require.NoError(t, err)
+	sts, err := newWorkerPoolReconciler(nil, nil).buildStatefulSet(pool, "workers", "svc", &ws.Spec, config)
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		name       string
+		containers []corev1.Container
+		want       []string
+	}{
+		{"Task", job.Spec.Template.Spec.InitContainers, []string{"git-clone", "remote-setup", "branch-setup", "workspace-files", "plugin-setup", "skills-install"}},
+		{"WorkerPool", sts.Spec.Template.Spec.InitContainers, []string{"inject-worker-runner", "git-clone", "remote-setup", "workspace-files", "plugin-setup", "skills-install"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var names []string
+			for _, c := range tt.containers {
+				names = append(names, c.Name)
+				sc := c.SecurityContext
+				require.NotNil(t, sc, c.Name)
+				require.Equal(t, ptr.To(AgentUID), sc.RunAsUser, c.Name)
+				require.Equal(t, ptr.To(true), sc.RunAsNonRoot, c.Name)
+				require.Equal(t, ptr.To(false), sc.AllowPrivilegeEscalation, c.Name)
+				require.Equal(t, &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}, sc.Capabilities, c.Name)
+				require.Equal(t, &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}, sc.SeccompProfile, c.Name)
+			}
+			require.ElementsMatch(t, tt.want, names)
+		})
+	}
+}
 
 func TestBuildClaudeCodeJob_DefaultImage(t *testing.T) {
 	builder := NewJobBuilder()
@@ -3536,17 +3577,7 @@ func TestBuildJob_AgentConfigSkills(t *testing.T) {
 		t.Error("Expected HOME env var set to plugin mount path")
 	}
 
-	// Verify the init container runs as root (no RunAsUser) so apk can install git.
-	if initContainer.SecurityContext != nil {
-		t.Error("Expected no SecurityContext on skills-install init container (runs as root)")
-	}
-
-	// Verify script installs git, contains npx commands, relocates the
-	// installed skills into the plugin layout, and chowns output.
 	script := initContainer.Command[2]
-	if !strings.Contains(script, "apk add --no-cache git") {
-		t.Errorf("Expected script to install git, got: %s", script)
-	}
 	if !strings.Contains(script, "npx -y skills add 'vercel-labs/agent-skills' -a universal -y -g -s 'deploy'") {
 		t.Errorf("Expected script to contain skills add with skill flag, got: %s", script)
 	}
@@ -3561,9 +3592,6 @@ func TestBuildJob_AgentConfigSkills(t *testing.T) {
 	}
 	if !strings.Contains(script, "[ \"$moved_skills\" -gt 0 ] ||") {
 		t.Errorf("Expected script to fail when no skills were installed, got: %s", script)
-	}
-	if !strings.Contains(script, "chown -R 61100:61100") {
-		t.Errorf("Expected script to chown output files to AgentUID, got: %s", script)
 	}
 
 	// Main container should have plugin volume mount and KELOS_PLUGIN_DIR.

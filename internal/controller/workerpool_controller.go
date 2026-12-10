@@ -695,7 +695,7 @@ func (r *WorkerPoolReconciler) buildStatefulSet(pool *kelos.WorkerPool, stsName,
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: workerRunnerVolumeName, MountPath: workerRunnerMountPath},
 			},
-			SecurityContext: &corev1.SecurityContext{RunAsUser: &agentUID},
+			SecurityContext: restrictedSecurityContext(&agentUID),
 		},
 	}
 
@@ -759,14 +759,12 @@ func (r *WorkerPoolReconciler) buildStatefulSet(pool *kelos.WorkerPool, stsName,
 		cloneArgs = append(cloneArgs, workspaceCloneBranchesFlag(workspace), "--depth", "1", "--", workspace.Repo, targetPath)
 
 		gitClone := corev1.Container{
-			Name:         "git-clone",
-			Image:        GitCloneImage,
-			Args:         cloneArgs,
-			Env:          workspaceEnvVars,
-			VolumeMounts: append([]corev1.VolumeMount(nil), workspaceVolumeMounts...),
-			SecurityContext: &corev1.SecurityContext{
-				RunAsUser: &agentUID,
-			},
+			Name:            "git-clone",
+			Image:           GitCloneImage,
+			Args:            cloneArgs,
+			Env:             workspaceEnvVars,
+			VolumeMounts:    append([]corev1.VolumeMount(nil), workspaceVolumeMounts...),
+			SecurityContext: restrictedSecurityContext(&agentUID),
 		}
 
 		credentialHelper := ""
@@ -841,13 +839,11 @@ func (r *WorkerPoolReconciler) buildStatefulSet(pool *kelos.WorkerPool, stsName,
 				)
 			}
 			remoteSetupContainer := corev1.Container{
-				Name:         "remote-setup",
-				Image:        GitCloneImage,
-				Command:      []string{"sh", "-c", strings.Join(parts, " && ")},
-				VolumeMounts: []corev1.VolumeMount{volumeMount},
-				SecurityContext: &corev1.SecurityContext{
-					RunAsUser: &agentUID,
-				},
+				Name:            "remote-setup",
+				Image:           GitCloneImage,
+				Command:         []string{"sh", "-c", strings.Join(parts, " && ")},
+				VolumeMounts:    []corev1.VolumeMount{volumeMount},
+				SecurityContext: restrictedSecurityContext(&agentUID),
 			}
 			initContainers = append(initContainers, remoteSetupContainer)
 		}
@@ -859,13 +855,11 @@ func (r *WorkerPoolReconciler) buildStatefulSet(pool *kelos.WorkerPool, stsName,
 				return nil, err
 			}
 			injectionContainer := corev1.Container{
-				Name:         "workspace-files",
-				Image:        GitCloneImage,
-				Command:      []string{"sh", "-c", injectionScript},
-				VolumeMounts: []corev1.VolumeMount{volumeMount},
-				SecurityContext: &corev1.SecurityContext{
-					RunAsUser: &agentUID,
-				},
+				Name:            "workspace-files",
+				Image:           GitCloneImage,
+				Command:         []string{"sh", "-c", injectionScript},
+				VolumeMounts:    []corev1.VolumeMount{volumeMount},
+				SecurityContext: restrictedSecurityContext(&agentUID),
 			}
 			initContainers = append(initContainers, injectionContainer)
 		}
@@ -930,7 +924,7 @@ func (r *WorkerPoolReconciler) buildStatefulSet(pool *kelos.WorkerPool, stsName,
 					{Name: PluginVolumeName, MountPath: PluginMountPath},
 					{Name: PluginStagingVolumeName, MountPath: PluginStagingMountPath, ReadOnly: true},
 				},
-				SecurityContext: &corev1.SecurityContext{RunAsUser: &agentUID},
+				SecurityContext: restrictedSecurityContext(&agentUID),
 			})
 		}
 
@@ -950,6 +944,7 @@ func (r *WorkerPoolReconciler) buildStatefulSet(pool *kelos.WorkerPool, stsName,
 				VolumeMounts: []corev1.VolumeMount{
 					{Name: PluginVolumeName, MountPath: PluginMountPath},
 				},
+				SecurityContext: restrictedSecurityContext(&agentUID),
 			})
 		}
 

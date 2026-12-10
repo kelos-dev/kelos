@@ -63,6 +63,7 @@ discovery jobs.
 | **kelos-reviewer** | Webhook: PR comment `/kelos review` | Claude Opus | Reviews PRs on demand — analyzes code, checks conventions, and updates a sticky review comment |
 | **kelos-api-reviewer** | Webhook: issue/PR comment `/kelos api-review` | Claude Opus | Reviews Kubernetes API design on issues or PRs — naming, compatibility, CRD validation |
 | **kelos-pr-responder** | Webhook: PR comment/review `/kelos pick-up` | GPT-6.2 Astra | Creates a durable Session with the open PR URL on its existing branch |
+| **kelos-pr-session** | Webhook: PR comment `/kelos session` | GPT-6.2 Astra | Opens a durable Session on the PR branch and waits for instructions |
 | **kelos-triage** | Webhook: issue opened/labeled/reopened (`needs-actor`) | Claude Opus | Classifies issues by kind/priority, detects duplicates, and recommends an actor |
 | **kelos-fake-user** | Cron (daily 09:00 UTC) | Claude Sonnet | Tests DX as a new user and maintains one unassigned issue slot for the highest-impact problem found |
 | **kelos-fake-strategist** | Cron (every 12 hours) | Claude Opus | Explores new use cases, integrations, and API ideas while maintaining one unassigned strategic issue slot |
@@ -204,6 +205,16 @@ PR URL and asks the agent to find the best way to address it.
 ```bash
 kubectl apply -f self-development/base-agent.yaml
 kubectl apply -f self-development/kelos-pr-responder.yaml
+```
+
+### kelos-pr-session.yaml
+
+Post `/kelos session` on its own line in a conversation comment on an open
+Kelos PR as `gjkim42`. The Session opens on the PR head branch. Send the first
+message through the web or terminal client when you are ready to start work.
+
+```bash
+kubectl apply -f self-development/kelos-pr-session.yaml
 ```
 
 ### kelos-triage.yaml
@@ -507,8 +518,8 @@ retrigger it with a fresh comment or relabel after deployment.
 
 ### 5. Agent Credentials Secret
 
-All spawners share the `kelos-credentials` Secret and use OAuth. Workers and
-PR responders use Codex; other agents use Claude Code. Run `codex login`
+All spawners share the `kelos-credentials` Secret and use OAuth. The issue and PR
+SessionSpawners use Codex. Other agents use Claude Code. Run `codex login`
 locally, then create or update the Secret with both credentials:
 
 ```bash
@@ -608,7 +619,7 @@ To adapt these examples for your own repository:
          effort: xhigh
    ```
 
-   Workers and PR responders use `gpt-6.2-astra` through Codex. The other
+   The SessionSpawners use `gpt-6.2-astra` through Codex. The other
    spawners use Claude Code with `opus` for high-capability tasks and `sonnet`
    for lower-cost routine tasks.
    They set `effort` by role: `xhigh` for complex planning, coding, strategy,

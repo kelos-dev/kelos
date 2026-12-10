@@ -35,6 +35,7 @@ func TestSelfDevelopmentGitHubSpawnersUseWebhooks(t *testing.T) {
 		{file: "kelos-reviewer.yaml", events: []string{"issue_comment", "pull_request_review"}},
 		{file: "kelos-api-reviewer.yaml", events: []string{"issue_comment", "pull_request_review"}},
 		{file: "kelos-pr-responder.yaml", events: []string{"issue_comment", "pull_request_review"}},
+		{file: "kelos-pr-session.yaml", events: []string{"issue_comment"}},
 		{file: "kelos-squash-commits.yaml", events: []string{"issue_comment", "pull_request_review"}},
 		{file: "kelos-triage.yaml", events: []string{"issues"}},
 	}
@@ -205,6 +206,7 @@ func TestSelfDevelopmentSpawnersUseBaseAgent(t *testing.T) {
 		{dir: "self-development", file: "kelos-image-update.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-image-update-agent"}}},
 		{dir: "self-development", file: "kelos-planner.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-planner-agent"}}},
 		{dir: "self-development", file: "kelos-pr-responder.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}}},
+		{dir: "self-development", file: "kelos-pr-session.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}}},
 		{dir: "self-development", file: "kelos-reviewer.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-reviewer-agent"}}},
 		{dir: "self-development", file: "kelos-self-update.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-self-update-agent"}}},
 		{dir: "self-development", file: "kelos-squash-commits.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-dev-agent"}}},
@@ -330,11 +332,13 @@ func TestDevelopmentSessionSpawnerTemplates(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		dir  string
-		file string
+		dir           string
+		file          string
+		withoutPrompt bool
 	}{
 		{dir: "self-development", file: "kelos-workers.yaml"},
 		{dir: "self-development", file: "kelos-pr-responder.yaml"},
+		{dir: "self-development", file: "kelos-pr-session.yaml", withoutPrompt: true},
 		{dir: "self-development/agora", file: "agora-workers.yaml"},
 		{dir: "self-development/agora", file: "agora-pr-responder.yaml"},
 		{dir: "self-development/kanon", file: "kanon-workers.yaml"},
@@ -360,8 +364,8 @@ func TestDevelopmentSessionSpawnerTemplates(t *testing.T) {
 			if storage := claim.Resources.Requests[corev1.ResourceStorage]; storage.Cmp(resource.MustParse("10Gi")) != 0 {
 				t.Fatalf("%s volumeClaimTemplate storage = %s, want 10Gi", tt.file, storage.String())
 			}
-			if sessionSpawner.Spec.SessionTemplate.InitialPrompt == "" {
-				t.Fatalf("%s sessionTemplate.initialPrompt is empty", tt.file)
+			if empty := sessionSpawner.Spec.SessionTemplate.InitialPrompt == ""; empty != tt.withoutPrompt {
+				t.Fatalf("%s initialPrompt empty = %t, want %t", tt.file, empty, tt.withoutPrompt)
 			}
 			if enabled := sessionSpawner.Spec.SessionTemplate.PromptSuggestions; enabled == nil || !*enabled {
 				t.Errorf("%s sessionTemplate.promptSuggestions must be true", tt.file)
@@ -548,6 +552,33 @@ func TestDevelopmentPRResponderSessionSpawnersMatchPickUpOnPullRequests(t *testi
 	}
 }
 
+func TestKelosPRSession(t *testing.T) {
+	t.Parallel()
+
+	spawner := readSessionSpawnerFromDir(t, "self-development", "kelos-pr-session.yaml")
+	filters := spawner.Spec.When.GitHubWebhook.Filters
+	wantFilters := []kelos.GitHubWebhookFilter{{
+		Event:       "issue_comment",
+		Action:      "created",
+		BodyPattern: `(?m)^/kelos session[ \t]*\r?$`,
+		CommentOn:   kelos.CommentOnPullRequest,
+		State:       "open",
+		Author:      "gjkim42",
+	}}
+	if !reflect.DeepEqual(filters, wantFilters) {
+		t.Fatalf("filters = %+v, want %+v", filters, wantFilters)
+	}
+
+	session, err := sessionbuilder.Build("pr-session", "default", &spawner.Spec.SessionTemplate,
+		map[string]interface{}{"Branch": "feature-branch"}, sessionbuilder.SpawnerRef{Name: spawner.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.Spec.InitialBranch != "feature-branch" || session.Spec.InitialPrompt != "" {
+		t.Fatalf("initialBranch = %q, initialPrompt = %q", session.Spec.InitialBranch, session.Spec.InitialPrompt)
+	}
+}
+
 func TestDevelopmentCommandPatternsMatchCommandLines(t *testing.T) {
 	t.Parallel()
 
@@ -561,6 +592,7 @@ func TestDevelopmentCommandPatternsMatchCommandLines(t *testing.T) {
 		{dir: "self-development", file: "kelos-reviewer.yaml", command: "/kelos review"},
 		{dir: "self-development", file: "kelos-api-reviewer.yaml", command: "/kelos api-review"},
 		{dir: "self-development", file: "kelos-pr-responder.yaml", command: "/kelos pick-up"},
+		{dir: "self-development", file: "kelos-pr-session.yaml", command: "/kelos session"},
 		{dir: "self-development", file: "kelos-squash-commits.yaml", command: "/kelos squash-commits"},
 		{dir: "self-development/agora", file: "agora-workers.yaml", command: "/kelos pick-up"},
 		{dir: "self-development/agora", file: "agora-pr-responder.yaml", command: "/kelos pick-up"},
@@ -1088,6 +1120,7 @@ func TestDevelopmentSpawnersSetExpectedModelAndEffort(t *testing.T) {
 		{dir: "self-development", file: "kelos-image-update.yaml", model: "sonnet", effort: "medium"},
 		{dir: "self-development", file: "kelos-planner.yaml", model: "opus", effort: "xhigh"},
 		{dir: "self-development", file: "kelos-pr-responder.yaml", model: "gpt-6.2-astra", effort: "xhigh"},
+		{dir: "self-development", file: "kelos-pr-session.yaml", model: "gpt-6.2-astra", effort: "xhigh"},
 		{dir: "self-development", file: "kelos-reviewer.yaml", model: "opus", effort: "xhigh"},
 		{dir: "self-development", file: "kelos-self-update.yaml", model: "opus", effort: "xhigh"},
 		{dir: "self-development", file: "kelos-squash-commits.yaml", model: "sonnet", effort: "medium"},

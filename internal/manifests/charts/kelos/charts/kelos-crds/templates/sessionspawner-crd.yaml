@@ -7839,9 +7839,6 @@ spec:
             - message: sessionTemplate.worker.workspaceRef.name is required
               rule: has(self.sessionTemplate.worker.workspaceRef) && size(self.sessionTemplate.worker.workspaceRef.name)
                 > 0
-            - message: sessionTemplate.initialPrompt is required
-              rule: has(self.sessionTemplate.initialPrompt) && size(self.sessionTemplate.initialPrompt)
-                > 0
             - message: sessionTemplate.worker.credentials or spec.credentials is required
               rule: has(self.sessionTemplate.worker.credentials) || has(self.credentials)
             - message: spec.credentials is mutually exclusive with sessionTemplate.worker.credentials

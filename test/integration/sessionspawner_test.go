@@ -67,11 +67,10 @@ var _ = Describe("SessionSpawner", func() {
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "error: %v", err)
 	})
 
-	It("requires a templated initialPrompt", func() {
+	It("accepts a SessionSpawner without an initial prompt", func() {
 		spawner := validSessionSpawner(namespace, "missing-prompt")
 		spawner.Spec.SessionTemplate.InitialPrompt = ""
-		err := k8sClient.Create(ctx, spawner)
-		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "error: %v", err)
+		Expect(k8sClient.Create(ctx, spawner)).To(Succeed())
 	})
 
 	It("requires a named workspace reference", func() {

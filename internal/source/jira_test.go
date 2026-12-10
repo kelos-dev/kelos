@@ -374,6 +374,86 @@ func TestJiraDiscoverADFComments(t *testing.T) {
 	}
 }
 
+func TestJiraDiscoverDescription(t *testing.T) {
+	adfDescription := map[string]interface{}{
+		"type":    "doc",
+		"version": 1,
+		"content": []interface{}{
+			map[string]interface{}{
+				"type": "paragraph",
+				"content": []interface{}{
+					map[string]interface{}{
+						"type": "text",
+						"text": "ADF description text",
+					},
+				},
+			},
+		},
+	}
+
+	response := jiraSearchResponse{
+		IsLast: true,
+		Issues: []jiraIssue{
+			{
+				Key: "PROJ-1",
+				Fields: jiraIssueFields{
+					Summary:     "Issue with string description",
+					Description: "Plain string description",
+				},
+			},
+			{
+				Key: "PROJ-2",
+				Fields: jiraIssueFields{
+					Summary:     "Issue with ADF description",
+					Description: adfDescription,
+				},
+			},
+			{
+				Key: "PROJ-3",
+				Fields: jiraIssueFields{
+					Summary: "Issue without description",
+				},
+			},
+		},
+	}
+
+	var receivedFields string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/rest/api/2/search/jql" {
+			receivedFields = r.URL.Query().Get("fields")
+			json.NewEncoder(w).Encode(response)
+		}
+	}))
+	defer server.Close()
+
+	s := &JiraSource{
+		BaseURL: server.URL,
+		Project: "PROJ",
+	}
+
+	items, err := s.Discover(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if !strings.Contains(receivedFields, "description") {
+		t.Errorf("expected fields param to request description, got %q", receivedFields)
+	}
+
+	if len(items) != 3 {
+		t.Fatalf("expected 3 items, got %d", len(items))
+	}
+	if items[0].Body != "Plain string description" {
+		t.Errorf("expected Body %q, got %q", "Plain string description", items[0].Body)
+	}
+	if items[1].Body != "ADF description text" {
+		t.Errorf("expected Body %q, got %q", "ADF description text", items[1].Body)
+	}
+	if items[2].Body != "" {
+		t.Errorf("expected empty Body for missing description, got %q", items[2].Body)
+	}
+}
+
 func TestJiraDiscoverNoIssueType(t *testing.T) {
 	response := jiraSearchResponse{
 		IsLast: true,

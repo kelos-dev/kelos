@@ -2,7 +2,9 @@
 
 Managed multi-step workflows. The sequential example scaffolds a feature,
 writes tests, and opens a pull request. The matrix example fans out a review
-across components and focus areas, then consolidates the findings.
+across components and focus areas, then consolidates the findings. The
+conditional example lets an agent choose which review stage runs. The dynamic
+matrix example lets an agent decide what the review fans out over.
 
 ## Use Case
 
@@ -19,6 +21,8 @@ The pipeline status summarizes progress with bounded per-stage counts.
 | `workspace.yaml` | Workspace | Git repository to clone |
 | `pipeline.yaml` | TaskPipeline | Three-stage feature development workflow |
 | `matrix-pipeline.yaml` | TaskPipeline | Matrix fan-out followed by a summary stage |
+| `conditional-pipeline.yaml` | TaskPipeline | Classification stage that selects one of two review stages |
+| `dynamic-matrix-pipeline.yaml` | TaskPipeline | Listing stage whose JSON answer sets the next stage's matrix |
 
 ## Sequential Pipeline
 
@@ -69,6 +73,42 @@ Task for each item, for a total of four Tasks. The
 values and captured `response` results through `.Stages`. Agent responses are
 base64-encoded in Task results, so the summary prompt tells the agent to decode
 them before producing the report.
+
+## Conditional Pipeline
+
+```text
+classify
+    │  replies "docs" or "code"
+    ▼
+review-docs   runs only when classify replied "docs"
+    ▼
+review-code   runs for any other reply
+```
+
+Each review stage has a `when` expression that decodes the `classify` stage's
+`response` result with `b64dec` and compares it against a list of values. The
+stage whose expression is not met is `Skipped`: it creates no Task, and the
+pipeline still succeeds once the selected stage does.
+
+## Dynamic Matrix Pipeline
+
+```text
+list-packages
+    │  replies [{"package": "internal/controller"}, ...]
+    ▼
+review(package 1) ─┐
+review(package 2) ─┼──▶ summarize
+review(package N) ─┘
+```
+
+The `review` stage sets `matrix.itemsFrom` instead of `matrix.items`. When the
+stage would start, Kelos renders the template, which decodes the
+`list-packages` stage's `response` result with `b64dec`, and parses the text as
+a JSON array of objects with string values. Each object becomes one Task, and
+its keys are available as `.Matrix` in the prompt and to later stages through
+`.Stages`, the same as static items. An empty array `[]` skips the stage. Text
+that is not such an array fails the stage and the pipeline, and no review Task
+is created.
 
 ## Steps
 
@@ -131,9 +171,35 @@ Watch the four review Tasks run in parallel, followed by the summary Task:
 kubectl get tasks -l kelos.dev/taskpipeline=matrix-review -w
 ```
 
+## Run the Conditional Example
+
+After applying the secrets and Workspace from step 3, apply the conditional
+pipeline:
+
+```bash
+kubectl apply -f examples/07-task-pipeline/conditional-pipeline.yaml
+kubectl wait --for=condition=Succeeded taskpipeline/triage-change --timeout=30m
+kubectl get taskpipeline triage-change -o jsonpath='{range .status.stageStatuses[*]}{.name}{"\t"}{.phase}{"\n"}{end}'
+```
+
+One review stage reports `Succeeded` and the other `Skipped`.
+
+## Run the Dynamic Matrix Example
+
+After applying the secrets and Workspace from step 3, apply the dynamic matrix
+pipeline:
+
+```bash
+kubectl apply -f examples/07-task-pipeline/dynamic-matrix-pipeline.yaml
+kubectl get tasks -l kelos.dev/taskpipeline=dynamic-review -w
+```
+
+The `review` stage reports `Total: 0` until `list-packages` succeeds, then one
+review Task per listed package.
+
 ## Cleanup
 
-Delete both examples and all owned Tasks. Resources that were not applied are
+Delete all four examples and all owned Tasks. Resources that were not applied are
 ignored:
 
 ```bash
@@ -146,6 +212,9 @@ kubectl delete --ignore-not-found -f examples/07-task-pipeline/
   already active are allowed to finish before the pipeline becomes `Failed`.
 - `TaskPipeline.spec.stages` is immutable. Delete and recreate the resource to
   run a modified workflow.
+- Conditional stages are covered in the
+  [TaskPipeline reference](../../docs/reference.md#conditional-stages), and
+  `matrix.itemsFrom` in [Dynamic Matrix](../../docs/reference.md#dynamic-matrix).
 - Matrix item order determines child Task indexes and the order exposed to later
   stages. The full matrix API and template context are covered in the
   [TaskPipeline reference](../../docs/reference.md#taskpipeline).

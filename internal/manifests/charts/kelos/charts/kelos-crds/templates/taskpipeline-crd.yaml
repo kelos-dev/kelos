@@ -51,6 +51,15 @@ spec:
           spec:
             description: TaskPipelineSpec defines an ordered sequence of stages.
             properties:
+              params:
+                additionalProperties:
+                  type: string
+                description: |-
+                  Params are string values exposed to stage prompt, branch, and when expression
+                  templates as .Params. A TaskSpawner with pipelineTemplate sets them from
+                  the work item's template variables.
+                maxProperties: 64
+                type: object
               stages:
                 description: Stages execute in order. Tasks within a matrix stage
                   execute in parallel.
@@ -78,9 +87,19 @@ spec:
                           - message: matrix items must define the same keys
                             rule: self.all(item, size(item) == size(self[0]) && item.all(key,
                               key in self[0]))
-                      required:
-                      - items
+                        itemsFrom:
+                          description: |-
+                            ItemsFrom is a Go template rendered with .Params and .Stages when the
+                            stage would start, after its when expressions are met. The rendered text,
+                            with surrounding whitespace trimmed, must be a JSON array of objects whose
+                            values are all strings, with the same limits as items. An empty array
+                            skips the stage; any other invalid result fails it.
+                          minLength: 1
+                          type: string
                       type: object
+                      x-kubernetes-validations:
+                      - message: exactly one of items or itemsFrom is required
+                        rule: has(self.items) != has(self.itemsFrom)
                     name:
                       description: Name identifies this stage within the pipeline.
                       maxLength: 63
@@ -7202,6 +7221,50 @@ spec:
                           == 0'
                       - message: concurrency is not supported with workerPoolRef
                         rule: '!has(self.workerPoolRef) || !has(self.concurrency)'
+                    when:
+                      description: |-
+                        When lists expressions that must all be met for the stage to run. They
+                        are evaluated when the stage would otherwise start. A stage whose
+                        expressions are not met is Skipped: it creates no Tasks, and later stages
+                        proceed as if it succeeded.
+                      items:
+                        description: PipelineWhenExpression gates a stage on a value
+                          rendered from earlier stages.
+                        properties:
+                          input:
+                            description: |-
+                              Input is a Go template rendered with .Params and .Stages, the results of
+                              completed earlier stages. Leading and trailing whitespace is trimmed from the
+                              rendered value before it is compared.
+                            minLength: 1
+                            type: string
+                          operator:
+                            description: Operator compares the rendered input against
+                              values.
+                            enum:
+                            - In
+                            - NotIn
+                            type: string
+                          values:
+                            description: |-
+                              Values is the set the rendered input is compared against. Comparison is
+                              exact and case-sensitive. Values must not have leading or trailing
+                              whitespace, because the rendered input is trimmed and could never match.
+                            items:
+                              pattern: ^([^\s\v\x{85}\p{Z}]([\s\S]*[^\s\v\x{85}\p{Z}])?)?$
+                              type: string
+                            maxItems: 32
+                            minItems: 1
+                            type: array
+                            x-kubernetes-list-type: atomic
+                        required:
+                        - input
+                        - operator
+                        - values
+                        type: object
+                      maxItems: 8
+                      type: array
+                      x-kubernetes-list-type: atomic
                   required:
                   - name
                   - taskTemplate
@@ -7210,6 +7273,16 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: atomic
+              ttlSecondsAfterFinished:
+                description: |-
+                  TTLSecondsAfterFinished limits the lifetime of a TaskPipeline that has
+                  finished (either Succeeded or Failed). If set, the TaskPipeline and its
+                  child Tasks are deleted the given number of seconds after it reaches a
+                  terminal phase. If unset, the TaskPipeline is not deleted automatically.
+                  If set to zero, it is eligible for deletion as soon as it finishes.
+                format: int32
+                minimum: 0
+                type: integer
             required:
             - stages
             type: object
@@ -7219,6 +7292,9 @@ spec:
                 == stage.name))
             - message: TaskPipeline stages are immutable after creation
               rule: self.stages == oldSelf.stages
+            - message: TaskPipeline params are immutable after creation
+              rule: has(self.params) == has(oldSelf.params) && (!has(self.params)
+                || self.params == oldSelf.params)
           status:
             description: TaskPipelineStatus defines the observed state of a TaskPipeline.
             properties:
@@ -7310,8 +7386,9 @@ spec:
                       description: Name identifies the pipeline stage.
                       type: string
                     phase:
-                      description: Phase uses the Task phase vocabulary to summarize
-                        this stage's Tasks.
+                      description: |-
+                        Phase uses the Task phase vocabulary to summarize this stage's Tasks,
+                        plus Skipped when the stage's when expressions were not met.
                       type: string
                     succeeded:
                       description: Succeeded is the number of successful Tasks.

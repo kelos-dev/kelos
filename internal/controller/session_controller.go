@@ -1772,16 +1772,7 @@ func (r *SessionReconciler) buildSessionStatefulSet(session *kelos.Session, work
 		Image:           r.SessionRuntimeImage,
 		ImagePullPolicy: r.SessionRuntimeImagePullPolicy,
 		Args:            []string{"--self-copy", sessionRuntimeBinary},
-		SecurityContext: &corev1.SecurityContext{
-			AllowPrivilegeEscalation: ptr.To(false),
-			Capabilities: &corev1.Capabilities{
-				Drop: []corev1.Capability{"ALL"},
-			},
-			RunAsNonRoot: ptr.To(true),
-			SeccompProfile: &corev1.SeccompProfile{
-				Type: corev1.SeccompProfileTypeRuntimeDefault,
-			},
-		},
+		SecurityContext: restrictedSecurityContext(nil),
 		VolumeMounts: []corev1.VolumeMount{{
 			Name:      sessionRuntimeVolumeName,
 			MountPath: sessionRuntimeMountPath,

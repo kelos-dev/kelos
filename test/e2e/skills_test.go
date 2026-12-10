@@ -16,6 +16,8 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
 	"github.com/kelos-dev/kelos/test/e2e/framework"
@@ -80,7 +82,20 @@ var _ = Describe("Task with skills.sh AgentConfig", func() {
 		}
 	})
 
-	It("should run a Task with skills.sh agentconfig to completion", func() {
+	It("should run a Task with skills.sh packages in a restricted namespace", func() {
+		By("enforcing restricted Pod Security in the test namespace")
+		_, err := f.Clientset.CoreV1().Namespaces().Patch(context.TODO(), f.Namespace, types.MergePatchType,
+			[]byte(`{"metadata":{"labels":{"pod-security.kubernetes.io/enforce":"restricted"}}}`), metav1.PatchOptions{})
+		Expect(err).NotTo(HaveOccurred())
+
+		sc := &corev1.SecurityContext{
+			RunAsUser:                ptr.To(int64(61100)),
+			RunAsNonRoot:             ptr.To(true),
+			AllowPrivilegeEscalation: ptr.To(false),
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+		}
+
 		By("creating OAuth credentials secret")
 		f.CreateSecret("claude-credentials",
 			"CLAUDE_CODE_OAUTH_TOKEN="+oauthToken)
@@ -109,15 +124,17 @@ var _ = Describe("Task with skills.sh AgentConfig", func() {
 				},
 				AgentConfigRefs: []kelos.AgentConfigReference{{Name: "skills-ac"}},
 				PodOverrides: &kelos.PodOverrides{
+					ContainerSecurityContext: sc,
 					// Deterministic install check: this runs after the
 					// built-in skills-install init container and fails the
 					// Job when the skill is not in the plugin layout,
 					// distinguishing installation bugs from agent-side
 					// discovery bugs without involving the model.
 					ExtraInitContainers: []corev1.Container{{
-						Name:    "verify-skills-install",
-						Image:   "busybox:1.37",
-						Command: []string{"sh", "-c", "test -f /kelos/plugin/skills-sh/skills/kelos-e2e/SKILL.md"},
+						Name:            "verify-skills-install",
+						SecurityContext: sc,
+						Image:           "busybox:1.37",
+						Command:         []string{"sh", "-c", "test -f /kelos/plugin/skills-sh/skills/kelos-e2e/SKILL.md"},
 						VolumeMounts: []corev1.VolumeMount{{
 							Name:      "kelos-plugin",
 							MountPath: "/kelos/plugin",

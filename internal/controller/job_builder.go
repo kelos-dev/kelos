@@ -83,9 +83,8 @@ const (
 	// discover them the same way as inline plugins.
 	SkillsShPluginName = "skills-sh"
 
-	// NodeImage is the image used for running Node.js-based init containers
-	// (e.g., installing skills.sh packages).
-	NodeImage = "node:22.14.0-alpine"
+	// NodeImage includes both npx and git for installing skills.sh packages.
+	NodeImage = "node:22.14.0-bookworm"
 
 	// GHConfigDir is the directory used for gh CLI configuration when
 	// workspace auth is enabled. It is placed on the shared workspace
@@ -354,6 +353,16 @@ func upstreamRepoEnvValue(remotes []kelos.GitRemote) string {
 	return ""
 }
 
+func restrictedSecurityContext(runAsUser *int64) *corev1.SecurityContext {
+	return &corev1.SecurityContext{
+		RunAsUser:                runAsUser,
+		RunAsNonRoot:             ptr.To(true),
+		AllowPrivilegeEscalation: ptr.To(false),
+		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+}
+
 // buildAgentJob creates a Job for the given agent type.
 func (b *JobBuilder) buildAgentJob(task *kelos.Task, workspace *kelos.WorkspaceSpec, agentConfig *kelos.AgentConfigSpec, defaultImage string, pullPolicy corev1.PullPolicy, prompt string) (*batchv1.Job, error) {
 	image := defaultImage
@@ -575,14 +584,12 @@ func (b *JobBuilder) buildAgentJob(task *kelos.Task, workspace *kelos.WorkspaceS
 		cloneArgs = append(cloneArgs, workspaceCloneBranchesFlag(workspace), "--depth", "1", "--", workspace.Repo, targetPath)
 
 		initContainer := corev1.Container{
-			Name:         "git-clone",
-			Image:        GitCloneImage,
-			Args:         cloneArgs,
-			Env:          workspaceEnvVars,
-			VolumeMounts: append([]corev1.VolumeMount(nil), workspaceVolumeMounts...),
-			SecurityContext: &corev1.SecurityContext{
-				RunAsUser: &agentUID,
-			},
+			Name:            "git-clone",
+			Image:           GitCloneImage,
+			Args:            cloneArgs,
+			Env:             workspaceEnvVars,
+			VolumeMounts:    append([]corev1.VolumeMount(nil), workspaceVolumeMounts...),
+			SecurityContext: restrictedSecurityContext(&agentUID),
 		}
 
 		if commitRef {
@@ -626,13 +633,11 @@ func (b *JobBuilder) buildAgentJob(task *kelos.Task, workspace *kelos.WorkspaceS
 				)
 			}
 			remoteSetupContainer := corev1.Container{
-				Name:         "remote-setup",
-				Image:        GitCloneImage,
-				Command:      []string{"sh", "-c", strings.Join(parts, " && ")},
-				VolumeMounts: []corev1.VolumeMount{volumeMount},
-				SecurityContext: &corev1.SecurityContext{
-					RunAsUser: &agentUID,
-				},
+				Name:            "remote-setup",
+				Image:           GitCloneImage,
+				Command:         []string{"sh", "-c", strings.Join(parts, " && ")},
+				VolumeMounts:    []corev1.VolumeMount{volumeMount},
+				SecurityContext: restrictedSecurityContext(&agentUID),
 			}
 			initContainers = append(initContainers, remoteSetupContainer)
 		}
@@ -694,14 +699,12 @@ fi`,
 				Value: task.Spec.Branch,
 			})
 			branchSetupContainer := corev1.Container{
-				Name:         "branch-setup",
-				Image:        GitCloneImage,
-				Command:      []string{"sh", "-c", branchSetupScript},
-				Env:          branchEnv,
-				VolumeMounts: append([]corev1.VolumeMount(nil), workspaceVolumeMounts...),
-				SecurityContext: &corev1.SecurityContext{
-					RunAsUser: &agentUID,
-				},
+				Name:            "branch-setup",
+				Image:           GitCloneImage,
+				Command:         []string{"sh", "-c", branchSetupScript},
+				Env:             branchEnv,
+				VolumeMounts:    append([]corev1.VolumeMount(nil), workspaceVolumeMounts...),
+				SecurityContext: restrictedSecurityContext(&agentUID),
 			}
 			initContainers = append(initContainers, branchSetupContainer)
 		}
@@ -713,13 +716,11 @@ fi`,
 			}
 
 			injectionContainer := corev1.Container{
-				Name:         "workspace-files",
-				Image:        GitCloneImage,
-				Command:      []string{"sh", "-c", injectionScript},
-				VolumeMounts: []corev1.VolumeMount{volumeMount},
-				SecurityContext: &corev1.SecurityContext{
-					RunAsUser: &agentUID,
-				},
+				Name:            "workspace-files",
+				Image:           GitCloneImage,
+				Command:         []string{"sh", "-c", injectionScript},
+				VolumeMounts:    []corev1.VolumeMount{volumeMount},
+				SecurityContext: restrictedSecurityContext(&agentUID),
 			}
 			initContainers = append(initContainers, injectionContainer)
 		}
@@ -796,7 +797,7 @@ fi`,
 					{Name: PluginVolumeName, MountPath: PluginMountPath},
 					{Name: PluginStagingVolumeName, MountPath: PluginStagingMountPath, ReadOnly: true},
 				},
-				SecurityContext: &corev1.SecurityContext{RunAsUser: &agentUID},
+				SecurityContext: restrictedSecurityContext(&agentUID),
 			})
 		}
 
@@ -821,6 +822,7 @@ fi`,
 				VolumeMounts: []corev1.VolumeMount{
 					{Name: PluginVolumeName, MountPath: PluginMountPath},
 				},
+				SecurityContext: restrictedSecurityContext(&agentUID),
 			})
 		}
 
@@ -1692,15 +1694,10 @@ func skillsAuthEnvMap(authEnvs []skillsAuthEnv) map[string]string {
 
 // buildSkillsInstallScript generates a shell script that installs skills.sh
 // packages into the plugin volume using "npx skills add".
-// The script installs git (required by the skills CLI to clone repositories),
-// then relocates the installed skills into the <plugin>/skills/<skill>
-// layout that agent entrypoints discover, and ensures all output files are
-// owned by AgentUID.
+// The script relocates installed skills into the <plugin>/skills/<skill>
+// layout that agent entrypoints discover.
 func buildSkillsInstallScript(skills []kelos.SkillsShSpec, authEnvs []skillsAuthEnv) (string, error) {
-	lines := []string{
-		"set -eu",
-		"apk add --no-cache git >/dev/null 2>&1",
-	}
+	lines := []string{"set -eu"}
 	authEnvBySecret := skillsAuthEnvMap(authEnvs)
 	hasRequiredSkills := false
 	if len(authEnvBySecret) > 0 {
@@ -1777,7 +1774,6 @@ func buildSkillsInstallScript(skills []kelos.SkillsShSpec, authEnvs []skillsAuth
 	}
 	lines = append(lines,
 		fmt.Sprintf("rm -rf %s %s", shellQuote(path.Join(PluginMountPath, ".agents")), shellQuote(path.Join(PluginMountPath, ".npm"))),
-		fmt.Sprintf("chown -R %d:%d %s", AgentUID, AgentUID, shellQuote(PluginMountPath)),
 	)
 
 	return strings.Join(lines, "\n"), nil

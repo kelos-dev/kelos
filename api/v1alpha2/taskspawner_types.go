@@ -49,9 +49,10 @@ type When struct {
 	// GenericWebhook triggers task spawning from arbitrary HTTP POST payloads.
 	// Any system that can send an HTTP POST with a JSON body can trigger
 	// tasks through this source. On the per-source server the URL path is
-	// /webhook/<source>; deliveries are not signature-verified, so restrict
-	// access at the network layer. Set gatewayRef to route through a
-	// WebhookGateway instead.
+	// /webhook/<source>. A source with <SOURCE>_WEBHOOK_TOKEN set on that
+	// server requires "Authorization: Bearer <token>"; a source with no token
+	// is unauthenticated, so restrict access at the network layer. Set
+	// gatewayRef to route through a WebhookGateway instead.
 	// +optional
 	GenericWebhook *GenericWebhook `json:"webhook,omitempty"`
 
@@ -647,9 +648,10 @@ type LinearWebhookFilter struct {
 // GenericWebhook configures webhook-driven task spawning from arbitrary HTTP
 // POST payloads with JSON bodies. Any system that can send an HTTP POST can
 // trigger tasks through this source. On the per-source server the URL path is
-// /webhook/<source> and deliveries are not signature-verified, so restrict
-// access at the network layer. Set gatewayRef to route through a
-// WebhookGateway instead.
+// /webhook/<source>. A source with <SOURCE>_WEBHOOK_TOKEN set on that server
+// requires "Authorization: Bearer <token>"; a source with no token is
+// unauthenticated. Request signatures (HMAC) are not validated. Set gatewayRef
+// to route through a WebhookGateway instead.
 // +kubebuilder:validation:XValidation:rule="'id' in self.fieldMapping",message="fieldMapping must include an 'id' key for deduplication and task naming"
 type GenericWebhook struct {
 	// Source is a short identifier for this webhook source (e.g., "notion",

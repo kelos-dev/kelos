@@ -610,6 +610,10 @@ func (h *WebhookHandler) createTask(ctx context.Context, spawner *kelos.TaskSpaw
 
 	log.Info("Extracted template variables", "ID", templateVars["ID"], "Title", templateVars["Title"], "Action", templateVars["Action"])
 
+	if spawner.Spec.PipelineTemplate != nil {
+		return h.createTaskPipeline(ctx, spawner, eventType, deliveryID, templateVars)
+	}
+
 	// Pre-Create deduplication: when a deterministic nameTemplate is configured,
 	// the name is context-independent, so resolve it and skip if this spawner
 	// already owns a Task with it — before fetching context sources or building.
@@ -656,12 +660,10 @@ func (h *WebhookHandler) createTask(ctx context.Context, spawner *kelos.TaskSpaw
 	// BuildTask renders the name from it and this default is ignored.
 	taskName := webhookSpawnName(spawner.Name, eventType, deliveryID)
 
-	// Resolve GVK for the spawner owner reference
-	gvks, _, err := h.client.Scheme().ObjectKinds(spawner)
-	if err != nil || len(gvks) == 0 {
-		return false, fmt.Errorf("failed to get GVK for TaskSpawner: %w", err)
+	spawnerRef, err := h.spawnerRef(spawner)
+	if err != nil {
+		return false, err
 	}
-	gvk := gvks[0]
 
 	// Create the task — BuildTask sets kelos.dev/taskspawner label and owner reference
 	task, err := h.taskBuilder.BuildTask(
@@ -669,12 +671,7 @@ func (h *WebhookHandler) createTask(ctx context.Context, spawner *kelos.TaskSpaw
 		spawner.Namespace,
 		&spawner.Spec.TaskTemplate,
 		templateVars,
-		&taskbuilder.SpawnerRef{
-			Name:       spawner.Name,
-			UID:        string(spawner.UID),
-			APIVersion: gvk.GroupVersion().String(),
-			Kind:       gvk.Kind,
-		},
+		spawnerRef,
 	)
 	if err != nil {
 		return false, fmt.Errorf("failed to build task: %w", err)
@@ -742,6 +739,42 @@ func (h *WebhookHandler) createTask(ctx context.Context, spawner *kelos.TaskSpaw
 	}
 
 	return true, nil
+}
+
+// createTaskPipeline creates a TaskPipeline for a TaskSpawner with a
+// pipelineTemplate. The pipeline gets the name the Task would have had by
+// default, since pipelineTemplate has no nameTemplate, and the work item's
+// string template variables as params. It returns false when the delivery was
+// deduplicated against a TaskPipeline this spawner already owns.
+func (h *WebhookHandler) createTaskPipeline(ctx context.Context, spawner *kelos.TaskSpawner, eventType, deliveryID string, templateVars map[string]interface{}) (bool, error) {
+	spawnerRef, err := h.spawnerRef(spawner)
+	if err != nil {
+		return false, err
+	}
+	name := webhookSpawnName(spawner.Name, eventType, deliveryID)
+	pipeline := h.taskBuilder.BuildTaskPipeline(name, spawner.Namespace, spawner.Spec.PipelineTemplate, templateVars, spawnerRef)
+	created, err := taskbuilder.CreateSpawnedTaskPipeline(ctx, h.client, pipeline, spawner.Name, spawner.UID)
+	if err != nil {
+		return false, err
+	}
+	if !created {
+		h.log.Info("TaskPipeline already exists for spawner, skipping duplicate", "taskPipeline", name, "spawner", spawner.Name)
+	}
+	return created, nil
+}
+
+// spawnerRef identifies spawner as the owner of the objects created for it.
+func (h *WebhookHandler) spawnerRef(spawner *kelos.TaskSpawner) (*taskbuilder.SpawnerRef, error) {
+	gvks, _, err := h.client.Scheme().ObjectKinds(spawner)
+	if err != nil || len(gvks) == 0 {
+		return nil, fmt.Errorf("failed to get GVK for TaskSpawner: %w", err)
+	}
+	return &taskbuilder.SpawnerRef{
+		Name:       spawner.Name,
+		UID:        string(spawner.UID),
+		APIVersion: gvks[0].GroupVersion().String(),
+		Kind:       gvks[0].Kind,
+	}, nil
 }
 
 // webhookSpawnName preserves the deterministic naming used for webhook-created

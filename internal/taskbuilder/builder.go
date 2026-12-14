@@ -2,12 +2,14 @@ package taskbuilder
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"strings"
 	"text/template"
 	"text/template/parse"
 	"unicode/utf8"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -20,6 +22,12 @@ import (
 // SpawnerLabel is set on Tasks created by a TaskSpawner and names the owning
 // spawner.
 const SpawnerLabel = "kelos.dev/taskspawner"
+
+// PipelineSpawnerLabel is set on the child Tasks of a TaskPipeline that a
+// TaskSpawner created, and names that spawner. It is distinct from
+// SpawnerLabel so that listing a spawner's Tasks by SpawnerLabel does not also
+// count its pipelines' children.
+const PipelineSpawnerLabel = "kelos.dev/pipeline-taskspawner"
 
 // TaskBuilder creates Tasks from templates and work item data.
 type TaskBuilder struct {
@@ -276,6 +284,82 @@ func ResolveTaskName(defaultName string, taskTemplate *kelos.TaskTemplate, templ
 	return name, nil
 }
 
+// BuildTaskPipeline creates a TaskPipeline from a TaskSpawner pipeline template.
+// The work item's string template variables become the pipeline's params, which
+// stage templates read as .Params. If spawnerRef is non-nil the
+// kelos.dev/taskspawner label and a controller owner reference are set.
+func (tb *TaskBuilder) BuildTaskPipeline(
+	name, namespace string,
+	pipelineTemplate *kelos.TaskSpawnerPipelineTemplate,
+	templateVars map[string]interface{},
+	spawnerRef *SpawnerRef,
+) *kelos.TaskPipeline {
+	var params map[string]string
+	for key, value := range templateVars {
+		text, ok := value.(string)
+		if !ok {
+			continue
+		}
+		if params == nil {
+			params = make(map[string]string)
+		}
+		params[key] = text
+	}
+
+	stages := make([]kelos.PipelineStage, len(pipelineTemplate.Stages))
+	for i := range pipelineTemplate.Stages {
+		pipelineTemplate.Stages[i].DeepCopyInto(&stages[i])
+	}
+	pipeline := &kelos.TaskPipeline{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+		},
+		Spec: kelos.TaskPipelineSpec{
+			Stages: stages,
+			Params: params,
+		},
+	}
+	if pipelineTemplate.TTLSecondsAfterFinished != nil {
+		ttl := *pipelineTemplate.TTLSecondsAfterFinished
+		pipeline.Spec.TTLSecondsAfterFinished = &ttl
+	}
+	if spawnerRef != nil {
+		pipeline.Labels = map[string]string{SpawnerLabel: spawnerRef.Name}
+		isController := true
+		pipeline.OwnerReferences = append(pipeline.OwnerReferences, metav1.OwnerReference{
+			APIVersion: spawnerRef.APIVersion,
+			Kind:       spawnerRef.Kind,
+			Name:       spawnerRef.Name,
+			UID:        types.UID(spawnerRef.UID),
+			Controller: &isController,
+		})
+	}
+	return pipeline
+}
+
+// CreateSpawnedTaskPipeline creates a TaskPipeline built by BuildTaskPipeline.
+// It returns true when the TaskPipeline was created. A name collision with a
+// TaskPipeline that belongs to the identified spawner is deduplication: it
+// returns false and no error. A collision with any other TaskPipeline is an
+// error.
+func CreateSpawnedTaskPipeline(ctx context.Context, cl client.Client, pipeline *kelos.TaskPipeline, spawnerName string, spawnerUID types.UID) (bool, error) {
+	if err := cl.Create(ctx, pipeline); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return false, fmt.Errorf("Creating TaskPipeline %s: %w", pipeline.Name, err)
+		}
+		existing := &kelos.TaskPipeline{}
+		if getErr := cl.Get(ctx, client.ObjectKey{Namespace: pipeline.Namespace, Name: pipeline.Name}, existing); getErr != nil {
+			return false, fmt.Errorf("reading existing TaskPipeline %s after create conflict: %w", pipeline.Name, getErr)
+		}
+		if ObjectBelongsToSpawner(existing, spawnerName, spawnerUID) {
+			return false, nil
+		}
+		return false, fmt.Errorf("TaskPipeline %s name collides with an existing TaskPipeline not owned by spawner %s", pipeline.Name, spawnerName)
+	}
+	return true, nil
+}
+
 // TaskBelongsToSpawner reports whether task was created by the identified
 // TaskSpawner. When the Task carries a controller owner reference, its UID must
 // equal spawnerUID — so a Task owned by a since-deleted spawner that shared this
@@ -284,8 +368,14 @@ func ResolveTaskName(defaultName string, taskTemplate *kelos.TaskTemplate, templ
 // manually-created Tasks). Used to decide whether an AlreadyExists collision is
 // a genuine deduplication or a clash with an unrelated Task.
 func TaskBelongsToSpawner(task *kelos.Task, spawnerName string, spawnerUID types.UID) bool {
+	return ObjectBelongsToSpawner(task, spawnerName, spawnerUID)
+}
+
+// ObjectBelongsToSpawner applies the TaskBelongsToSpawner ownership rules to
+// any object a TaskSpawner creates, such as a TaskPipeline.
+func ObjectBelongsToSpawner(obj metav1.Object, spawnerName string, spawnerUID types.UID) bool {
 	hasController := false
-	for _, ref := range task.OwnerReferences {
+	for _, ref := range obj.GetOwnerReferences() {
 		if ref.Controller != nil && *ref.Controller {
 			hasController = true
 			if ref.UID == spawnerUID {
@@ -296,7 +386,7 @@ func TaskBelongsToSpawner(task *kelos.Task, spawnerName string, spawnerUID types
 	if hasController {
 		return false
 	}
-	return task.Labels[SpawnerLabel] == spawnerName
+	return obj.GetLabels()[SpawnerLabel] == spawnerName
 }
 
 // nameTemplateForbiddenKey is the template variable a nameTemplate must not

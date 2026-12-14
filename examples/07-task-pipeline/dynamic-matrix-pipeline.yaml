@@ -1,0 +1,53 @@
+apiVersion: kelos.dev/v1alpha2
+kind: TaskPipeline
+metadata:
+  name: dynamic-review
+spec:
+  stages:
+    - name: list-packages
+      taskTemplate:
+        worker:
+          type: claude-code
+          credentials:
+            type: oauth
+            secretRef:
+              name: claude-credentials
+          workspaceRef:
+            name: my-workspace
+        prompt: |
+          List the top-level Go packages under internal/ in the checked-out repository.
+          Do not modify the repository. Pick at most five packages.
+          Reply with only a JSON array and no other text, one object per package, for example:
+          [{"package": "internal/controller"}, {"package": "internal/webhook"}]
+
+    - name: review
+      matrix:
+        itemsFrom: '{{index .Stages "list-packages" 0 "Results" "response" | b64dec}}'
+      taskTemplate:
+        worker:
+          type: claude-code
+          credentials:
+            type: oauth
+            secretRef:
+              name: claude-credentials
+          workspaceRef:
+            name: my-workspace
+        prompt: |
+          Review the {{.Matrix.package}} package for correctness issues.
+          Do not modify the repository. Return a concise one-line finding as your final response.
+
+    - name: summarize
+      taskTemplate:
+        worker:
+          type: claude-code
+          credentials:
+            type: oauth
+            secretRef:
+              name: claude-credentials
+          workspaceRef:
+            name: my-workspace
+        prompt: |
+          Consolidate these review findings into a prioritized report:
+          {{range index .Stages "review" -}}
+          - {{.Matrix.package}}: {{index .Results "response" | b64dec}}
+          {{end}}

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
+	"github.com/kelos-dev/kelos/internal/taskbuilder"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -7513,5 +7514,64 @@ func TestBranchSetupFetchesBlobsWithoutSavedCredentials(t *testing.T) {
 	cfg.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 	if out, err := cfg.Output(); err == nil && strings.TrimSpace(string(out)) != "" {
 		t.Errorf("Expected no credential.helper in .git/config, got %q", out)
+	}
+}
+
+func TestBuildJob_TaskSpawnerEnvFromPipelineSpawnerLabel(t *testing.T) {
+	tests := []struct {
+		name   string
+		labels map[string]string
+		want   string
+	}{
+		{
+			name:   "pipeline child Task",
+			labels: map[string]string{taskbuilder.PipelineSpawnerLabel: "call-review"},
+			want:   "call-review",
+		},
+		{
+			name: "spawner label wins",
+			labels: map[string]string{
+				taskbuilder.SpawnerLabel:         "direct",
+				taskbuilder.PipelineSpawnerLabel: "call-review",
+			},
+			want: "direct",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			task := &kelos.Task{
+				ObjectMeta: metav1.ObjectMeta{Name: "pipeline-child", Namespace: "default", Labels: tt.labels},
+				Spec: kelos.TaskSpec{
+					Type:   AgentTypeClaudeCode,
+					Prompt: "Hello",
+					Credentials: &kelos.Credentials{
+						Type:      kelos.CredentialTypeAPIKey,
+						SecretRef: &kelos.SecretReference{Name: "my-secret"},
+					},
+				},
+			}
+			job, err := NewJobBuilder().Build(task, nil, nil, task.Spec.Prompt)
+			if err != nil {
+				t.Fatalf("Build() returned error: %v", err)
+			}
+			var got []string
+			for _, env := range job.Spec.Template.Spec.Containers[0].Env {
+				if env.Name == "KELOS_TASKSPAWNER" {
+					got = append(got, env.Value)
+				}
+			}
+			if len(got) != 1 || got[0] != tt.want {
+				t.Fatalf("KELOS_TASKSPAWNER values = %q, want exactly %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestResolveTaskSpawnerIgnoresPipelineSpawnerLabel(t *testing.T) {
+	task := &kelos.Task{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
+		taskbuilder.PipelineSpawnerLabel: "call-review",
+	}}}
+	if got := resolveTaskSpawner(task); got != "" {
+		t.Fatalf("resolveTaskSpawner() = %q, want empty so metrics do not attribute pipeline children to the spawner", got)
 	}
 }

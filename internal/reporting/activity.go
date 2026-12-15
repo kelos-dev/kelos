@@ -87,6 +87,9 @@ func ExtractActivity(r io.Reader, agentType string) string {
 		return extractCodexActivity(r)
 	case "gemini":
 		return extractGeminiActivity(r)
+	case "copilot":
+		_, activity := extractCopilotProgress(r)
+		return activity
 	case "opencode":
 		return extractOpenCodeActivity(r)
 	case "claude-code", "cursor", "":

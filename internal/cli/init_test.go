@@ -129,6 +129,7 @@ func TestInitCommand_ConfigContainsCredentialURLs(t *testing.T) {
 		"https://platform.openai.com/api-keys",
 		"https://aistudio.google.com/app/apikey",
 		"https://cursor.com/dashboard",
+		"https://github.com/settings/personal-access-tokens/new",
 	}
 	for _, s := range expectedStrings {
 		if !strings.Contains(content, s) {

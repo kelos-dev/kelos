@@ -3403,10 +3403,12 @@ function clearAttachmentDraft(session?: SessionSummary | null) {
 }
 
 function providerLabel(provider: string) {
+  if (provider === 'copilot') return 'GitHub Copilot';
   return provider === 'claude-code' ? 'Claude Code' : provider === 'codex' ? 'Codex' : provider === 'opencode' ? 'OpenCode' : provider;
 }
 
 function providerInitials(provider?: string) {
+  if (provider === 'copilot') return 'GH';
   return provider === 'claude-code' ? 'CC' : provider === 'codex' ? 'CX' : provider === 'opencode' ? 'OC' : 'AI';
 }
 

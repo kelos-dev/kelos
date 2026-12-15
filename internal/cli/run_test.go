@@ -99,3 +99,13 @@ func TestEnsureGitHubAppSecret_ExpandsTildeInPrivateKeyPath(t *testing.T) {
 		t.Errorf("expected error to reference expanded path %q (tilde must be expanded before os.ReadFile), got: %v", expanded, err)
 	}
 }
+
+func TestCopilotSecretKey(t *testing.T) {
+	const want = "COPILOT_GITHUB_TOKEN"
+	if got := apiKeySecretKey("copilot"); got != want {
+		t.Errorf("apiKeySecretKey = %q, want %q", got, want)
+	}
+	if got := oauthSecretKey("copilot"); got != want {
+		t.Errorf("oauthSecretKey = %q, want %q", got, want)
+	}
+}

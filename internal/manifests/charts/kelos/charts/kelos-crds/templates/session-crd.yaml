@@ -113,7 +113,7 @@ spec:
                   conversations, including subsessions. Defaults to false. Generating suggestions
                   uses additional model requests. Codex and OpenCode apply changes to subsequent requests.
                   Claude Code resumes its agent processes in the same Pod with the updated setting
-                  once the Session and its subsessions are idle.
+                  once the Session and its subsessions are idle. Copilot ignores this setting.
                 type: boolean
               suspend:
                 default: false
@@ -7194,6 +7194,7 @@ spec:
                     - gemini
                     - opencode
                     - cursor
+                    - copilot
                     - ""
                     type: string
                   workspaceRef:
@@ -7245,9 +7246,9 @@ spec:
               rule: has(self.volumeClaimTemplate) == has(oldSelf.volumeClaimTemplate)
                 && (!has(self.volumeClaimTemplate) || self.volumeClaimTemplate ==
                 oldSelf.volumeClaimTemplate)
-            - message: worker.type must be claude-code, codex, or opencode
+            - message: worker.type must be claude-code, codex, opencode, or copilot
               rule: has(self.worker.type) && self.worker.type in ['claude-code', 'codex',
-                'opencode']
+                'opencode', 'copilot']
             - message: worker.workspaceRef is required when initialBranch is set
               rule: '!has(self.initialBranch) || size(self.initialBranch) == 0 ||
                 has(self.worker.workspaceRef)'

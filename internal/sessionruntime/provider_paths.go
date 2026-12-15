@@ -30,6 +30,8 @@ func prepareProviderPaths(agentType string, environment, mountPoints []string) e
 		}
 	case "codex":
 		paths = []providerPath{{".codex", environmentValue(environment, "CODEX_HOME"), true}}
+	case "copilot":
+		paths = []providerPath{{".copilot", environmentValue(environment, "COPILOT_HOME"), true}}
 	case "opencode":
 		dataHome := environmentValue(environment, "XDG_DATA_HOME")
 		if !filepath.IsAbs(dataHome) {

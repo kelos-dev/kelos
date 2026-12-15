@@ -36,7 +36,8 @@ pipelines on Kubernetes.
   <a href="#use-the-kelos-console">Set up the Console</a>
 </p>
 
-Kelos supports Claude Code, OpenAI Codex, Google Gemini, OpenCode, Cursor, and
+Kelos supports Claude Code, OpenAI Codex, Google Gemini, OpenCode, Cursor,
+[GitHub Copilot CLI](docs/reference.md#github-copilot-cli), and
 [custom agent images](docs/agent-image-interface.md).
 
 ## Example: a coding task with its environment

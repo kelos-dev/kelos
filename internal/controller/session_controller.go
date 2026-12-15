@@ -45,6 +45,7 @@ const (
 	sessionRuntimeBinary              = sessionRuntimeMountPath + "/kelos-session-runtime"
 	sessionClaudeConfigDir            = "/workspace/.kelos/session/claude-config"
 	sessionCodexHome                  = "/workspace/.kelos/session/codex-home"
+	sessionCopilotHome                = "/workspace/.kelos/session/copilot-home"
 	sessionOpenCodeConfigDir          = "/workspace/.kelos/session/opencode-config"
 	sessionOpenCodeDataDir            = "/workspace/.kelos/session/opencode-data"
 	sessionInitializedPath            = "/workspace/.kelos/session/initialized"
@@ -1699,6 +1700,8 @@ func (r *SessionReconciler) buildSessionStatefulSet(session *kelos.Session, work
 		setSessionContainerEnv(mainContainer, "CLAUDE_CONFIG_DIR", sessionClaudeConfigDir)
 	case "codex":
 		setSessionContainerEnv(mainContainer, "CODEX_HOME", sessionCodexHome)
+	case "copilot":
+		setSessionContainerEnv(mainContainer, "COPILOT_HOME", sessionCopilotHome)
 	case "opencode":
 		setSessionContainerEnv(mainContainer, "OPENCODE_CONFIG_DIR", sessionOpenCodeConfigDir)
 		setSessionContainerEnv(mainContainer, "XDG_DATA_HOME", sessionOpenCodeDataDir)

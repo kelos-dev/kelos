@@ -23,6 +23,7 @@ const (
 	GeminiImageRepository     = "ghcr.io/kelos-dev/gemini"
 	OpenCodeImageRepository   = "ghcr.io/kelos-dev/opencode"
 	CursorImageRepository     = "ghcr.io/kelos-dev/cursor"
+	CopilotImageRepository    = "ghcr.io/kelos-dev/copilot"
 
 	// ClaudeCodeImage is the default image for Claude Code agent.
 	ClaudeCodeImage = ClaudeCodeImageRepository + ":latest"
@@ -39,6 +40,9 @@ const (
 	// CursorImage is the default image for Cursor CLI agent.
 	CursorImage = CursorImageRepository + ":latest"
 
+	// CopilotImage is the default image for GitHub Copilot CLI agent.
+	CopilotImage = CopilotImageRepository + ":latest"
+
 	// AgentTypeClaudeCode is the agent type for Claude Code.
 	AgentTypeClaudeCode = "claude-code"
 
@@ -53,6 +57,9 @@ const (
 
 	// AgentTypeCursor is the agent type for Cursor CLI.
 	AgentTypeCursor = "cursor"
+
+	// AgentTypeCopilot is the agent type for GitHub Copilot CLI.
+	AgentTypeCopilot = "copilot"
 
 	// GitCloneImage is the image used for cloning git repositories.
 	GitCloneImage = "alpine/git:v2.47.2"
@@ -144,6 +151,8 @@ type JobBuilder struct {
 	OpenCodeImagePullPolicy   corev1.PullPolicy
 	CursorImage               string
 	CursorImagePullPolicy     corev1.PullPolicy
+	CopilotImage              string
+	CopilotImagePullPolicy    corev1.PullPolicy
 }
 
 // NewJobBuilder creates a new JobBuilder.
@@ -154,6 +163,7 @@ func NewJobBuilder() *JobBuilder {
 		GeminiImage:     GeminiImage,
 		OpenCodeImage:   OpenCodeImage,
 		CursorImage:     CursorImage,
+		CopilotImage:    CopilotImage,
 	}
 }
 
@@ -243,6 +253,8 @@ func (b *JobBuilder) Build(task *kelos.Task, workspace *kelos.WorkspaceSpec, age
 		return b.buildAgentJob(task, workspace, agentConfig, b.OpenCodeImage, b.OpenCodeImagePullPolicy, prompt)
 	case AgentTypeCursor:
 		return b.buildAgentJob(task, workspace, agentConfig, b.CursorImage, b.CursorImagePullPolicy, prompt)
+	case AgentTypeCopilot:
+		return b.buildAgentJob(task, workspace, agentConfig, b.CopilotImage, b.CopilotImagePullPolicy, prompt)
 	default:
 		return nil, fmt.Errorf("unsupported agent type: %s", agentType)
 	}
@@ -268,6 +280,8 @@ func apiKeyEnvVar(agentType string) string {
 		// CURSOR_API_KEY is the environment variable that the cursor
 		// entrypoint reads for API key authentication.
 		return "CURSOR_API_KEY"
+	case AgentTypeCopilot:
+		return "COPILOT_GITHUB_TOKEN"
 	default:
 		return "ANTHROPIC_API_KEY"
 	}
@@ -287,6 +301,8 @@ func oauthEnvVar(agentType string) string {
 		// Cursor uses the same CURSOR_API_KEY for both API key and
 		// OAuth credential flows.
 		return "CURSOR_API_KEY"
+	case AgentTypeCopilot:
+		return "COPILOT_GITHUB_TOKEN"
 	default:
 		return "CLAUDE_CODE_OAUTH_TOKEN"
 	}
@@ -1431,7 +1447,7 @@ func validateUserVolumes(volumes []corev1.Volume) error {
 // these names. The agent (main) container is reserved via the
 // kelos.ReservedContainerNamePrefix prefix rather than enumerated
 // here, so agent-type literals (claude-code, codex, gemini, opencode,
-// cursor) are free for user-supplied containers.
+// cursor, copilot) are free for user-supplied containers.
 var reservedContainerNames = map[string]struct{}{
 	"git-clone":       {},
 	"remote-setup":    {},

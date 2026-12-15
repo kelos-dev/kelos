@@ -1672,6 +1672,31 @@ func TestSessionClaudePodUsesPersistentConfig(t *testing.T) {
 	t.Fatal("CLAUDE_CONFIG_DIR was not injected")
 }
 
+func TestSessionCopilotPod(t *testing.T) {
+	t.Parallel()
+	session := testSession("copilot-chat", "copilot")
+	session.Spec.Worker.Credentials = &kelos.Credentials{Type: kelos.CredentialTypeAPIKey, SecretRef: &kelos.SecretReference{Name: "copilot-auth"}}
+	session.Spec.Worker.PodOverrides = &kelos.PodOverrides{Env: []corev1.EnvVar{{Name: "COPILOT_HOME", Value: "/tmp/ignored"}}}
+	reconciler := testSessionReconciler(nil, nil)
+	statefulSet, _, err := reconciler.buildSessionStatefulSet(session, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := statefulSet.Spec.Template.Spec.Containers[0]
+	if agent.Image != CopilotImage || envValue(agent.Env, "COPILOT_HOME") != sessionCopilotHome {
+		t.Fatalf("Copilot Session image = %q, home = %q", agent.Image, envValue(agent.Env, "COPILOT_HOME"))
+	}
+	for _, env := range agent.Env {
+		if env.Name == "COPILOT_GITHUB_TOKEN" && env.ValueFrom != nil {
+			ref := env.ValueFrom.SecretKeyRef
+			if ref != nil && ref.Name == "copilot-auth" && ref.Key == "COPILOT_GITHUB_TOKEN" {
+				return
+			}
+		}
+	}
+	t.Fatal("missing Copilot credential Secret reference")
+}
+
 func TestSessionOpenCodePodUsesPersistentDirectories(t *testing.T) {
 	t.Parallel()
 	session := testSession("opencode-chat", "opencode")

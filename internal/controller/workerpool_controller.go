@@ -89,6 +89,8 @@ type WorkerPoolReconciler struct {
 	OpenCodeImagePullPolicy     corev1.PullPolicy
 	CursorImage                 string
 	CursorImagePullPolicy       corev1.PullPolicy
+	CopilotImage                string
+	CopilotImagePullPolicy      corev1.PullPolicy
 
 	// TokenClient mints GitHub App installation tokens for workspaces backed
 	// by a GitHub App secret. Required for App-backed pools; PAT-style
@@ -1693,6 +1695,11 @@ func (r *WorkerPoolReconciler) agentImage(agentType string) string {
 			return r.CursorImage
 		}
 		return CursorImage
+	case AgentTypeCopilot:
+		if r.CopilotImage != "" {
+			return r.CopilotImage
+		}
+		return CopilotImage
 	default:
 		return ClaudeCodeImage
 	}
@@ -1710,6 +1717,8 @@ func (r *WorkerPoolReconciler) agentImagePullPolicy(agentType string) corev1.Pul
 		return r.OpenCodeImagePullPolicy
 	case AgentTypeCursor:
 		return r.CursorImagePullPolicy
+	case AgentTypeCopilot:
+		return r.CopilotImagePullPolicy
 	default:
 		return r.ClaudeCodeImagePullPolicy
 	}

@@ -75,6 +75,7 @@ type shellCommandContextProvider interface {
 var (
 	_ shellCommandContextProvider = (*ClaudeProvider)(nil)
 	_ shellCommandContextProvider = (*CodexProvider)(nil)
+	_ shellCommandContextProvider = (*CopilotProvider)(nil)
 	_ shellCommandContextProvider = (*OpenCodeProvider)(nil)
 )
 
@@ -126,6 +127,8 @@ func NewProvider(ctx context.Context, config ProviderConfig) (Provider, error) {
 		return NewClaudeProvider(ctx, config)
 	case "codex":
 		return NewCodexProvider(ctx, config)
+	case "copilot":
+		return NewCopilotProvider(ctx, config)
 	case "opencode":
 		return NewOpenCodeProvider(ctx, config)
 	default:

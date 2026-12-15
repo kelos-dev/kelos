@@ -79,10 +79,11 @@ spec:
       - **codex** — `codex/Dockerfile` — npm package `@openai/codex` (ARG `CODEX_VERSION`)
       - **gemini** — `gemini/Dockerfile` — npm package `@google/gemini-cli` (ARG `GEMINI_CLI_VERSION`)
       - **opencode** — `opencode/Dockerfile` — npm package `opencode-ai` (ARG `OPENCODE_VERSION`)
+      - **copilot** — `copilot/Dockerfile` — npm package `@github/copilot` (ARG `COPILOT_CLI_VERSION`)
       - **cursor** — `cursor/Dockerfile` — installed via binary download (ARG `CURSOR_CLI_VERSION`)
 
       Task:
-      For each coding agent that uses npm (claude-code, codex, gemini, opencode):
+      For each coding agent that uses npm (claude-code, codex, gemini, opencode, copilot):
       1. Read the Dockerfile to find the current pinned version (the `ARG` value)
       2. Check the latest version available on npm:
          ```

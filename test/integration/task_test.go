@@ -2211,6 +2211,38 @@ var _ = Describe("Task Controller", func() {
 		})
 	})
 
+	It("creates a Job for a GitHub Copilot worker", func() {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test-task-copilot"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		task := &kelos.Task{
+			ObjectMeta: metav1.ObjectMeta{Name: "review", Namespace: ns.Name},
+			Spec: kelos.TaskSpec{
+				Prompt: "Review this repository",
+				Worker: &kelos.WorkerSpec{
+					Type: "copilot",
+					Credentials: &kelos.Credentials{
+						Type:      kelos.CredentialTypeAPIKey,
+						SecretRef: &kelos.SecretReference{Name: "copilot-credentials"},
+					},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, task)).To(Succeed())
+		job := &batchv1.Job{}
+		Eventually(func() error {
+			return k8sClient.Get(ctx, client.ObjectKeyFromObject(task), job)
+		}, timeout, interval).Should(Succeed())
+		agent := job.Spec.Template.Spec.Containers[0]
+		Expect(agent.Image).To(Equal(controller.CopilotImage))
+		Expect(agent.Env).To(ContainElement(corev1.EnvVar{
+			Name: "COPILOT_GITHUB_TOKEN",
+			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "copilot-credentials"},
+				Key:                  "COPILOT_GITHUB_TOKEN",
+			}},
+		}))
+	})
+
 	Context("When creating a Codex Task with API key credentials", func() {
 		It("Should create a Job with CODEX_API_KEY env var", func() {
 			By("Creating a namespace")

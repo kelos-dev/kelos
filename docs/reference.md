@@ -139,6 +139,7 @@ format, selected by `Task.spec.type` and `Task.spec.credentials.type`.
 | `gemini` | `api-key` or `oauth` | `GEMINI_API_KEY` |
 | `opencode` | `api-key` or `oauth` | `OPENCODE_API_KEY` |
 | `cursor` | `api-key` or `oauth` | `CURSOR_API_KEY` |
+| `copilot` | `api-key` or `oauth` | `COPILOT_GITHUB_TOKEN` |
 
 Example for `claude-code` with an API key:
 
@@ -160,6 +161,34 @@ or Azure OpenAI). The deprecated `Task.spec.credentials.type` and
 `Task.spec.podOverrides.env` fields support the same behavior. For details on how
 these variables are consumed by agent containers, see
 [Agent Image Interface](agent-image-interface.md).
+
+### GitHub Copilot CLI
+
+Use `copilot` for Tasks, WorkerPools, and interactive Sessions. Kelos runs
+Copilot with `--allow-all`, so tools can run without approval. Use it only
+with trusted prompts and repositories.
+
+Create a [fine-grained personal access token](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli)
+on your personal account with the **Copilot Requests** permission. The following
+commands store the token in a Secret and run a Task in an existing Workspace.
+
+```bash
+kubectl create secret generic copilot-credentials \
+  --from-literal=COPILOT_GITHUB_TOKEN="$COPILOT_GITHUB_TOKEN"
+kelos run --type copilot --secret copilot-credentials --workspace my-workspace \
+  -p "Review the latest commit and summarize the changes."
+```
+
+For an interactive [Session](../examples/16-session/), set
+`Session.spec.worker.type` to `copilot` and
+`Session.spec.worker.credentials.secretRef.name` to `copilot-credentials`.
+Copilot Sessions support questions, attachments, steering, interruption, and
+shell commands. They do not offer prompt suggestions, `/goal`, or `/loop`.
+
+The bundled image requires `COPILOT_GITHUB_TOKEN` even when the Workspace
+provides GitHub credentials for Git and `gh`. Give the Copilot token only
+the permissions it needs. `Workspace.spec.agentGitHubToken: None` withholds
+the Workspace token and leaves the Copilot credential available to the agent.
 
 ### Codex OAuth Token Refresh
 
@@ -192,7 +221,7 @@ the refreshed value on their next sync and are not supported.
 
 | Field | Description | Required |
 |-------|-------------|----------|
-| `worker.type` | Agent type (`claude-code`, `codex`, `gemini`, `opencode`, or `cursor`) | Yes for inline Task execution (CEL-enforced) |
+| `worker.type` | Agent type (`claude-code`, `codex`, `gemini`, `opencode`, `cursor`, or `copilot`) | Yes for inline Task execution (CEL-enforced) |
 | `worker.credentials.type` | `api-key`, `oauth`, or `none` | Yes for inline Task execution (CEL-enforced) |
 | `worker.credentials.secretRef.name` | Secret name (not required when `type` is `none`) | Conditional |
 | `worker.model` | Model override passed as `KELOS_MODEL` | No |
@@ -309,8 +338,8 @@ active finish before the TaskPipeline enters `Failed`.
 
 ## Session
 
-A Session is one interactive Claude Code, Codex, or OpenCode conversation that
-web and terminal clients can share and reconnect to. The spec is immutable
+A Session is one interactive Claude Code, Codex, GitHub Copilot, or OpenCode
+conversation that web and terminal clients can share and reconnect to. The spec is immutable
 except for `spec.worker.credentials`, `spec.worker.model`,
 `spec.suspend`, `spec.idlePolicy`, `spec.promptSuggestions`, and fields under `spec.worker.podOverrides`.
 Conversation events and history are retained on the Session workspace rather
@@ -319,7 +348,7 @@ the Session resource and is visible through the Kubernetes API.
 
 | Field | Description | Required |
 |-------|-------------|----------|
-| `spec.worker.type` | Agent provider: `claude-code`, `codex`, or `opencode` | Yes |
+| `spec.worker.type` | Agent provider (`claude-code`, `codex`, `copilot`, or `opencode`) | Yes |
 | `spec.worker.credentials` | Provider credentials (`api-key`, `oauth`, or `none`) | Yes |
 | `spec.worker.model` | Provider model override | No |
 | `spec.worker.effort` | Provider reasoning-effort override | No |
@@ -392,7 +421,7 @@ stops that subsession's work and permanently removes its retained Kelos history,
 pending messages, and drafts. Shared workspace files, attachments, the main
 conversation, and other subsessions are preserved. Deletion is available while
 the parent Session is `Ready` and is not resetting, and frees a subsession slot.
-Provider-managed Claude Code and Codex history is not erased by this action.
+Claude Code, Codex, and Copilot retain their own conversation history after deletion.
 If cleanup fails, the stopped subsession is removed from the sidebar and pending
 cleanup is retried when the Session runtime restarts.
 
@@ -491,8 +520,8 @@ prefix restores the ordinary message composer.
 with the Session environment. It does not ask the
 agent for approval or start a model turn. The command, exit code, duration, and
 retained output are added to the agent conversation context for subsequent
-turns. Claude Code includes pending command results with the next ordinary
-prompt; Codex and OpenCode record them immediately. Live and retained command
+turns. Claude Code and Copilot include pending command results with the next
+ordinary prompt. Codex and OpenCode record them immediately. Live and retained command
 output appears as tool activity, and interrupting the Session turn stops the
 command.
 
@@ -503,6 +532,7 @@ reports command availability to both composers:
 |-------|---------|---------|
 | Claude Code | Built-in goal command | Built-in loop skill |
 | Codex | Built-in thread goal API | Enabled skill named `loop`, when installed |
+| GitHub Copilot | Unavailable | Unavailable |
 | OpenCode | Registered command named `goal`, when configured | Registered command named `loop`, when configured |
 
 Commands absent from the reported capabilities are rejected before they enter
@@ -604,7 +634,8 @@ provider conversation. Both clients can stream agent and tool activity, answer
 user-input requests, and interrupt active work without ending the provider
 conversation. During an active agent turn, sending a message steers the provider.
 Codex can interrupt its current model response. Claude Code receives a user message
-with immediate priority. For OpenCode, Kelos queues the follow-up, asks OpenCode
+with immediate priority. Copilot adds the message to the running turn or asks
+Kelos to queue it when the turn has ended. For OpenCode, Kelos queues the follow-up, asks OpenCode
 to abort the active turn, then runs the pending message in the same conversation.
 Kelos queues the message if the Codex or Claude Code turn has already ended,
 Claude Code is being interrupted, or Codex reports a non-steerable turn. To save a follow-up for the next turn, send `/queue MESSAGE`. Messages submitted during
@@ -1423,7 +1454,7 @@ keep repository access without restarting (see [Workspace authentication](#works
 | `spec.clone.gitDir` | `Keep` (default) or `Remove`. `Remove` deletes `.git` after the clone, leaving only the checked-out files, so git commands no longer work in the checkout (it does not keep the token from the agent; see `spec.agentGitHubToken`). `Remove` cannot be combined with `spec.remotes`; a Task with `Task.spec.branch` or a Session with `Session.spec.initialBranch` that uses this Workspace fails | No |
 | `spec.clone.branchPolicy` | Which branches the clone fetches. `All` (default) fetches the tip of every branch. `Ref` fetches only `spec.ref`, or the remote's default branch when `spec.ref` is empty. `RefAndDefault` fetches `spec.ref` and the remote's default branch, which is read from the remote rather than assumed; the clone fails if the remote does not report one. With `Ref` and `RefAndDefault`, `origin` is set up to track only the fetched branches, so a plain `git fetch origin` does not pick up others. `Task.spec.branch` and `Session.spec.initialBranch` are still checked out. When the branch exists on `origin`, it is fetched and added to the branches `origin` tracks. Otherwise it is created from the cloned ref and not tracked, because `git fetch` fails on a tracked branch that `origin` does not have. Pushing a branch that was not on `origin` at clone time, including one the agent creates, does not create `origin/<branch>`, so tools that look for it, such as `gh pr create` without `--head`, treat the branch as not pushed. After the first push, run `git remote set-branches --add origin <branch>` and then `git fetch origin <branch>` to track it, or pass `gh pr create --head <branch>`. Omit `--depth` from that fetch: the commits are already local, and `--depth 1` would cut the local branch's history at its tip. To use another branch, run `git remote set-branches --add origin <branch>`, then `git fetch --depth 1 origin <branch>`; without `--depth 1` the fetch can download most of the branch's history. No effect when `spec.ref` is a commit SHA | No |
 | `spec.secretRef.name` | Secret containing credentials for git auth and `gh` CLI (see [authentication methods](#workspace-authentication) below) | No |
-| `spec.agentGitHubToken` | `Token` (default) or `None`. `None` uses the `spec.secretRef` token only to clone the repository and set up the Task or Session branch: the agent container gets no GitHub token environment variables, token file, or git credential helper from Kelos. `None` cannot be combined with `spec.ghproxy` | No |
+| `spec.agentGitHubToken` | `Token` (default) or `None`. `None` uses the `spec.secretRef` token only to clone the repository and set up the Task or Session branch: the agent container gets no token environment variables, token file, or git credential helper from this Workspace. `None` cannot be combined with `spec.ghproxy` | No |
 | `spec.ghproxy` | Enables the workspace-scoped ghproxy when set to `{}`; omitted or `null` disables it | No |
 | `spec.remotes[].name` | Git remote name to add after cloning (must not be `"origin"`) | Yes (per remote) |
 | `spec.remotes[].url` | Git remote URL | Yes (per remote) |
@@ -1459,7 +1490,8 @@ Notes:
 - The default form is exec-style; for shell pipelines, environment expansion, or multi-step scripts, wrap the command with `["sh", "-c", "<script>"]`.
 
 Agent configuration can use the same conventional paths in Tasks and Sessions:
-`~/.claude` and `~/.claude.json` for Claude Code, `~/.codex` for Codex, and
+`~/.claude` and `~/.claude.json` for Claude Code, `~/.codex` for Codex,
+`~/.copilot` for GitHub Copilot, and
 `~/.config/opencode` and `~/.local/share/opencode` for OpenCode. In Sessions,
 these paths link to the Session workspace before setup runs. Configuration and
 conversation state survive Pod replacement when the Session uses a persistent
@@ -1564,7 +1596,7 @@ to receive refreshed credentials during long-running work.
 
 | Field | Description | Required |
 |-------|-------------|----------|
-| `spec.agentsMD` | Agent instructions written to the agent's user-level instructions file, additive with repo files. The destination depends on the agent type: `~/.claude/CLAUDE.md` (Claude Code), `~/.gemini/GEMINI.md` (Gemini), `~/.codex/AGENTS.md` (Codex), `~/.config/opencode/AGENTS.md` (OpenCode), `~/.cursor/AGENTS.md` (Cursor) | No |
+| `spec.agentsMD` | Agent instructions written to the agent's user-level instructions file, additive with repo files. The destination depends on the agent type: `~/.claude/CLAUDE.md` (Claude Code), `~/.gemini/GEMINI.md` (Gemini), `~/.codex/AGENTS.md` (Codex), `~/.config/opencode/AGENTS.md` (OpenCode), `~/.cursor/AGENTS.md` (Cursor), `~/.copilot/copilot-instructions.md` (GitHub Copilot) | No |
 | `spec.plugins[].name` | Plugin name (used as directory name and namespace) | Yes (per plugin) |
 | `spec.plugins[].skills[].name` | Skill name (becomes `skills/<name>/SKILL.md`) | Yes (per skill) |
 | `spec.plugins[].skills[].content` | Skill content (markdown with frontmatter) | Yes (per skill) |
@@ -2276,7 +2308,7 @@ The `token` and `githubApp` fields are mutually exclusive. If both `name` and `r
 
 | Field | Description |
 |-------|-------------|
-| `type` | Default agent type (`claude-code`, `codex`, `gemini`, `opencode`, or `cursor`) |
+| `type` | Default agent type (`claude-code`, `codex`, `gemini`, `opencode`, `cursor`, or `copilot`) |
 | `model` | Default model override |
 | `effort` | Default agent reasoning effort |
 | `namespace` | Default Kubernetes namespace |

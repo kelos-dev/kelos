@@ -10,6 +10,7 @@ var bundledAgentImageRepositories = []string{
 	GeminiImageRepository,
 	OpenCodeImageRepository,
 	CursorImageRepository,
+	CopilotImageRepository,
 }
 
 func isBundledAgentImage(image string) bool {

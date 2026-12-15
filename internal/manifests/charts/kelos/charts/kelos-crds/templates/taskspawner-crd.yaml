@@ -15586,6 +15586,7 @@ spec:
                     - gemini
                     - opencode
                     - cursor
+                    - copilot
                     - ""
                     type: string
                   upstreamRepo:
@@ -22519,6 +22520,7 @@ spec:
                         - gemini
                         - opencode
                         - cursor
+                        - copilot
                         - ""
                         type: string
                       workspaceRef:

@@ -59,6 +59,14 @@ conversation:
 kelos delete session interactive-review
 ```
 
-To use another supported provider, set `spec.worker.type` to `codex` or
-`opencode` and provide a credentials Secret with the corresponding
-`CODEX_API_KEY` or `OPENCODE_API_KEY` key.
+To use another provider, change `spec.worker.type` and set
+`spec.worker.credentials.secretRef.name` to a Secret with the matching key.
+
+| Provider | Secret key |
+|---|---|
+| `codex` | `CODEX_API_KEY` |
+| `copilot` | `COPILOT_GITHUB_TOKEN` |
+| `opencode` | `OPENCODE_API_KEY` |
+
+[GitHub Copilot CLI](../../docs/reference.md#github-copilot-cli) runs tools
+without approval. Use it only with trusted prompts and repositories.

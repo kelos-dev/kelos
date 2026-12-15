@@ -256,6 +256,8 @@ func parseAgentLogs(agentType string, stream io.Reader) error {
 		return ParseAndFormatCodexLogs(stream, os.Stdout, os.Stderr)
 	case "gemini":
 		return ParseAndFormatGeminiLogs(stream, os.Stdout, os.Stderr)
+	case "copilot":
+		return parseAndFormatCopilotLogs(stream, os.Stdout, os.Stderr)
 	case "opencode":
 		return ParseAndFormatOpenCodeLogs(stream, os.Stdout, os.Stderr)
 	default:

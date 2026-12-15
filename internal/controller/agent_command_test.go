@@ -68,6 +68,7 @@ func TestBundledAgentImagesUseTini(t *testing.T) {
 		{dir: "gemini", entrypoint: "gemini"},
 		{dir: "opencode", entrypoint: "opencode"},
 		{dir: "cursor", entrypoint: "agent"},
+		{dir: "copilot", entrypoint: "copilot"},
 	}
 
 	for _, tt := range tests {

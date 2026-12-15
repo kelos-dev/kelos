@@ -103,6 +103,7 @@ kelos delete session my-session
 | `gemini` | `gemini` | `GEMINI_API_KEY` |
 | `opencode` | `opencode` | `OPENCODE_API_KEY` |
 | `cursor` | `agent` (Cursor) | `CURSOR_API_KEY` |
+| `copilot` | `copilot` (GitHub Copilot) | `COPILOT_GITHUB_TOKEN` |
 
 ## Task Dependency Templates
 

@@ -846,6 +846,7 @@ func TestSessionFormUsesResourceSelectors(t *testing.T) {
 		`id="session-yaml"`,
 		`id="volume-claim-enabled"`,
 		`<option value="opencode">OpenCode</option>`,
+		`<option value="copilot">GitHub Copilot</option>`,
 	} {
 		if !strings.Contains(response.Body.String(), expected) {
 			t.Errorf("new Session form does not contain %s", expected)

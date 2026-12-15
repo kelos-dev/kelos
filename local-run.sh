@@ -33,6 +33,7 @@ images=(
   "${REGISTRY}/gemini:${LOCAL_IMAGE_TAG}"
   "${REGISTRY}/opencode:${LOCAL_IMAGE_TAG}"
   "${REGISTRY}/cursor:${LOCAL_IMAGE_TAG}"
+  "${REGISTRY}/copilot:${LOCAL_IMAGE_TAG}"
   "${REGISTRY}/kelos-slack-server:${LOCAL_IMAGE_TAG}"
 )
 
@@ -57,6 +58,7 @@ codexImage: "${REGISTRY}/codex"
 geminiImage: "${REGISTRY}/gemini"
 opencodeImage: "${REGISTRY}/opencode"
 cursorImage: "${REGISTRY}/cursor"
+copilotImage: "${REGISTRY}/copilot"
 spawner:
   image: "${REGISTRY}/kelos-spawner"
 workerRunner:

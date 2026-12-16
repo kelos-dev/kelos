@@ -279,6 +279,19 @@ var _ = Describe("agentconfig CRUD", func() {
 		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ac.Spec.AgentsMD).To(Equal("Follow TDD"))
+
+		By("checking the API version and kind of the object and list")
+		output := framework.KelosOutput("get", "agentconfig", "test-ac", "-n", f.Namespace, "-o", "yaml")
+		Expect(output).To(ContainSubstring("apiVersion: kelos.dev/v1alpha2"))
+		Expect(output).To(ContainSubstring("kind: AgentConfig\n"))
+		Expect(output).To(ContainSubstring("name: test-ac"))
+		output = framework.KelosOutput("get", "agentconfigs", "-n", f.Namespace, "-o", "json")
+		Expect(output).To(ContainSubstring(`"apiVersion": "kelos.dev/v1alpha2"`))
+		Expect(output).To(ContainSubstring(`"kind": "AgentConfigList"`))
+		Expect(output).To(ContainSubstring(`"name": "test-ac"`))
+
+		framework.Kelos("delete", "agentconfig", "--all", "-n", f.Namespace)
+		framework.KelosFail("get", "agentconfig", "test-ac", "-n", f.Namespace)
 	})
 })
 

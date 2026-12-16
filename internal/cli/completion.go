@@ -78,13 +78,13 @@ func completeAgentConfigNames(cfg *ClientConfig) cobra.CompletionFunc {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
 
-		items, _, err := listAgentConfigs(ctx, cl, client.InNamespace(ns))
-		if err != nil {
+		list := &kelos.AgentConfigList{}
+		if err := cl.List(ctx, list, client.InNamespace(ns)); err != nil {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
 
 		var names []string
-		for _, ac := range items {
+		for _, ac := range list.Items {
 			names = append(names, ac.Name)
 		}
 		return names, cobra.ShellCompDirectiveNoFileComp

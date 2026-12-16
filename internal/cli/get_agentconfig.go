@@ -37,16 +37,17 @@ func newGetAgentConfigCommand(cfg *ClientConfig, allNamespaces *bool) *cobra.Com
 			ctx := context.Background()
 
 			if len(args) == 1 {
-				ac, outputObject, err := getAgentConfig(ctx, cl, client.ObjectKey{Name: args[0], Namespace: ns})
-				if err != nil {
-					return fmt.Errorf("getting agent config: %w", err)
+				ac := &kelos.AgentConfig{}
+				if err := cl.Get(ctx, client.ObjectKey{Name: args[0], Namespace: ns}, ac); err != nil {
+					return fmt.Errorf("getting agent config %s: %w", args[0], err)
 				}
 
+				ac.SetGroupVersionKind(kelos.GroupVersion.WithKind("AgentConfig"))
 				switch output {
 				case "yaml":
-					return printYAML(os.Stdout, outputObject)
+					return printYAML(os.Stdout, ac)
 				case "json":
-					return printJSON(os.Stdout, outputObject)
+					return printJSON(os.Stdout, ac)
 				default:
 					if detail {
 						printAgentConfigDetail(os.Stdout, ac)
@@ -61,18 +62,19 @@ func newGetAgentConfigCommand(cfg *ClientConfig, allNamespaces *bool) *cobra.Com
 			if !*allNamespaces {
 				listOpts = append(listOpts, client.InNamespace(ns))
 			}
-			items, outputList, err := listAgentConfigs(ctx, cl, listOpts...)
-			if err != nil {
+			list := &kelos.AgentConfigList{}
+			if err := cl.List(ctx, list, listOpts...); err != nil {
 				return fmt.Errorf("listing agent configs: %w", err)
 			}
 
+			list.SetGroupVersionKind(kelos.GroupVersion.WithKind("AgentConfigList"))
 			switch output {
 			case "yaml":
-				return printYAML(os.Stdout, outputList)
+				return printYAML(os.Stdout, list)
 			case "json":
-				return printJSON(os.Stdout, outputList)
+				return printJSON(os.Stdout, list)
 			default:
-				printAgentConfigTable(os.Stdout, items, *allNamespaces)
+				printAgentConfigTable(os.Stdout, list.Items, *allNamespaces)
 				return nil
 			}
 		},

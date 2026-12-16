@@ -28,8 +28,7 @@ func slackFilterCELRule(t *testing.T) string {
 
 // TestSlackFilterCriteriaCoverEveryField fails when a criterion is added to
 // SlackFilter without being listed in SlackFilterMatchCriteria, which would
-// leave it unusable as a rule's only criterion and unchecked by the conversion
-// restore path.
+// leave it unusable as a rule's only criterion.
 func TestSlackFilterCriteriaCoverEveryField(t *testing.T) {
 	classified := map[string]bool{}
 	for _, criterion := range SlackFilterMatchCriteria() {
@@ -72,9 +71,8 @@ func TestSlackFilterCELRuleCountsEveryCriterion(t *testing.T) {
 	}
 }
 
-// TestSlackFilterChannelIDPatternMatchesMarker keeps the constant the conversion
-// restore path compiles in sync with the kubebuilder marker the API server
-// enforces.
+// TestSlackFilterChannelIDPatternMatchesMarker keeps the constant in sync with
+// the kubebuilder marker the API server enforces.
 func TestSlackFilterChannelIDPatternMatchesMarker(t *testing.T) {
 	source, err := os.ReadFile("taskspawner_types.go")
 	if err != nil {
@@ -83,14 +81,11 @@ func TestSlackFilterChannelIDPatternMatchesMarker(t *testing.T) {
 	needle := "// +kubebuilder:validation:items:Pattern=`" + SlackFilterChannelIDPattern + "`"
 	if !strings.Contains(string(source), needle) {
 		t.Errorf("no items:Pattern marker matches SlackFilterChannelIDPattern (%s); the constant and the "+
-			"marker have drifted, so conversion would accept channel IDs the API server rejects",
+			"marker have drifted",
 			SlackFilterChannelIDPattern)
 	}
 }
 
-// TestSlackReactionMarkersMatchConstants keeps the reaction bounds the
-// conversion restore path checks in sync with the markers the API server
-// enforces.
 func TestSlackReactionMarkersMatchConstants(t *testing.T) {
 	source, err := os.ReadFile("taskspawner_types.go")
 	if err != nil {
@@ -116,9 +111,6 @@ func TestSlackReactionMarkersMatchConstants(t *testing.T) {
 	}
 }
 
-// TestSlackReactionMessagePatternMarkerMatchesConstant keeps the message
-// pattern length bound the conversion restore path checks in sync with the marker the
-// API server enforces.
 func TestSlackReactionMessagePatternMarkerMatchesConstant(t *testing.T) {
 	source, err := os.ReadFile("taskspawner_types.go")
 	if err != nil {
@@ -144,9 +136,6 @@ func TestSlackReactionMessagePatternMarkerMatchesConstant(t *testing.T) {
 	}
 }
 
-// TestSlackMirroredBoundsMatchMarkers pins the numeric bounds the conversion
-// restore path mirrors against the markers themselves, so the "keep in sync"
-// intent is enforced rather than trusted.
 func TestSlackMirroredBoundsMatchMarkers(t *testing.T) {
 	source, err := os.ReadFile("taskspawner_types.go")
 	if err != nil {

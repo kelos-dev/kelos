@@ -9,10 +9,8 @@ oci://ghcr.io/kelos-dev/charts/kelos
 ## Requirements
 
 [cert-manager](https://cert-manager.io/) must be installed in the cluster before
-installing Kelos. Kelos serves a CRD conversion webhook, and its serving
-certificate is issued by cert-manager. Installing the Kelos CRDs without
-cert-manager present would leave them pointing at a webhook the API server can
-never reach.
+installing Kelos. Its admission webhook certificate is issued by cert-manager
+and is also used by CRD conversion webhooks when an API version requires them.
 Follow the [cert-manager installation documentation](https://cert-manager.io/docs/installation/)
 for the current recommended installation method.
 
@@ -33,7 +31,7 @@ optional services you enable, set `consoleServer.replicas`, `slackServer.replica
 `webhookServer.gatewayServer.replicas`, or the relevant
 `webhookServer.sources.<source>.replicas` to two for redundancy.
 
-All ready controller replicas serve conversion and admission webhooks. One
+All ready controller replicas serve the configured webhooks. One
 holds the `kelos-controller-leader-election` Lease and reconciles resources.
 If the leader fails, reconciliation pauses until another pod acquires the
 Lease. Running task Jobs continue under Kubernetes supervision.
@@ -61,11 +59,10 @@ manager, into the Helm release namespace. When the release namespace is
 `Namespace`; any other release namespace must already exist or be created with
 `--create-namespace`.
 
-Kelos CRDs send conversion requests to the `kelos-webhook` Service in the
-namespace they name. CRDs rendered with `crds.install=true` name the release
-namespace, and CRDs installed by `kelos install` name `kelos-system`. With
-`crds.install=false`, Helm installs and upgrades fail if the existing
-`tasks.kelos.dev` CRD names a namespace other than the release namespace. This
+The admission webhook uses the `kelos-webhook` Service in the release
+namespace. With `crds.install=false`, Helm installs and upgrades fail if the
+existing `tasks.kelos.dev` CRD points to a conversion webhook Service in
+a namespace other than the release namespace. This
 check reads the CRD, so the Helm identity needs `get` on
 `customresourcedefinitions`. Tools that render with `helm template`, such as
 Argo CD, skip it.
@@ -89,21 +86,22 @@ it before upgrading:
 kubectl annotate namespace kelos-system helm.sh/resource-policy=keep
 ```
 
-The CRDs must point at the new webhook Service in the same upgrade, so do not
-use the two-phase flow from [Upgrades](#upgrades) for this upgrade:
+If the installed CRDs use webhook conversion, follow the storage migration
+steps in [Upgrades](#upgrades) before moving the controller. Update the CRDs
+and controller together so the CRDs no longer reference the former namespace.
 
 - If Helm owns the CRDs, upgrade once with `--set crds.install=true`.
 - If the CRDs are managed outside Helm, label and annotate them as in
   [Option 2](#option-2-adopt-existing-crds-into-helm) with `NAMESPACE` set to
   the release namespace, then upgrade once with `--set crds.install=true`.
 
-Conversion requests fail until the controller manager and its serving
-certificate are ready in the release namespace.
+TaskBudget creation and updates require the controller manager and its
+serving certificate to be ready in the release namespace.
 
 ## First-Time Install
 
 For most first-time installs, use `kelos install`; it stages the controller,
-certificate, conversion webhook, and CRDs automatically.
+certificate, webhooks, and CRDs automatically.
 
 If you want Helm to own CRDs on a fresh cluster, render the CRDs during the
 initial Helm install so the controller can start its Kelos resource watches:
@@ -127,12 +125,6 @@ crds:
   keep: true
 ```
 
-For existing installations, CRDs use a conversion webhook, so applying upgraded
-conversion-enabled CRDs before the controller Service, certificate, and ready
-webhook exist can make conversion requests fail. `kelos install` handles that
-staging automatically. Helm upgrade and adoption workflows use the two-phase
-controller-first flow below because the CRDs already exist.
-
 When CRDs are rendered, `crds.keep=true` preserves them during chart uninstall.
 This is the safe default because Tasks and TaskSpawners can have finalizers that
 require the controller to run before custom resources can be deleted. If you
@@ -143,6 +135,9 @@ and `crds.keep=false`, and then uninstall.
 ## Migrating Existing CRDs Into Helm Ownership
 
 If your cluster already has Kelos CRDs from `kelos install` or `kubectl apply`, your first Helm install or upgrade must choose one CRD owner.
+
+If the installed CRDs still reference a conversion webhook, follow the
+storage migration steps in [Upgrades](#upgrades) before either option.
 
 ### Option 1: Keep CRDs Managed Outside Helm
 
@@ -158,10 +153,6 @@ helm upgrade --install kelos oci://ghcr.io/kelos-dev/charts/kelos \
 With `crds.install=false`, Helm manages only the controller resources.
 The CRDs are packaged in a conditional subchart, so controller-only releases
 do not store the CRD payload in Helm's release Secret.
-
-CRDs installed by `kelos install` send conversion requests to `kelos-system`,
-so this option requires the release namespace `kelos-system`. See
-[Release Namespace](#release-namespace).
 
 ### Option 2: Adopt Existing CRDs Into Helm
 
@@ -208,6 +199,27 @@ After adoption, stop managing those CRDs with `kelos install` or `kubectl apply`
 
 ## Upgrades
 
+Before retiring an API version, [check owner references on existing
+dependents](../../../../docs/reference.md#upgrading-clusters-that-serve-multiple-api-versions).
+Storage migration does not update those references. If they still name a
+retired API version, Kubernetes may not garbage collect the dependents.
+
+Before removing an API version with Helm or manually managed CRDs, run the
+target release's CLI while the installed controller can still convert resources.
+The live CRDs must already serve and store resources at the target version.
+
+```bash
+kelos migrate-storage --kubeconfig <path>
+```
+
+`kelos install` performs this migration automatically. For manually managed
+CRDs, update the CRDs before upgrading the controller. When a CRD no longer
+needs conversion, remove the retired versions, `spec.conversion`, and the
+`cert-manager.io/inject-ca-from` annotation together (for example, with
+`kubectl edit crd <name>`). Server-side apply alone can leave cert-manager's
+CA bundle in place and cause the API server to reject the update. Then
+apply the target CRDs.
+
 For controller-only Helm upgrades, use the chart defaults:
 
 ```bash
@@ -229,8 +241,8 @@ replaced immediately so it can start with the desired runtime. Persistent
 Session workspaces survive the replacement, while `emptyDir` workspaces do
 not.
 
-If Helm owns the CRDs and the release includes CRD changes, upgrade in two
-phases so the new webhook is ready before Helm applies conversion-backed CRDs.
+If Helm owns the CRDs and a release adds a conversion-backed API version,
+upgrade in two phases so the new webhook is ready before Helm applies the CRDs.
 A release that owns `kelos-system` from another namespace upgrades in one
 phase instead; see
 [Releases That Own `kelos-system` From Another Namespace](#releases-that-own-kelos-system-from-another-namespace).
@@ -769,9 +781,8 @@ To uninstall the Helm release:
 helm uninstall kelos -n kelos-system
 ```
 
-By default, Helm preserves the Kelos CRDs and their custom resources during
-uninstall. This avoids deleting conversion-webhook-backed CRDs after Helm has
-already removed the controller that clears custom-resource finalizers.
+By default, Helm removes the controller but preserves the Kelos CRDs and
+their custom resources during uninstall.
 
 For a full cleanup, use `kelos uninstall` instead of `helm uninstall`, or delete
 all Kelos custom resources while the controller is still running, upgrade the

@@ -1623,9 +1623,7 @@ Use server-side apply or `kubectl create` for large bundles. Client-side
 `kubectl apply` copies the manifest into a last-applied annotation, which is
 subject to Kubernetes' 256 KiB total annotation limit.
 
-Supporting files require `kelos.dev/v1alpha2`. Use that API version to manage
-bundled skills. Reading an AgentConfig through `kelos.dev/v1alpha1` omits
-`files`, and writing it through that API version removes them.
+Supporting files are available through `kelos.dev/v1alpha2`.
 
 ## TaskSpawner
 
@@ -1686,9 +1684,9 @@ bundled skills. Reading an AgentConfig through `kelos.dev/v1alpha1` omits
 | `spec.when.githubWebhook.filters[].checkName` | Filter `check_run` events by the check run's name (exact match or glob, e.g. `"lint"`, `"build-*"`). Ignored for other events | No |
 | `spec.when.githubWebhook.filters[].draft` | Filter PRs by draft status | No |
 | `spec.when.githubWebhook.filters[].author` | Filter by the event sender's username | No |
-| `spec.when.githubWebhook.filters[].pullRequestAuthor` | Filter by the username that opened the pull request the event is about, using the same semantics and event coverage as `excludeFilters[].pullRequestAuthor`. Not preserved across a v1alpha1 round-trip, like `conclusion` and `checkName` | No |
-| `spec.when.githubWebhook.filters[].requestedReviewer` | Filter by `requested_reviewer.login` in the webhook payload. Matching is exact and case-sensitive; events without a requested reviewer, including team review requests, never match. Available on `pull_request` and `pull_request_target` events with action `review_requested` or `review_request_removed`. Set `action: review_requested` to match only new review requests. Max 64 characters. Also supported in `excludeFilters[]` without `event`. Like `pullRequestAuthor`, this criterion in accepting filters is not preserved across a v1alpha1 round-trip | No |
-| `spec.when.githubWebhook.filters[].requestedTeam` | Exact, case-sensitive match against the top-level `requested_team.slug` on `pull_request` and `pull_request_target` events. Set `action: review_requested` for new requests or `action: review_request_removed` for removals. Max 255 characters. Also supported in `excludeFilters[]` without `event`. A v1alpha1 round-trip drops this criterion from accepting filters | No |
+| `spec.when.githubWebhook.filters[].pullRequestAuthor` | Filter by the username that opened the pull request the event is about, using the same semantics and event coverage as `excludeFilters[].pullRequestAuthor` | No |
+| `spec.when.githubWebhook.filters[].requestedReviewer` | Filter by `requested_reviewer.login` in the webhook payload. Matching is exact and case-sensitive; events without a requested reviewer, including team review requests, never match. Available on `pull_request` and `pull_request_target` events with action `review_requested` or `review_request_removed`. Set `action: review_requested` to match only new review requests. Max 64 characters. Also supported in `excludeFilters[]` without `event` | No |
+| `spec.when.githubWebhook.filters[].requestedTeam` | Exact, case-sensitive match against the top-level `requested_team.slug` on `pull_request` and `pull_request_target` events. Set `action: review_requested` for new requests or `action: review_request_removed` for removals. Max 255 characters. Also supported in `excludeFilters[]` without `event` | No |
 | `spec.when.githubWebhook.filters[].excludeAuthors` | Exclude events sent by any of these usernames | No |
 | `spec.when.githubWebhook.filters[].filePatterns.include` | Doublestar globs for changed files to include after `exclude` patterns are removed. Applies to `push` and `pull_request` webhook filters | No |
 | `spec.when.githubWebhook.filters[].filePatterns.exclude` | Doublestar globs for changed files to remove before include matching. Events with no remaining changed files are skipped | No |
@@ -1708,13 +1706,13 @@ bundled skills. Reading an AgentConfig through `kelos.dev/v1alpha1` omits
 | `spec.when.linearWebhook.filters[].excludeLabels` | Exclude issues with any of these labels | No |
 | `spec.when.linearWebhook.gatewayRef.name` | Bind this source to a [WebhookGateway](#webhookgateway) in the same namespace whose `spec.linear` field is set. The per-source webhook server ignores this spawner when the reference is present | No |
 | `spec.when.slack.channels` | Restrict which Slack channels the bot listens in (channel IDs like `"C0123456789"`); when empty, listens in all invited channels | No |
-| `spec.when.slack.excludeFilters` | Exclusion rules; a Slack event is rejected when **any** entry matches (OR across entries; the criteria within one entry are ANDed). Evaluated before `channels`, `triggers`, and `excludePatterns`, so a matching trigger cannot override an exclusion, and — unlike `excludePatterns` — it also applies to slash commands. A criterion the event does not carry never matches. Each entry must set at least one non-empty criterion. Filters after delivery, like `channels` — the bot stays in the channel. Stored only in `v1alpha2`; a client that writes the spawner through `v1alpha1` preserves the rules in an annotation, so stripping that annotation drops them. Max 20 entries | No |
+| `spec.when.slack.excludeFilters` | Exclusion rules; a Slack event is rejected when **any** entry matches (OR across entries; the criteria within one entry are ANDed). Evaluated before `channels`, `triggers`, and `excludePatterns`, so a matching trigger cannot override an exclusion, and — unlike `excludePatterns` — it also applies to slash commands. A criterion the event does not carry never matches. Each entry must set at least one non-empty criterion. Filters after delivery, like `channels` — the bot stays in the channel. Max 20 entries | No |
 | `spec.when.slack.excludeFilters[].channels` | Match events posted in any of the given channel IDs. Exclusion wins over the `channels` allowlist, so a channel listed here is rejected even when `channels` is empty (all channels) or names the same channel. Direct-message IDs (`"D0123456789"`) are accepted here even though `channels` does not accept them, so a catch-all spawner can be kept out of DMs. Max 64 entries, no duplicates | No |
 | `spec.when.slack.botMessagePolicy` | Controls whether bot-originated messages can trigger this spawner: `None` (default) rejects all bot messages, `All` allows all including self, `OthersOnly` allows other bots but rejects the bot's own output to prevent self-trigger loops | No |
 | `spec.when.slack.triggers` | What fires the spawner: each entry is a pattern trigger (`pattern`, optionally `mentionOptional`) or a reaction trigger (`reaction`). Multiple triggers use OR semantics. When `triggers` is empty, every bot mention fires. When every trigger is a reaction trigger, bot mentions and slash commands do not fire the spawner, so adding any non-reaction trigger also makes the spawner fire on slash commands again. To fire on reactions and on every bot mention, add an empty trigger `{}` beside the reaction triggers. Max 8 entries | No |
 | `spec.when.slack.triggers[].pattern` | RE2 regex matched against message text (unanchored); leading `<@USER_ID>` mentions are stripped before matching; bot mention required unless `mentionOptional` is set | No |
 | `spec.when.slack.triggers[].mentionOptional` | When `true`, fire on pattern match alone without requiring a bot @-mention | No |
-| `spec.when.slack.triggers[].reaction` | Fire when someone adds an emoji reaction to a message, instead of on a posted message. Cannot be combined with `pattern` or `mentionOptional`; use `reaction.messagePattern` to match the reacted-to message. `channels` and `excludeFilters` apply as they do to messages, and `reaction.messagePattern` and `excludePatterns` are matched against the reacted-to message's text. For a bot message with Block Kit blocks, they are matched against the blocks' text instead: headings, paragraphs, context text, quotes, code, list items (as `- item` or `1. item`) and table rows (cells joined by ` | `), one per line. A bot message with a block type Kelos does not read, such as buttons, is matched against its text field. `botMessagePolicy` does not apply: reactions added by other bots fire the trigger, and only reactions the bot adds itself are ignored. Reactions on anything other than a message are ignored. Each message and emoji creates at most one Task per spawner while that Task exists, so the same emoji added by a second person does not create another (with `taskTemplate.nameTemplate` set, the rendered name decides instead). Stored only in `v1alpha2`; a client that writes the spawner through `v1alpha1` sees the triggers list without its reaction triggers and preserves them in an annotation, so stripping that annotation drops them. Through `v1alpha1`, reaction triggers cannot be removed: they are restored on every write while the annotation is present, even when the client writes empty `triggers`. If a `v1alpha1` write leaves too little room in `triggers` for the preserved reaction triggers (more than 8 entries in total), all of them are dropped. Requires the Slack app setup described under [Slack reactions](#slack-reactions) | No |
+| `spec.when.slack.triggers[].reaction` | Fire when someone adds an emoji reaction to a message, instead of on a posted message. Cannot be combined with `pattern` or `mentionOptional`; use `reaction.messagePattern` to match the reacted-to message. `channels` and `excludeFilters` apply as they do to messages, and `reaction.messagePattern` and `excludePatterns` are matched against the reacted-to message's text. For a bot message with Block Kit blocks, they are matched against the blocks' text instead: headings, paragraphs, context text, quotes, code, list items (as `- item` or `1. item`) and table rows (cells joined by ` | `), one per line. A bot message with a block type Kelos does not read, such as buttons, is matched against its text field. `botMessagePolicy` does not apply: reactions added by other bots fire the trigger, and only reactions the bot adds itself are ignored. Reactions on anything other than a message are ignored. Each message and emoji creates at most one Task per spawner while that Task exists, so the same emoji added by a second person does not create another (with `taskTemplate.nameTemplate` set, the rendered name decides instead). Requires the Slack app setup described under [Slack reactions](#slack-reactions) | No |
 | `spec.when.slack.triggers[].reaction.name` | The emoji's canonical Slack name, lowercase and without colons (e.g. `gear`, or `+1` rather than its alias `thumbsup`). Slack reports reactions by canonical name, so an alias passes validation but never fires. A skin-tone variant matches its base name. Max 100 characters | Yes (when using `reaction`) |
 | `spec.when.slack.triggers[].reaction.messagePattern` | RE2 regex (unanchored) the reacted-to message's text must match for the reaction to fire the trigger; leading `<@USER_ID>` mentions are stripped before matching, and a bot message with blocks is matched on the blocks' text (see `triggers[].reaction`). When omitted, the emoji fires the trigger on any message. Several reaction triggers for the same emoji use OR semantics, so the reaction fires when any of their patterns matches. A pattern that fails to compile never matches. `excludePatterns` still apply after a match. Max 256 characters | No |
 | `spec.when.slack.excludePatterns` | RE2 regex patterns that reject messages when any pattern matches (OR semantics); leading `<@USER_ID>` mentions are stripped before matching; for a reaction trigger, matched against the reacted-to message's text, or the text of a bot message's blocks (see `triggers[].reaction`); does not apply to slash commands | No |
@@ -2320,6 +2318,7 @@ The `kelos` CLI lets you manage the full lifecycle without writing YAML.
 | Command | Description |
 |---------|-------------|
 | `kelos install` | Install Kelos CRDs and controller into the cluster |
+| `kelos migrate-storage` | Rewrite stored Kelos resources at the target API version and update each CRD's `status.storedVersions` |
 | `kelos uninstall` | Uninstall Kelos from the cluster |
 | `kelos init` | Initialize `~/.kelos/config.yaml` |
 | `kelos version` | Print version information |
@@ -2367,6 +2366,35 @@ and signing Secret if absent, and validates and preserves existing signing keys.
 `kelos install --dry-run` prints the chart manifests and omits CRDs without
 accessing the cluster or generating Web Push keys.
 When the same key is set multiple ways, precedence is: chart defaults, then `--values` files, then compatibility install flags, then explicit `--set`, `--set-string`, and `--set-file` overrides.
+
+### Upgrading clusters that serve multiple API versions
+
+Before retiring an API version, check `metadata.ownerReferences` on existing
+dependents. Kubernetes may leave them running after their owner is deleted
+if the reference names a version the cluster no longer serves. Storage
+migration does not rewrite owner references.
+
+Check TaskSpawner Deployments, CronJobs and spawned Tasks, Task Jobs and
+GitHub token Secrets, and Workspace proxy Deployments and Services. For
+example, to inspect a Deployment's owners:
+
+```bash
+kubectl get deployment <name> -n <namespace> -o jsonpath='{.metadata.ownerReferences}'
+```
+
+For each reference to a retiring Kelos version, verify that the owner's kind,
+name and UID match the live object in the same namespace. Use
+`kubectl edit <resource> <name> -n <namespace>` on the dependent to change
+only that reference's `apiVersion` to `kelos.dev/v1alpha2` while both versions
+are served. Preserve the UID and all other fields. Repeat the check before
+upgrading if controllers are still creating dependents.
+
+Before removing a CRD version, `kelos install` runs storage migration automatically.
+If you manage CRDs with Helm or kubectl, run `kelos migrate-storage` with the
+target release's CLI before upgrading the CRDs or the controller. Keep the
+installed controller running so it can convert existing resources. Each live
+CRD must already serve the target version and use it for storage. If it does
+not, install an intermediate release first.
 
 ### `kelos run` Flags
 

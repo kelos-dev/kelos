@@ -101,7 +101,7 @@ func TestConsoleMembersLifecycle(t *testing.T) {
 		if err := server.client.List(t.Context(), &bindings); err != nil {
 			t.Fatal(err)
 		}
-		if len(bindings.Items) != 1 || bindingConsoleRole(&bindings.Items[0]) != role || !managedMemberBinding(&bindings.Items[0], "oidc:bob") {
+		if len(bindings.Items) != 1 || server.bindingConsoleRole(&bindings.Items[0]) != role || !server.managedMemberBinding(&bindings.Items[0], "oidc:bob") {
 			t.Fatalf("changed bindings = %#v", bindings.Items)
 		}
 		response = memberRequest(server, http.MethodDelete, memberURL(previous), "")
@@ -135,7 +135,7 @@ func TestConsoleMembersRequireProxyAuthenticationAndRBAC(t *testing.T) {
 			for _, unavailable := range []bool{false, true} {
 				t.Run(method+"/"+verb+"/"+map[bool]string{false: "denied", true: "unavailable"}[unavailable], func(t *testing.T) {
 					server := memberTestServer(t, reviewFunc(allowReview))
-					binding := memberBinding("oidc:bob", "user", "team-a")
+					binding := server.memberBinding("oidc:bob", "user", "team-a")
 					if err := server.client.Create(t.Context(), binding); err != nil {
 						t.Fatal(err)
 					}
@@ -194,7 +194,7 @@ func TestConsoleGitHubMembersLifecycle(t *testing.T) {
 	if err := server.client.Get(t.Context(), client.ObjectKey{Namespace: "team-a", Name: memberBindingName("github:company:OctoCat", "admin")}, &binding); err != nil {
 		t.Fatal(err)
 	}
-	if !managedMemberBinding(&binding, "github:company:OctoCat") || bindingConsoleRole(&binding) != "admin" {
+	if !server.managedMemberBinding(&binding, "github:company:OctoCat") || server.bindingConsoleRole(&binding) != "admin" {
 		t.Fatalf("GitHub grant = %#v", binding)
 	}
 	response = memberRequest(server, http.MethodDelete, memberURL(member), "")
@@ -243,7 +243,7 @@ func TestConsoleMembersExternalAccess(t *testing.T) {
 			t.Fatalf("external mutation: %d %s", response.Code, response.Body.String())
 		}
 	}
-	if err := server.client.Create(t.Context(), memberBinding("oidc:bob", "user", "team-a")); err != nil {
+	if err := server.client.Create(t.Context(), server.memberBinding("oidc:bob", "user", "team-a")); err != nil {
 		t.Fatal(err)
 	}
 	member := memberInventory(t, server).Members[0]
@@ -279,7 +279,7 @@ func (c failingMemberClient) Delete(ctx context.Context, object client.Object, o
 
 func TestConsoleMembersIncompleteChange(t *testing.T) {
 	server := memberTestServer(t, reviewFunc(allowReview))
-	if err := server.client.Create(t.Context(), memberBinding("oidc:bob", "user", "team-a")); err != nil {
+	if err := server.client.Create(t.Context(), server.memberBinding("oidc:bob", "user", "team-a")); err != nil {
 		t.Fatal(err)
 	}
 	member := memberInventory(t, server).Members[0]
@@ -384,7 +384,7 @@ func TestConsoleMembersDoNotRequireBindingGet(t *testing.T) {
 		review.Status.Allowed = attributes.Verb != "get" || attributes.Resource != "rolebindings"
 		return review, nil
 	}))
-	if err := server.client.Create(t.Context(), memberBinding("oidc:bob", "user", "team-a")); err != nil {
+	if err := server.client.Create(t.Context(), server.memberBinding("oidc:bob", "user", "team-a")); err != nil {
 		t.Fatal(err)
 	}
 	member := memberInventory(t, server).Members[0]

@@ -1,3 +1,11 @@
+{{- if not (kindIs "slice" .Values.watchNamespaces) }}
+{{- fail "watchNamespaces must be a list of namespace names" }}
+{{- end }}
+{{- if .Values.watchNamespaces }}
+{{- if or .Values.slackServer.enabled .Values.webhookServer.sources.github.enabled .Values.webhookServer.sources.linear.enabled .Values.webhookServer.sources.generic.enabled .Values.webhookServer.gatewayServer.enabled .Values.consoleServer.webPush.enabled }}
+{{- fail "watchNamespaces does not support Slack, source webhook servers, the gateway server or Console Web Push" }}
+{{- end }}
+{{- end }}
 {{ include "kelos.disruptionBudget" (dict "namespace" .Release.Namespace "name" "kelos-controller-manager" "component" "manager") }}
 ---
 apiVersion: apps/v1
@@ -19,8 +27,10 @@ spec:
       labels:
         app.kubernetes.io/name: kelos
         app.kubernetes.io/component: manager
+        {{- if .Values.admissionWebhooks.enabled }}
         # The webhook Service selects only manager pods that listen on 9443.
         kelos.dev/conversion-webhook: "true"
+        {{- end }}
     spec:
       {{- include "kelos.nodeSpread" "manager" | nindent 6 }}
       serviceAccountName: kelos-controller
@@ -34,6 +44,12 @@ spec:
           {{- end }}
           args:
             - --leader-elect
+            {{- with .Values.watchNamespaces }}
+            - --watch-namespaces={{ join "," . }}
+            {{- end }}
+            {{- if not .Values.admissionWebhooks.enabled }}
+            - --admission-webhooks=false
+            {{- end }}
             {{- if .Values.image.tag }}
             - --version={{ .Values.image.tag }}
             {{- end }}
@@ -103,6 +119,7 @@ spec:
             - name: health
               containerPort: 8081
               protocol: TCP
+            {{- if .Values.admissionWebhooks.enabled }}
             - name: webhook
               containerPort: 9443
               protocol: TCP
@@ -110,6 +127,7 @@ spec:
             - name: webhook-cert
               mountPath: /tmp/k8s-webhook-server/serving-certs
               readOnly: true
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz
@@ -137,8 +155,10 @@ spec:
               {{- end }}
             {{- end }}
           {{- end }}
+      {{- if .Values.admissionWebhooks.enabled }}
       volumes:
         - name: webhook-cert
           secret:
             secretName: kelos-webhook-server-cert
             defaultMode: 420
+      {{- end }}

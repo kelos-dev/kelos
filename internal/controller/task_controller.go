@@ -316,6 +316,9 @@ func (r *TaskReconciler) clearWorkerPodAssignment(ctx context.Context, pod *core
 func (r *TaskReconciler) createJob(ctx context.Context, task *kelos.Task) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
+	if err := validateWorkerCredentials(resolveTaskCredentials(task)); err != nil {
+		return ctrl.Result{}, r.failTaskBeforeJob(ctx, task, err.Error())
+	}
 	var workspace *kelos.WorkspaceSpec
 	if resolveTaskWorkspaceRef(task) != nil {
 		var ws kelos.Workspace

@@ -7515,3 +7515,24 @@ func TestBranchSetupFetchesBlobsWithoutSavedCredentials(t *testing.T) {
 		t.Errorf("Expected no credential.helper in .git/config, got %q", out)
 	}
 }
+
+func TestValidateWorkerCredentials(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		credentials *kelos.Credentials
+		valid       bool
+	}{
+		{"omitted", nil, false},
+		{"explicit none", &kelos.Credentials{Type: kelos.CredentialTypeNone}, true},
+		{"unknown", &kelos.Credentials{Type: "unknown"}, false},
+		{"empty secret", &kelos.Credentials{Type: kelos.CredentialTypeOAuth, SecretRef: &kelos.SecretReference{}}, false},
+		{"no secret", &kelos.Credentials{Type: kelos.CredentialTypeAPIKey}, false},
+		{"named secret", &kelos.Credentials{Type: kelos.CredentialTypeAPIKey, SecretRef: &kelos.SecretReference{Name: "key"}}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := validateWorkerCredentials(tt.credentials); (err == nil) != tt.valid {
+				t.Fatalf("validation error = %v, want valid=%t", err, tt.valid)
+			}
+		})
+	}
+}

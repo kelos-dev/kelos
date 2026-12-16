@@ -1,10 +1,11 @@
+{{- if .Values.admissionWebhooks.enabled }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingWebhookConfiguration
 metadata:
   annotations:
     cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/kelos-serving-cert
-  name: kelos-validating-webhook-configuration
+  name: kelos-validating-webhook-configuration {{- if .Values.watchNamespaces }}.{{ .Release.Namespace }}{{ end }}
 webhooks:
 - admissionReviewVersions:
   - v1
@@ -16,6 +17,13 @@ webhooks:
       port: 443
   failurePolicy: Fail
   name: vtaskbudget.kelos.dev
+  {{- with .Values.watchNamespaces }}
+  namespaceSelector:
+    matchExpressions:
+    - key: kubernetes.io/metadata.name
+      operator: In
+      values: {{ . | toJson }}
+  {{- end }}
   rules:
   - apiGroups:
     - kelos.dev
@@ -27,3 +35,4 @@ webhooks:
     resources:
     - taskbudgets
   sideEffects: None
+{{- end }}

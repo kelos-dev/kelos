@@ -802,3 +802,38 @@ func TestSumPeriodUsageEmptyResult(t *testing.T) {
 		t.Errorf("OutputTokens = %v, want nil", used.OutputTokens)
 	}
 }
+
+func TestBudgetLimitsWithoutSchemaValidation(t *testing.T) {
+	negative := int64(-1)
+	zero := int64(0)
+	for _, tt := range []struct {
+		name   string
+		spec   kelos.TaskBudgetSpec
+		reason string
+	}{
+		{"missing", kelos.TaskBudgetSpec{}, "InvalidLimits"},
+		{"negative cost", kelos.TaskBudgetSpec{MaxCostUSD: mustQuantity("-1")}, "InvalidLimits"},
+		{"negative input", kelos.TaskBudgetSpec{MaxInputTokens: &negative}, "InvalidLimits"},
+		{"negative output", kelos.TaskBudgetSpec{MaxOutputTokens: &negative}, "InvalidLimits"},
+		{"zero limit", kelos.TaskBudgetSpec{MaxInputTokens: &zero}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			budget := &kelos.TaskBudget{ObjectMeta: metav1.ObjectMeta{Name: "limit", Namespace: "default"}, Spec: tt.spec}
+			budget.Spec.Period.Type = kelos.BudgetPeriodDaily
+			task := &kelos.Task{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default"}}
+			cl := fake.NewClientBuilder().WithScheme(newWorkerPoolTestScheme()).WithStatusSubresource(budget, task).WithObjects(budget, task).Build()
+			e := budgetEnforcer{Client: cl, now: time.Now}
+			admitted, _, err := e.checkBudgetAdmission(t.Context(), task)
+			if admitted || (err != nil) != (tt.reason != "") {
+				t.Fatalf("admitted=%t error=%v", admitted, err)
+			}
+			if err := cl.Get(t.Context(), client.ObjectKeyFromObject(budget), budget); err != nil {
+				t.Fatal(err)
+			}
+			cond := meta.FindStatusCondition(budget.Status.Conditions, "Degraded")
+			if tt.reason != "" && (cond == nil || cond.Reason != tt.reason || cond.Status != metav1.ConditionTrue) {
+				t.Fatalf("Degraded = %+v", cond)
+			}
+		})
+	}
+}

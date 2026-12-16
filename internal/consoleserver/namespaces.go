@@ -13,20 +13,32 @@ import (
 const namespaceReviewConcurrency = 8
 
 func (s *Server) listNamespaces(writer http.ResponseWriter, request *http.Request) {
-	var namespaces corev1.NamespaceList
-	var options []client.ListOption
-	if namespace := request.URL.Query().Get("namespace"); namespace != "" {
-		options = append(options, client.MatchingFields{"metadata.name": namespace})
+	filter := request.URL.Query().Get("namespace")
+	candidates := s.watchNamespaces
+	if len(candidates) == 0 {
+		var namespaces corev1.NamespaceList
+		var options []client.ListOption
+		if filter != "" {
+			options = append(options, client.MatchingFields{"metadata.name": filter})
+		}
+		if err := s.client.List(request.Context(), &namespaces, options...); err != nil {
+			writeError(writer, http.StatusInternalServerError, "unable to list namespaces")
+			return
+		}
+		for _, ns := range namespaces.Items {
+			candidates = append(candidates, ns.Name)
+		}
+	} else if filter != "" {
+		candidates = nil
+		if s.watchNamespaces.Allows(filter) {
+			candidates = append(candidates, filter)
+		}
 	}
-	if err := s.client.List(request.Context(), &namespaces, options...); err != nil {
-		writeError(writer, http.StatusInternalServerError, "unable to list namespaces")
-		return
-	}
-	allowedNamespaces := make([]bool, len(namespaces.Items))
+	allowedNamespaces := make([]bool, len(candidates))
 	reviews, ctx := errgroup.WithContext(request.Context())
 	reviews.SetLimit(namespaceReviewConcurrency)
 	reviewRequest := request.WithContext(ctx)
-	for i, namespace := range namespaces.Items {
+	for i, namespace := range candidates {
 		if ctx.Err() != nil {
 			break
 		}
@@ -35,7 +47,7 @@ func (s *Server) listNamespaces(writer http.ResponseWriter, request *http.Reques
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				allowed, err := s.allowed(reviewRequest, access("list", definition.Resource, namespace.Name, ""))
+				allowed, err := s.allowed(reviewRequest, access("list", definition.Resource, namespace, ""))
 				if err != nil {
 					return err
 				}
@@ -54,7 +66,7 @@ func (s *Server) listNamespaces(writer http.ResponseWriter, request *http.Reques
 	names := []string{}
 	for i, allowed := range allowedNamespaces {
 		if allowed {
-			names = append(names, namespaces.Items[i].Name)
+			names = append(names, candidates[i])
 		}
 	}
 	sort.Strings(names)

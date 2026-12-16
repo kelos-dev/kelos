@@ -178,3 +178,28 @@ func TestNamespaceDiscoveryRejectsCancellationWithoutReviewErrors(t *testing.T) 
 		})
 	}
 }
+
+func TestStaticTokenNamespaceScope(t *testing.T) {
+	server := testServer(t)
+	server.watchNamespaces = []string{"team-a", "default"}
+	for _, test := range []struct {
+		method, path, body string
+		status             int
+		want               string
+	}{
+		{"GET", "/api/namespaces", "", 200, `{"namespaces":["default","team-a"]}`},
+		{"GET", "/api/namespaces?namespace=team-a", "", 200, `{"namespaces":["team-a"]}`},
+		{"GET", "/api/namespaces?namespace=outside", "", 200, `{"namespaces":[]}`},
+		{"GET", "/api/sessions?namespace=outside", "", 403, `{"error":"access denied"}`},
+		{"GET", "/api/resources/tasks/outside/task", "", 403, `{"error":"access denied"}`},
+		{"POST", "/api/sessions", `{"name":"session","namespace":"outside"}`, 403, `{"error":"access denied"}`},
+	} {
+		req := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
+		req.Header.Set("Authorization", "Bearer secret-token")
+		rec := httptest.NewRecorder()
+		server.ServeHTTP(rec, req)
+		if rec.Code != test.status || strings.TrimSpace(rec.Body.String()) != test.want {
+			t.Errorf("%s %s: %d %s", test.method, test.path, rec.Code, rec.Body.String())
+		}
+	}
+}

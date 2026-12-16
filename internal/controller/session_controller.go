@@ -1628,6 +1628,9 @@ func (r *SessionReconciler) buildSessionStatefulSet(session *kelos.Session, work
 	if err := validateSessionWorkspaceCheckout(session, workspace); err != nil {
 		return nil, nil, &workspaceCheckoutError{err: err}
 	}
+	if err := validateWorkerCredentials(session.Spec.Worker.Credentials); err != nil {
+		return nil, nil, err
+	}
 	worker := session.Spec.Worker.DeepCopy()
 	task := &kelos.Task{
 		ObjectMeta: metav1.ObjectMeta{Name: session.Name, Namespace: session.Namespace},

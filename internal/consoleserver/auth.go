@@ -15,6 +15,7 @@ import (
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	authorizationclient "k8s.io/client-go/kubernetes/typed/authorization/v1"
 )
 
 const (
@@ -29,6 +30,23 @@ const (
 // AccessReviewer delegates authorization to the Kubernetes API server.
 type AccessReviewer interface {
 	Create(context.Context, *authorizationv1.SubjectAccessReview, metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error)
+}
+
+// LocalAccessReviewer checks permissions through the namespace-local review API.
+type LocalAccessReviewer struct {
+	Client authorizationclient.LocalSubjectAccessReviewsGetter
+}
+
+func (r LocalAccessReviewer) Create(ctx context.Context, review *authorizationv1.SubjectAccessReview, options metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
+	namespace := review.Spec.ResourceAttributes.Namespace
+	result, err := r.Client.LocalSubjectAccessReviews(namespace).Create(ctx, &authorizationv1.LocalSubjectAccessReview{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace},
+		Spec:       review.Spec,
+	}, options)
+	if err != nil {
+		return nil, err
+	}
+	return &authorizationv1.SubjectAccessReview{Status: result.Status}, nil
 }
 
 // ProxyAuthConfig configures identities supplied by the managed loopback proxy.
@@ -142,6 +160,9 @@ func access(verb, resource, namespace, name string) authorizationv1.ResourceAttr
 }
 
 func (s *Server) allowed(request *http.Request, attributes authorizationv1.ResourceAttributes) (bool, error) {
+	if !s.watchNamespaces.Allows(attributes.Namespace) {
+		return false, nil
+	}
 	if s.proxyAuth == nil {
 		return true, nil
 	}

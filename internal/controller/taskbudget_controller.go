@@ -66,10 +66,13 @@ func (r *TaskBudgetReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, fmt.Errorf("compiling selector for budget %s: %w", budget.Name, err)
 	}
 
+	if err := validateBudgetLimits(budget.Spec); err != nil {
+		enforcer.setBudgetDegradedCondition(ctx, &budget, "InvalidLimits", err.Error())
+		return ctrl.Result{}, nil
+	}
 	periodStart, periodEnd, err := computePeriodBoundaries(budget.Spec.Period, r.now())
 	if err != nil {
-		// Period type and timezone are validated at the API boundary; unreachable.
-		logger.Error(err, "Skipping TaskBudget with invalid period configuration", "budget", budget.Name)
+		enforcer.setBudgetDegradedCondition(ctx, &budget, "InvalidPeriod", err.Error())
 		return ctrl.Result{}, nil
 	}
 
@@ -102,8 +105,7 @@ func (r *TaskBudgetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // enqueueBudgetsForRecord enqueues the TaskBudgets in the TaskRecord's namespace
 // whose taskSelector matches the record's labels, so only budgets whose usage a
 // record actually contributes to are recomputed when it is created, updated, or
-// deleted. Budgets with an unparsable selector are skipped (they are rejected at
-// admission, so this is unreachable for stored budgets).
+// deleted. Budgets with an invalid selector are skipped.
 func (r *TaskBudgetReconciler) enqueueBudgetsForRecord(ctx context.Context, obj client.Object) []reconcile.Request {
 	record, ok := obj.(*kelos.TaskRecord)
 	if !ok {

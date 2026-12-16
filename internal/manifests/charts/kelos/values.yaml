@@ -1,3 +1,8 @@
+# Empty watches all namespaces. A list installs Roles in each selected namespace.
+watchNamespaces: []
+admissionWebhooks:
+  enabled: true
+
 crds:
   install: false
   keep: true
@@ -30,7 +35,7 @@ podMonitor:
   spawners:
     # Also ship a PodMonitor for long-lived spawner pods (event- and poll-based
     # TaskSpawners). These run in arbitrary namespaces, so the PodMonitor
-    # discovers pod targets across all namespaces (spec.namespaceSelector.any).
+    # discovers pod targets in the watched namespaces (all by default).
     # The scraping Prometheus's service account must have RBAC to read/scrape
     # pods in those namespaces. Cron-based (one-shot) spawners expose no metrics
     # port and are not scraped.
@@ -87,8 +92,8 @@ consoleServer:
     secretName: ""
     # Operator contact URL, for example mailto:admin@example.com.
     subject: ""
-  # Initial active namespace in the Console.
-  defaultNamespace: default
+  # Defaults to the first watched namespace or "default" for cluster-wide access.
+  defaultNamespace: ""
   secureCookie: false
   service:
     type: ClusterIP

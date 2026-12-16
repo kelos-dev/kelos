@@ -69,9 +69,6 @@ validate_chart_resources() {
   local -a required=(
     "Namespace kelos-system"
     "ServiceAccount kelos-controller"
-    "ClusterRole kelos-controller-role"
-    "ClusterRole kelos-spawner-role"
-    "ClusterRoleBinding kelos-controller-rolebinding"
     "Role kelos-leader-election-role"
     "RoleBinding kelos-leader-election-rolebinding"
     "Deployment kelos-controller-manager"
@@ -289,6 +286,28 @@ verify_kelos_conversion() {
   fi
 }
 
+# Preserve names and status subresources without publishing schema or column
+# changes to clusters where CRDs are installed once by an administrator.
+generate_minimal_crds() {
+  awk '
+  /^  conversion:/ { print "Minimal CRDs require a single version" > "/dev/stderr"; exit 1 }
+  /^  annotations:/ { skip = 1; next }
+  /^  name: / { skip = 0 }
+  /^  - additionalPrinterColumns:/ { skip = 1; next }
+  /^    name: v/ { skip = 0; sub(/^    name:/, "  - name:") }
+  /^    schema:/ {
+    print "    schema:"
+    print "      openAPIV3Schema:"
+    print "        type: object"
+    print "        x-kubernetes-preserve-unknown-fields: true"
+    skip = 1
+    next
+  }
+  /^    served:/ { skip = 0 }
+  !skip { print }
+  ' "$1"
+}
+
 generate_chart_crd_templates() {
   local source="$1"
 
@@ -307,9 +326,8 @@ generate_chart_crd_templates() {
   write_chart_crd_template "${source}" "CustomResourceDefinition" "webhookgateways.kelos.dev" "${CHART_CRD_DIR}/webhookgateway-crd.yaml"
 }
 
-inject_validating_webhook_ca_annotation() {
+template_validating_webhook() {
   local source="$1"
-  local dest="$2"
 
   awk '
 BEGIN {
@@ -325,9 +343,18 @@ BEGIN {
   next
 }
 in_metadata && /^  name:/ {
-  print
+  print $0 " {{- if .Values.watchNamespaces }}.{{ .Release.Namespace }}{{ end }}"
   in_metadata = 0
   next
+}
+/^  rules:/ {
+  print "  {{- with .Values.watchNamespaces }}"
+  print "  namespaceSelector:"
+  print "    matchExpressions:"
+  print "    - key: kubernetes.io/metadata.name"
+  print "      operator: In"
+  print "      values: {{ . | toJson }}"
+  print "  {{- end }}"
 }
 {
   print
@@ -335,7 +362,7 @@ in_metadata && /^  name:/ {
 END {
   exit(inserted ? 0 : 1)
 }
-' "${source}" >"${dest}"
+' "${source}"
 }
 
 if [[ "$(grep -Fxc "${START_MARKER}" "${CHART_RBAC}")" -ne 1 ]]; then
@@ -355,6 +382,8 @@ trap 'rm -rf "${TMPDIR}"' EXIT
 "${CONTROLLER_GEN}" crd paths="./..." output:crd:stdout >internal/manifests/install-crd.yaml
 inject_kelos_conversion internal/manifests/install-crd.yaml
 verify_kelos_conversion internal/manifests/install-crd.yaml
+mkdir -p internal/manifests/minimal
+generate_minimal_crds internal/manifests/install-crd.yaml >internal/manifests/minimal/install-crd-minimal.yaml
 generate_chart_crd_templates "internal/manifests/install-crd.yaml"
 
 RBAC_FILE="${TMPDIR}/rbac.yaml"
@@ -369,15 +398,21 @@ GOCACHE="${TMPDIR}/go-build-cache" "${CONTROLLER_GEN}" \
   paths="./..." \
   output:webhook:stdout >"${WEBHOOK_FILE}"
 template_release_namespace "${WEBHOOK_FILE}" >"${TMPDIR}/validating-webhook.templated.yaml"
-inject_validating_webhook_ca_annotation "${TMPDIR}/validating-webhook.templated.yaml" "${CHART_VALIDATING_WEBHOOK}"
+{
+  echo '{{- if .Values.admissionWebhooks.enabled }}'
+  template_validating_webhook "${TMPDIR}/validating-webhook.templated.yaml"
+  echo '{{- end }}'
+} >"${CHART_VALIDATING_WEBHOOK}"
 
 # Splice generated RBAC into the chart's rbac.yaml template.
 awk -v start="${START_MARKER}" -v end="${END_MARKER}" -v rbac="${RBAC_FILE}" '
 $0 == start {
   print
   while ((getline line < rbac) > 0) {
-    print line
+    if (line == "rules:") rules = 1
+    if (rules) print line
   }
+  if (!rules) exit 1
   close(rbac)
   in_generated_block = 1
   next

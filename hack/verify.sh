@@ -17,6 +17,7 @@ cd "${REPO_ROOT}"
 # Files explicitly written by the update / verify pipeline.
 GENERATED_FILES=(
   internal/manifests/install-crd.yaml
+  internal/manifests/minimal/install-crd-minimal.yaml
   internal/manifests/charts/kelos/charts/kelos-crds/templates/agentconfig-crd.yaml
   internal/manifests/charts/kelos/charts/kelos-crds/templates/session-crd.yaml
   internal/manifests/charts/kelos/charts/kelos-crds/templates/sessionspawner-crd.yaml

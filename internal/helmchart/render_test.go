@@ -1222,6 +1222,9 @@ func TestRender_ReleaseNamespace(t *testing.T) {
 				t.Fatal("expected ValidatingWebhookConfiguration to define webhooks")
 			}
 			for _, w := range webhooks {
+				if _, scoped := w.(map[string]interface{})["namespaceSelector"]; scoped {
+					t.Error("cluster-wide webhook unexpectedly has a namespace selector")
+				}
 				got, _, _ := unstructured.NestedString(w.(map[string]interface{}), "clientConfig", "service", "namespace")
 				if got != ns {
 					t.Errorf("validating webhook service namespace = %q, want %q", got, ns)

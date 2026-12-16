@@ -1,3 +1,4 @@
+{{- if .Values.admissionWebhooks.enabled }}
 {{- /*
 CRDs the chart does not render keep sending conversion requests to the
 namespace they name, so refuse to run the kelos-webhook Service elsewhere.
@@ -63,3 +64,4 @@ spec:
       port: 443
       targetPort: 9443
       protocol: TCP
+{{- end }}

@@ -56,7 +56,7 @@ import (
 
 const (
 	WorkerRunnerServiceAccount  = "kelos-worker-runner"
-	WorkerRunnerClusterRole     = "kelos-worker-runner-role"
+	WorkerRunnerRoleName        = "kelos-worker-runner-role"
 	WorkerComponentLabel        = "worker"
 	WorkerRunnerImageRepository = "ghcr.io/kelos-dev/kelos-worker-runner"
 	DefaultWorkerRunnerImage    = WorkerRunnerImageRepository + ":latest"
@@ -74,6 +74,7 @@ const (
 // WorkerPoolReconciler reconciles WorkerPool objects and assigns Tasks to worker pods.
 type WorkerPoolReconciler struct {
 	client.Client
+	NamespacedRBAC              bool
 	Scheme                      *runtime.Scheme
 	Recorder                    record.EventRecorder
 	Clientset                   kubernetes.Interface
@@ -175,6 +176,9 @@ func (r *WorkerPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 func (r *WorkerPoolReconciler) reconcilePool(ctx context.Context, pool *kelos.WorkerPool) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
+	if err := validateWorkerCredentials(pool.Spec.Worker.Credentials); err != nil {
+		return ctrl.Result{}, r.setPoolFailed(ctx, pool, err.Error())
+	}
 	if err := r.ensureWorkerRBAC(ctx, pool.Namespace); err != nil {
 		logger.Error(err, "Unable to ensure worker RBAC", "workerpool", pool.Name)
 		return ctrl.Result{}, err
@@ -1631,6 +1635,10 @@ func (r *WorkerPoolReconciler) ensureWorkerRBAC(ctx context.Context, namespace s
 	}
 
 	rbName := WorkerRunnerServiceAccount
+	roleKind := "ClusterRole"
+	if r.NamespacedRBAC {
+		roleKind = "Role"
+	}
 	var rb rbacv1.RoleBinding
 	if err := r.Get(ctx, types.NamespacedName{Name: rbName, Namespace: namespace}, &rb); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -1643,8 +1651,8 @@ func (r *WorkerPoolReconciler) ensureWorkerRBAC(ctx context.Context, namespace s
 			},
 			RoleRef: rbacv1.RoleRef{
 				APIGroup: rbacv1.GroupName,
-				Kind:     "ClusterRole",
-				Name:     WorkerRunnerClusterRole,
+				Kind:     roleKind,
+				Name:     WorkerRunnerRoleName,
 			},
 			Subjects: []rbacv1.Subject{
 				{
@@ -1661,6 +1669,8 @@ func (r *WorkerPoolReconciler) ensureWorkerRBAC(ctx context.Context, namespace s
 		} else {
 			logger.Info("Created RoleBinding", "namespace", namespace, "name", rbName)
 		}
+	} else if rb.RoleRef.Kind != roleKind || rb.RoleRef.Name != WorkerRunnerRoleName {
+		return fmt.Errorf("RoleBinding %s/%s must reference %s %s", namespace, rbName, roleKind, WorkerRunnerRoleName)
 	}
 
 	return nil

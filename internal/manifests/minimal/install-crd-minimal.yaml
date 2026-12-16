@@ -1,0 +1,256 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: agentconfigs.kelos.dev
+spec:
+  group: kelos.dev
+  names:
+    kind: AgentConfig
+    listKind: AgentConfigList
+    plural: agentconfigs
+    singular: agentconfig
+  scope: Namespaced
+  versions:
+  - name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+    served: true
+    storage: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: sessions.kelos.dev
+spec:
+  group: kelos.dev
+  names:
+    kind: Session
+    listKind: SessionList
+    plural: sessions
+    shortNames:
+    - sess
+    singular: session
+  scope: Namespaced
+  versions:
+  - name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: sessionspawners.kelos.dev
+spec:
+  group: kelos.dev
+  names:
+    kind: SessionSpawner
+    listKind: SessionSpawnerList
+    plural: sessionspawners
+    singular: sessionspawner
+  scope: Namespaced
+  versions:
+  - name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: tasks.kelos.dev
+spec:
+  group: kelos.dev
+  names:
+    kind: Task
+    listKind: TaskList
+    plural: tasks
+    singular: task
+  scope: Namespaced
+  versions:
+  - name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: taskbudgets.kelos.dev
+spec:
+  group: kelos.dev
+  names:
+    kind: TaskBudget
+    listKind: TaskBudgetList
+    plural: taskbudgets
+    shortNames:
+    - tb
+    singular: taskbudget
+  scope: Namespaced
+  versions:
+  - name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: taskpipelines.kelos.dev
+spec:
+  group: kelos.dev
+  names:
+    kind: TaskPipeline
+    listKind: TaskPipelineList
+    plural: taskpipelines
+    shortNames:
+    - tp
+    singular: taskpipeline
+  scope: Namespaced
+  versions:
+  - name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: taskrecords.kelos.dev
+spec:
+  group: kelos.dev
+  names:
+    kind: TaskRecord
+    listKind: TaskRecordList
+    plural: taskrecords
+    shortNames:
+    - tr
+    singular: taskrecord
+  scope: Namespaced
+  versions:
+  - name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+    served: true
+    storage: true
+    subresources: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: taskspawners.kelos.dev
+spec:
+  group: kelos.dev
+  names:
+    kind: TaskSpawner
+    listKind: TaskSpawnerList
+    plural: taskspawners
+    singular: taskspawner
+  scope: Namespaced
+  versions:
+  - name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: webhookgateways.kelos.dev
+spec:
+  group: kelos.dev
+  names:
+    kind: WebhookGateway
+    listKind: WebhookGatewayList
+    plural: webhookgateways
+    singular: webhookgateway
+  scope: Namespaced
+  versions:
+  - name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: workerpools.kelos.dev
+spec:
+  group: kelos.dev
+  names:
+    kind: WorkerPool
+    listKind: WorkerPoolList
+    plural: workerpools
+    singular: workerpool
+  scope: Namespaced
+  versions:
+  - name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: workspaces.kelos.dev
+spec:
+  group: kelos.dev
+  names:
+    kind: Workspace
+    listKind: WorkspaceList
+    plural: workspaces
+    singular: workspace
+  scope: Namespaced
+  versions:
+  - name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+    served: true
+    storage: true

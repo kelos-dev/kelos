@@ -49,6 +49,7 @@ import (
 	"github.com/kelos-dev/kelos/internal/sessionreset"
 	"github.com/kelos-dev/kelos/internal/sessionruntime"
 	"github.com/kelos-dev/kelos/internal/sessionsuspend"
+	"github.com/kelos-dev/kelos/internal/watchscope"
 )
 
 const (
@@ -87,6 +88,7 @@ type Config struct {
 	RESTConfig       *rest.Config
 	HTTPClient       *http.Client
 	DefaultNamespace string
+	WatchNamespaces  watchscope.Namespaces
 	SecureCookie     bool
 	WebPush          *WebPushConfig
 }
@@ -102,6 +104,7 @@ type Server struct {
 	restConfig       *rest.Config
 	httpClient       *http.Client
 	defaultNamespace string
+	watchNamespaces  watchscope.Namespaces
 	secureCookie     bool
 	handler          http.Handler
 	upgrader         websocket.Upgrader
@@ -289,6 +292,12 @@ func New(config Config) (*Server, error) {
 	if defaultNamespace == "" {
 		return nil, errors.New("default Session namespace must not be empty")
 	}
+	if !config.WatchNamespaces.Allows(defaultNamespace) {
+		return nil, fmt.Errorf("default namespace %q is outside the watched namespaces", defaultNamespace)
+	}
+	if len(config.WatchNamespaces) > 0 && config.WebPush != nil {
+		return nil, errors.New("Web Push requires cluster-wide mode")
+	}
 	if config.Client == nil || config.Clientset == nil || config.RESTConfig == nil {
 		return nil, errors.New("Kubernetes clients and REST config are required")
 	}
@@ -310,6 +319,7 @@ func New(config Config) (*Server, error) {
 		restConfig:       config.RESTConfig,
 		httpClient:       config.HTTPClient,
 		defaultNamespace: defaultNamespace,
+		watchNamespaces:  config.WatchNamespaces,
 		secureCookie:     config.SecureCookie,
 		attachments:      attachmentClient,
 		upgrader: websocket.Upgrader{

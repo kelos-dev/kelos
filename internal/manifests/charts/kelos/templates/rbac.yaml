@@ -1,9 +1,14 @@
-# BEGIN GENERATED: controller-rbac
+{{- range $ns := .Values.watchNamespaces | default (list "") }}
+{{- $roleKind := ternary "Role" "ClusterRole" (ne $ns "") }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+kind: {{ $roleKind }}
 metadata:
+  {{- if $ns }}
+  namespace: {{ $ns | quote }}
+  {{- end }}
   name: kelos-controller-role
+# BEGIN GENERATED: controller-rbac
 rules:
 - apiGroups:
   - ""
@@ -212,8 +217,11 @@ rules:
 # END GENERATED: controller-rbac
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+kind: {{ $roleKind }}
 metadata:
+  {{- if $ns }}
+  namespace: {{ $ns | quote }}
+  {{- end }}
   name: kelos-spawner-role
 rules:
   - apiGroups: [""]
@@ -255,8 +263,11 @@ rules:
       - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+kind: {{ $roleKind }}
 metadata:
+  {{- if $ns }}
+  namespace: {{ $ns | quote }}
+  {{- end }}
   name: kelos-worker-runner-role
 rules:
   - apiGroups:
@@ -275,22 +286,28 @@ rules:
       - get
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
+kind: {{ $roleKind }}Binding
 metadata:
+  {{- if $ns }}
+  namespace: {{ $ns | quote }}
+  {{- end }}
   name: kelos-controller-rolebinding
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
+  kind: {{ $roleKind }}
   name: kelos-controller-role
 subjects:
   - kind: ServiceAccount
     name: kelos-controller
-    namespace: {{ .Release.Namespace }}
-{{- if .Values.consoleServer.enabled }}
+    namespace: {{ $.Release.Namespace }}
+{{- if $.Values.consoleServer.enabled }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+kind: {{ $roleKind }}
 metadata:
+  {{- if $ns }}
+  namespace: {{ $ns | quote }}
+  {{- end }}
   name: kelos-console-server-role
 rules:
   - apiGroups: [kelos.dev]
@@ -299,9 +316,11 @@ rules:
   - apiGroups: [kelos.dev]
     resources: [tasks]
     verbs: [create]
+  {{- if not $ns }}
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [list]
+  {{- end }}
   - apiGroups:
       - kelos.dev
     resources:
@@ -338,20 +357,20 @@ rules:
       - create
       - update
       - delete
-  {{- if or (eq .Values.consoleServer.auth.mode "oidc") (eq .Values.consoleServer.auth.mode "github") }}
+  {{- if or (eq $.Values.consoleServer.auth.mode "oidc") (eq $.Values.consoleServer.auth.mode "github") }}
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [rolebindings]
     verbs: [list, create, delete]
   - apiGroups: [rbac.authorization.k8s.io]
-    resources: [clusterroles]
+    resources: [{{ if $ns }}roles{{ else }}clusterroles{{ end }}]
     resourceNames: [kelos-console-user, kelos-console-admin]
     verbs: [get, bind]
   {{- end }}
-  {{- if or (eq .Values.consoleServer.auth.mode "oidc") (eq .Values.consoleServer.auth.mode "github") }}
+  {{- if or (eq $.Values.consoleServer.auth.mode "oidc") (eq $.Values.consoleServer.auth.mode "github") }}
   - apiGroups:
       - authorization.k8s.io
     resources:
-      - subjectaccessreviews
+      - {{ if $ns }}localsubjectaccessreviews{{ else }}subjectaccessreviews{{ end }}
     verbs:
       - create
   {{- end }}
@@ -375,17 +394,21 @@ rules:
       - create
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
+kind: {{ $roleKind }}Binding
 metadata:
+  {{- if $ns }}
+  namespace: {{ $ns | quote }}
+  {{- end }}
   name: kelos-console-server-rolebinding
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
+  kind: {{ $roleKind }}
   name: kelos-console-server-role
 subjects:
   - kind: ServiceAccount
     name: kelos-console-server
-    namespace: {{ .Release.Namespace }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

@@ -1,5 +1,10 @@
 # Reference
 
+The validation, defaulting and immutability rules below describe the full
+CRDs with admission enabled. The [namespace-scoped installation guide](../internal/manifests/charts/kelos/README.md#namespace-scoped-installation)
+explains how to limit access, disable admission or install minimal CRDs and
+which checks those settings omit.
+
 ## Task
 
 Exactly one execution source is required: `spec.worker` (preferred), `spec.workerPoolRef`, or legacy flat fields (`spec.type` + `spec.credentials`).
@@ -1091,7 +1096,7 @@ you can read but cannot update. The `kelos-console-user` role grants read access
 to these resources; administrators need additional `create`, `update`, and `delete`
 permissions. Changing or deleting configuration can affect workloads that use it.
 
-The **Namespace** dropdown lists namespaces where you can list at least one
+The **Namespace** dropdown lists watched namespaces where you can list at least one
 Console resource type, including access granted through groups or custom roles.
 The Console remembers your selection in this browser. At sign-in, it first checks
 the namespace from the URL when provided, otherwise your remembered namespace
@@ -1127,7 +1132,7 @@ groups**; individual group members are not listed. Removing direct membership
 preserves external assignments and group access. Other roles and
 ClusterRoleBindings must be managed separately. Membership management requires
 OIDC or GitHub sign-in. Granting namespace access does not bypass the configured
-GitHub organization or team sign-in restrictions. A cluster administrator must
+GitHub organization or team sign-in restrictions. An operator with binding permissions must
 bind the first Console administrator; see the
 [OIDC setup guide](../internal/manifests/charts/kelos/README.md#console-oidc-authentication)
 or [GitHub/GHES setup guide](../internal/manifests/charts/kelos/README.md#console-github-and-ghes-authentication).
@@ -1209,14 +1214,14 @@ active namespace:
 | Console operation | Required permissions |
 | --- | --- |
 | List members and namespace group grants | `list rolebindings` |
-| Add a member | `list` and `create rolebindings`, plus `bind clusterroles` for the selected `kelos-console-user` or `kelos-console-admin` role |
+| Add a member | `list` and `create rolebindings`, plus `bind clusterroles` (or `bind roles` with a namespace list) for the selected `kelos-console-user` or `kelos-console-admin` role |
 | Change a member's role | Add-member permissions plus `delete` each Console-managed RoleBinding for that member |
 | Remove direct membership | `list rolebindings`, plus `delete` each Console-managed RoleBinding for that member |
 
-Only the two Console roles can be assigned. The Console ServiceAccount needs
-`list namespaces` for the namespace picker; signed-in users do not need that
-cluster-wide permission. Each namespace is filtered using the user's resource
-permissions before it is returned.
+Only the two Console roles can be assigned. By default the Console ServiceAccount
+needs `list namespaces` for the namespace picker. With a nonempty `watchNamespaces`
+list, the picker uses only those names and authorization uses LocalSubjectAccessReview
+in each namespace. Both modes filter the results by the user's resource permissions.
 
 The slash-separated permissions are authorization subresources; they are not
 served CRD endpoints. TaskSpawner suspend/resume permissions do not grant general
@@ -2162,7 +2167,7 @@ TaskBudget defines observed-spend admission limits for Tasks. When a Task's labe
 - A Task is checked against all TaskBudgets in its namespace before it starts — before Job creation for Job-backed Tasks, and before worker-pod assignment for Tasks using `spec.workerPoolRef`.
 - A budget matches if its `taskSelector` selects the Task's labels.
 - If any matching budget's limit is met or exceeded (using `>=` comparison), the Task is blocked.
-- `spec.taskSelector` operator/value combinations that the controller cannot compile, and timezones that are not loadable IANA zones, are rejected at create/update time — so a malformed selector or timezone cannot be admitted.
+- The admission webhook rejects selectors it cannot compile. The full schema rejects invalid timezones. If an invalid selector is stored, it blocks Tasks in the namespace. An invalid period or missing or negative limits block matching Tasks. Check the budget's `Degraded` condition and correct its spec.
 - List errors when summing usage block admission (fail closed) and set a `Degraded` condition on the budget.
 - The `Degraded` condition is cleared automatically after a successful evaluation.
 - A zero limit (e.g., `maxOutputTokens: 0`) blocks all matching Tasks immediately.
@@ -2532,11 +2537,11 @@ Enable them via the `podMonitor` values:
 | `podMonitor.honorLabels` | `false` | Keep target-exposed labels when they collide with labels Prometheus would add. |
 | `podMonitor.labels` | `{}` | Extra labels on the PodMonitor object(s); commonly used to match a Prometheus instance's `podMonitorSelector`. |
 | `podMonitor.annotations` | `{}` | Extra annotations on the PodMonitor object(s). |
-| `podMonitor.spawners.enabled` | `false` | Additionally ship a PodMonitor for long-lived spawner pods (event- and poll-based TaskSpawners). Spawner pods run in arbitrary namespaces, so this PodMonitor discovers pod targets across all namespaces (`spec.namespaceSelector.any: true`); the scraping Prometheus's service account must have RBAC to read/scrape pods in those namespaces. Cron-based (one-shot) spawners expose no metrics port and are not scraped. |
+| `podMonitor.spawners.enabled` | `false` | Additionally ship a PodMonitor for long-lived spawner pods (event- and poll-based TaskSpawners). This PodMonitor selects the namespaces in `watchNamespaces` (all by default). The Prometheus service account needs permission to scrape pods in those namespaces. Cron-based (one-shot) spawners expose no metrics port and are not scraped. |
 
 ## Telemetry
 
-Kelos collects anonymous, aggregate usage data to help improve the project. A `kelos-telemetry` CronJob runs daily at 06:00 UTC and reports the following:
+The Helm chart omits telemetry when `watchNamespaces` is nonempty. By default, Kelos collects anonymous, aggregate usage data to help improve the project. A `kelos-telemetry` CronJob runs daily at 06:00 UTC and reports the following:
 
 | Data | Description |
 |------|-------------|

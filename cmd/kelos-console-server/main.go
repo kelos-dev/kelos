@@ -23,12 +23,14 @@ import (
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
 	"github.com/kelos-dev/kelos/internal/consoleserver"
+	"github.com/kelos-dev/kelos/internal/watchscope"
 )
 
 func main() {
 	var address string
 	var tokenFile string
 	var defaultNamespace string
+	var watchNamespaces watchscope.Namespaces
 	var secureCookie bool
 	var authMode string
 	var proxyAuth consoleserver.ProxyAuthConfig
@@ -40,6 +42,7 @@ func main() {
 	flag.StringVar(&proxyAuth.ExternalURL, "external-url", "", "HTTPS origin of the Console")
 	flag.StringVar(&proxyAuth.UsernamePrefix, "username-prefix", "", "Prefix for authenticated user identities")
 	flag.StringVar(&proxyAuth.GroupsPrefix, "groups-prefix", "", "Prefix for authenticated group identities")
+	flag.Var(&watchNamespaces, "watch-namespaces", "Comma-separated namespaces accessible to the Console. Omit for all namespaces.")
 	flag.StringVar(&defaultNamespace, "default-namespace", "default", "Initial namespace in the Console")
 	flag.BoolVar(&secureCookie, "secure-cookie", false, "Mark the authentication cookie as HTTPS-only")
 	flag.StringVar(&pushConfig.Namespace, "web-push-namespace", "", "Namespace for Web Push subscriptions and delivery Lease; enables Web Push")
@@ -88,6 +91,7 @@ func main() {
 		RESTConfig:       restConfig,
 		HTTPClient:       http.DefaultClient,
 		DefaultNamespace: defaultNamespace,
+		WatchNamespaces:  watchNamespaces,
 		SecureCookie:     secureCookie,
 	}
 	if pushConfig.Namespace != "" || pushConfig.Subject != "" || pushPublicKeyFile != "" || pushPrivateKeyFile != "" {
@@ -107,7 +111,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Failed to create authorization client: %v\n", err)
 			os.Exit(1)
 		}
-		proxyAuth.Reviewer = authorizationClient.SubjectAccessReviews()
+		if len(watchNamespaces) != 0 {
+			proxyAuth.Reviewer = consoleserver.LocalAccessReviewer{Client: authorizationClient}
+		} else {
+			proxyAuth.Reviewer = authorizationClient.SubjectAccessReviews()
+		}
 		proxyAuth.Logger = slog.New(slog.NewJSONHandler(os.Stdout, nil))
 		config.ProxyAuth = &proxyAuth
 	}

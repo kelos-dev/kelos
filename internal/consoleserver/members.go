@@ -79,37 +79,52 @@ func memberBindingName(username, role string) string {
 	return fmt.Sprintf("kelos-console-member-%x", digest[:16])
 }
 
-func memberBinding(username, role, namespace string) *rbacv1.RoleBinding {
+func (s *Server) roleKind() string {
+	if len(s.watchNamespaces) > 0 {
+		return "Role"
+	}
+	return "ClusterRole"
+}
+
+func (s *Server) bindAccess(namespace, name string) authorizationv1.ResourceAttributes {
+	resource := "clusterroles"
+	if len(s.watchNamespaces) > 0 {
+		resource = "roles"
+	}
+	return rbacAccess("bind", resource, namespace, name)
+}
+
+func (s *Server) memberBinding(username, role, namespace string) *rbacv1.RoleBinding {
 	return &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: memberBindingName(username, role), Namespace: namespace, Labels: map[string]string{consoleMembershipLabel: "true"}},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: consoleRoleName(role)},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: s.roleKind(), Name: consoleRoleName(role)},
 		Subjects:   []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: username}},
 	}
 }
 
-func managedMemberBinding(binding *rbacv1.RoleBinding, username string) bool {
-	role := bindingConsoleRole(binding)
-	expected := memberBinding(username, role, binding.Namespace)
+func (s *Server) managedMemberBinding(binding *rbacv1.RoleBinding, username string) bool {
+	role := s.bindingConsoleRole(binding)
+	expected := s.memberBinding(username, role, binding.Namespace)
 	return role != "" && binding.Labels[consoleMembershipLabel] == "true" && binding.Name == expected.Name &&
 		len(binding.Subjects) == 1 && binding.Subjects[0] == expected.Subjects[0]
 }
 
-func bindingConsoleRole(binding *rbacv1.RoleBinding) string {
+func (s *Server) bindingConsoleRole(binding *rbacv1.RoleBinding) string {
 	for _, role := range consoleRoles {
-		if binding.RoleRef == (rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: consoleRoleName(role.Name)}) {
+		if binding.RoleRef == (rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: s.roleKind(), Name: consoleRoleName(role.Name)}) {
 			return role.Name
 		}
 	}
 	return ""
 }
 
-func collectMembers(bindings []rbacv1.RoleBinding, prefix, groupsPrefix string) ([]consoleMember, []consoleGroupAccess) {
+func (s *Server) collectMembers(bindings []rbacv1.RoleBinding, prefix, groupsPrefix string) ([]consoleMember, []consoleGroupAccess) {
 	sort.Slice(bindings, func(i, j int) bool { return bindings[i].Name < bindings[j].Name })
 	byUsername := map[string]*consoleMember{}
 	groups := []consoleGroupAccess{}
 	for i := range bindings {
 		binding := &bindings[i]
-		role := bindingConsoleRole(binding)
+		role := s.bindingConsoleRole(binding)
 		if role == "" {
 			continue
 		}
@@ -133,7 +148,7 @@ func collectMembers(bindings []rbacv1.RoleBinding, prefix, groupsPrefix string) 
 			if role == "admin" {
 				member.Role = role
 			}
-			member.Sources = append(member.Sources, memberSource{Binding: binding.Name, Role: role, Managed: managedMemberBinding(binding, subject.Name)})
+			member.Sources = append(member.Sources, memberSource{Binding: binding.Name, Role: role, Managed: s.managedMemberBinding(binding, subject.Name)})
 			member.bindings = append(member.bindings, binding)
 		}
 	}
@@ -194,7 +209,7 @@ func (s *Server) readMembers(writer http.ResponseWriter, request *http.Request, 
 		writeAdminError(writer, "members in namespace", namespace, err)
 		return nil, nil, false
 	}
-	members, groups := collectMembers(bindings.Items, s.proxyAuth.UsernamePrefix, s.proxyAuth.GroupsPrefix)
+	members, groups := s.collectMembers(bindings.Items, s.proxyAuth.UsernamePrefix, s.proxyAuth.GroupsPrefix)
 	return members, groups, true
 }
 
@@ -213,7 +228,7 @@ func (s *Server) listMembers(writer http.ResponseWriter, request *http.Request) 
 	}
 	for _, role := range consoleRoles {
 		if canCreate {
-			role.CanAssign, err = s.allowed(request, rbacAccess("bind", "clusterroles", namespace, consoleRoleName(role.Name)))
+			role.CanAssign, err = s.allowed(request, s.bindAccess(namespace, consoleRoleName(role.Name)))
 			if err != nil {
 				writeError(writer, http.StatusServiceUnavailable, "authorization service unavailable")
 				return
@@ -302,7 +317,7 @@ func (s *Server) saveMember(writer http.ResponseWriter, request *http.Request, n
 	var managed []*rbacv1.RoleBinding
 	if member != nil {
 		for _, binding := range member.bindings {
-			if !managedMemberBinding(binding, username) {
+			if !s.managedMemberBinding(binding, username) {
 				if !removing {
 					writeError(writer, http.StatusForbidden, "this member's role is managed outside Console")
 					return
@@ -321,28 +336,33 @@ func (s *Server) saveMember(writer http.ResponseWriter, request *http.Request, n
 	}
 	if !removing {
 		roleName := consoleRoleName(payload.Role)
-		if !s.requireAccess(writer, request, rbacAccess("create", "rolebindings", namespace, ""), rbacAccess("bind", "clusterroles", namespace, roleName)) {
+		if !s.requireAccess(writer, request, rbacAccess("create", "rolebindings", namespace, ""), s.bindAccess(namespace, roleName)) {
 			return
 		}
-		var role rbacv1.ClusterRole
-		if err := s.client.Get(request.Context(), client.ObjectKey{Name: roleName}, &role); err != nil {
-			writeAdminError(writer, "ClusterRole", roleName, err)
+		var role client.Object = &rbacv1.ClusterRole{}
+		key := client.ObjectKey{Name: roleName}
+		if len(s.watchNamespaces) > 0 {
+			role = &rbacv1.Role{}
+			key.Namespace = namespace
+		}
+		if err := s.client.Get(request.Context(), key, role); err != nil {
+			writeAdminError(writer, s.roleKind(), roleName, err)
 			return
 		}
 		hasRole := false
 		for _, binding := range managed {
-			hasRole = hasRole || bindingConsoleRole(binding) == payload.Role
+			hasRole = hasRole || s.bindingConsoleRole(binding) == payload.Role
 		}
 		// RoleBinding roleRef is immutable. Grant the requested role before removing other direct grants so a failed grant preserves access.
 		if !hasRole {
-			if err := s.client.Create(request.Context(), memberBinding(username, payload.Role, namespace)); err != nil {
+			if err := s.client.Create(request.Context(), s.memberBinding(username, payload.Role, namespace)); err != nil {
 				writeAdminError(writer, "saving member", username, err)
 				return
 			}
 		}
 	}
 	for _, binding := range managed {
-		if !removing && bindingConsoleRole(binding) == payload.Role {
+		if !removing && s.bindingConsoleRole(binding) == payload.Role {
 			continue
 		}
 		if err := s.client.Delete(request.Context(), binding, client.Preconditions{UID: &binding.UID, ResourceVersion: &binding.ResourceVersion}); err != nil {

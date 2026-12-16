@@ -484,6 +484,12 @@ func hasNestedKey(vals map[string]interface{}, path ...string) bool {
 }
 
 func validateInstallValues(vals map[string]interface{}) error {
+	if namespaces, ok := vals["watchNamespaces"].([]interface{}); ok && len(namespaces) > 0 {
+		return fmt.Errorf("kelos install manages cluster-wide resources; use Helm with watchNamespaces")
+	}
+	if webhooks, ok := vals["admissionWebhooks"].(map[string]interface{}); ok && webhooks["enabled"] == false {
+		return fmt.Errorf("kelos install requires admission webhooks and manages CRDs; use Helm for webhook-free installations")
+	}
 	crds, ok := vals["crds"]
 	if !ok {
 		return nil

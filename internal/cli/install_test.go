@@ -1755,3 +1755,12 @@ func extractYAMLDocument(t *testing.T, data []byte, marker string) string {
 	t.Fatalf("no YAML document containing %q found in rendered output", marker)
 	return ""
 }
+
+func TestBuildInstallValuesRequiresHelmForRestrictedInstall(t *testing.T) {
+	for _, arg := range []string{"watchNamespaces={team-a}", "admissionWebhooks.enabled=false"} {
+		_, err := buildInstallValues(strings.NewReader(""), installValuesOptions{setValues: []string{arg}})
+		if err == nil || !strings.Contains(err.Error(), "use Helm") {
+			t.Fatalf("setting %q returned %v", arg, err)
+		}
+	}
+}

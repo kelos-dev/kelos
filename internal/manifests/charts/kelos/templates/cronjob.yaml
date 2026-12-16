@@ -1,4 +1,4 @@
-{{- if .Values.telemetry.enabled }}
+{{- if and .Values.telemetry.enabled (not .Values.watchNamespaces) }}
 ---
 apiVersion: batch/v1
 kind: CronJob

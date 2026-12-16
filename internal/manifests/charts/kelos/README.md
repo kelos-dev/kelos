@@ -8,14 +8,101 @@ oci://ghcr.io/kelos-dev/charts/kelos
 
 ## Requirements
 
-[cert-manager](https://cert-manager.io/) must be installed in the cluster before
-installing Kelos. Its admission webhook certificate is issued by cert-manager
+By default, install [cert-manager](https://cert-manager.io/) before Kelos. Its admission webhook certificate is issued by cert-manager
 and is also used by CRD conversion webhooks when an API version requires them.
 Follow the [cert-manager installation documentation](https://cert-manager.io/docs/installation/)
 for the current recommended installation method.
 
 `kelos install` checks for cert-manager and fails fast with this guidance if it
 is missing.
+
+## Namespace-scoped installation
+
+Use Helm directly to run Kelos in existing namespaces with administrator-managed
+CRDs. This example installs the controller in `kelos-control` and lets it manage
+workloads in `team-a` and `team-b`. For a single namespace, use the same namespace
+for the release and the only entry in `watchNamespaces`.
+
+1. Have the platform administrator install the CRDs once per cluster. Choose the
+   [full definitions](../../install-crd.yaml) for schema validation and defaulting,
+   or the [minimal definitions](../../minimal/install-crd-minimal.yaml) when
+   the platform requires a fixed schema. Use files from the same release as the
+   chart. Both bundles serve and store only `kelos.dev/v1alpha2` and require no
+   conversion webhook. The CRD definitions themselves are cluster-scoped.
+
+   Download `install-crd.yaml` or `install-crd-minimal.yaml` from the matching
+   GitHub release. Alternatively, run this command from the repository root
+   to install the minimal definitions on a fresh cluster.
+
+   ```bash
+   kubectl create -f internal/manifests/minimal/install-crd-minimal.yaml
+   ```
+
+2. Save the following as `restricted.yaml`.
+
+   ```yaml
+   watchNamespaces: [team-a, team-b]
+   admissionWebhooks:
+     enabled: false
+   crds:
+     install: false
+   ```
+
+3. Install using an identity that can manage the release in `kelos-control` and
+   create the Roles and RoleBindings with the required permissions in each
+   watched namespace.
+
+   ```bash
+   helm install kelos oci://ghcr.io/kelos-dev/charts/kelos \
+     --namespace kelos-control -f restricted.yaml
+   ```
+
+The release creates no Namespace, ClusterRole, ClusterRoleBinding, webhook
+configuration, or cert-manager resources with these settings. The release
+namespace holds the controller's leader election Lease. Workload permissions
+(including Secret reads) apply only in the listed namespaces. Ensure that
+each namespace is watched by a single Kelos installation. Before removing
+a namespace from the list, clean up its Kelos resources while the controller
+can still process finalizers.
+
+The settings are independent.
+
+- Omit `watchNamespaces` or use `[]` to watch all namespaces and grant
+  cluster-wide access. A nonempty list also limits the optional Console and
+  spawner PodMonitor, and omits cluster-wide telemetry. Slack, source webhook
+  servers, the gateway server, and Console Web Push cannot be enabled with
+  this list. Polling and cron TaskSpawners remain available.
+- `admissionWebhooks.enabled` defaults to `true`. Admission requires a
+  cluster-scoped ValidatingWebhookConfiguration. With a namespace list, the
+  chart names this configuration using the release namespace and sends only
+  TaskBudget writes in watched namespaces to the webhook. Use separate release
+  namespaces and disjoint watch lists for multiple installations. Disabling
+  admission skips the webhook and the live CRD lookup. An invalid TaskBudget
+  selector can then be stored and block Tasks in its namespace until corrected.
+- `crds.install` defaults to `false`. Leave it off to keep CRD ownership,
+  migration, and upgrades with the platform administrator. Use a separate
+  platform change for any new resource kind or API version before upgrading
+  Kelos. The `kelos install` and `kelos uninstall` commands manage cluster-wide
+  resources. Use Helm for the entire lifecycle of a scoped release.
+
+**Minimal schema limitations.** Minimal CRDs preserve unknown fields, resource
+names and status subresources. They omit printer columns, schema defaults,
+field validation and immutability rules. Validate manifests against the full
+definitions before deployment and restrict write access to trusted users.
+The controller checks worker credentials and TaskBudget limits, but cannot
+enforce all admission rules. A malformed object can disrupt reconciliation.
+Do not replace existing full or conversion-backed CRDs with this bundle.
+
+**Changing scope.** Plan a fresh release when switching between cluster-wide
+and scoped installations. If Helm owns `Namespace/kelos-system`, switching that release
+to a namespace list can cause Helm to delete the namespace and its contents.
+Live Helm upgrades check the installed controller Deployment in `kelos-system`
+and reject this switch when they find a cluster-wide controller. Offline
+rendering cannot detect it. In the other direction, Helm can reject an
+upgrade when the release does not own the existing `kelos-system` Namespace.
+Recreate spawner, worker and Console RoleBindings with the appropriate
+`roleRef.kind` (`Role` for scoped installations, `ClusterRole` for cluster-wide
+installations). Kubernetes makes `roleRef` immutable.
 
 ## High availability
 
@@ -53,14 +140,13 @@ single pod, and clients must reconnect when a serving pod disappears.
 
 ## Release Namespace
 
-The chart installs every namespaced resource, including the controller
-manager, into the Helm release namespace. When the release namespace is
-`kelos-system`, the namespace `kelos install` uses, the chart also renders that
-`Namespace`; any other release namespace must already exist or be created with
-`--create-namespace`.
+The Helm release namespace determines where the controller runs. By default
+the chart also renders the `kelos-system` Namespace for a release there.
+With `watchNamespaces` set to a nonempty list, provide the release and workload
+namespaces in advance.
 
-The admission webhook uses the `kelos-webhook` Service in the release
-namespace. With `crds.install=false`, Helm installs and upgrades fail if the
+When enabled, the admission webhook uses the `kelos-webhook` Service in the release
+namespace. With that webhook enabled and `crds.install=false`, Helm installs and upgrades fail if the
 existing `tasks.kelos.dev` CRD points to a conversion webhook Service in
 a namespace other than the release namespace. This
 check reads the CRD, so the Helm identity needs `get` on
@@ -341,7 +427,7 @@ Then open `http://localhost:8080` and enter the token. The token represents one
 shared user that can inspect Kelos resources, manage Workspaces, AgentConfigs,
 and WorkerPools through the Admin page, suspend or resume TaskSpawners, run Tasks
 from TaskSpawners, and create, reset, delete, and connect to Sessions in any
-namespace. It also grants interactive shell access
+watched namespace. It also grants interactive shell access
 to Ready Sessions' agent containers, including their workspaces and mounted
 credentials. Treat it as a credential. For access
 beyond a local port-forward,
@@ -353,7 +439,7 @@ mode. Use OIDC or GitHub mode for shared team access.
 ### Console OIDC authentication
 
 OIDC mode adds an OAuth2 Proxy sidecar and authorizes Console operations with
-Kubernetes SubjectAccessReview. The cluster API server does not need to trust
+Kubernetes SubjectAccessReview or, with a namespace list, LocalSubjectAccessReview. The cluster API server does not need to trust
 the OIDC issuer. Namespace RoleBindings determine access; enabling OIDC does
 not grant any user permission automatically.
 
@@ -414,7 +500,9 @@ Large sessions also require ingress request and response header limits that
 accommodate the proxy's session cookies.
 
 The chart creates unbound `kelos-console-user` and `kelos-console-admin`
-ClusterRoles in OIDC and GitHub modes.
+ClusterRoles in OIDC and GitHub modes. With a nonempty `watchNamespaces` list,
+the chart creates Roles in each selected namespace. Use `roleRef.kind: Role`
+in both binding examples below for that configuration.
 Both roles allow manual Task creation from TaskSpawners and suspending or resuming
 automatic task creation. The suspend/resume permissions do not grant general
 TaskSpawner editing. To grant Session access, manual Task creation, TaskSpawner
@@ -463,18 +551,18 @@ roleRef:
 
 The Admin role grants `list`, `create`, and `delete` on every RoleBinding in
 its bound namespace, including bindings for other applications. The Console
-ServiceAccount has those permissions across all namespaces. Kubernetes RBAC
+ServiceAccount has those permissions across all watched namespaces. Kubernetes RBAC
 cannot restrict them to bindings with the Console's membership label; the
 Console's HTTP handlers enforce that restriction for membership changes. A
 compromised Console server could read, delete, or create RoleBindings in any
-namespace, including bindings that grant other identities permissions the Console
+watched namespace, including bindings that grant other identities permissions the Console
 ServiceAccount already holds, such as `pods/exec`. Kubernetes allows creating a
 binding to a role whose permissions the caller already holds without explicit
 `bind` permission. A user with the Admin role can also manage RoleBindings
 directly through the Kubernetes API, including granting permissions they hold.
 Grant Admin access only to people trusted to manage the namespace's RoleBindings.
-Explicit `bind` permission is restricted to the two Console ClusterRoles; neither
-role grants permission to edit or escalate ClusterRoles.
+Explicit `bind` permission is restricted to the two Console roles. Neither
+grants permission to edit or escalate roles.
 
 Choose an accessible namespace from the sidebar dropdown, then open **Admin →
 Members**. **Add member** takes an OIDC subject ID or a GitHub login name
@@ -489,7 +577,7 @@ namespace list.
 Use **Change role** to promote or demote a member, or **Remove member** to remove
 their direct membership. When external user assignments remain, the action is
 labeled **Remove direct access**. Role changes require permission to create RoleBindings
-and bind the selected Console ClusterRole, plus delete permission for the
+and bind the selected Console role, plus delete permission for the
 member's Console-managed bindings. The page shows each direct member once and
 rejects changes based on stale membership versions. If a role change fails,
 refresh Members to inspect the resulting role before retrying.
@@ -750,9 +838,9 @@ URL, headers, and body; users can read fetched context rendered into their Tasks
 ### Console namespaces
 
 The Console operates on one active namespace at a time and can switch it live
-from the sidebar. `consoleServer.defaultNamespace` (`default` unless
-overridden) sets the initial active namespace. The selected namespace must
-already exist. All Console inventory and Session form options are loaded only
+from the sidebar. `consoleServer.defaultNamespace` sets the initial namespace.
+It defaults to the first entry in `watchNamespaces`, or `default` for a
+cluster-wide installation. It must be a watched namespace that already exists. All Console inventory and Session form options are loaded only
 from the active namespace. The creation form and selected Session header can
 assign Sessions to sidebar sections.
 Assignments are stored in the `kelos.dev/session-section` annotation, and

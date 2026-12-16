@@ -41,17 +41,7 @@ spec:
       honorLabels: {{ .Values.podMonitor.honorLabels }}
 {{- if .Values.podMonitor.spawners.enabled }}
 ---
-# PodMonitor for long-lived spawner pods (event- and poll-based TaskSpawners run
-# as Deployments). Spawner pods use the kelos.dev/* label scheme (not
-# app.kubernetes.io/name) and run in arbitrary namespaces, so namespaceSelector
-# spans all namespaces for target discovery. Cron-based TaskSpawners run as
-# one-shot Jobs with the same labels but no metrics port; they exit immediately,
-# so port: metrics simply yields no target for them.
-#
-# This selects pod targets cluster-wide; the scraping Prometheus's service
-# account still needs RBAC to read/scrape pods in those namespaces. (This
-# PodMonitor object itself lives in the release namespace and is discovered like
-# any other, via the Prometheus podMonitorNamespaceSelector.)
+# Only long-lived spawners expose a metrics port.
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
@@ -69,7 +59,11 @@ metadata:
   {{- end }}
 spec:
   namespaceSelector:
+    {{- with .Values.watchNamespaces }}
+    matchNames: {{ toJson . }}
+    {{- else }}
     any: true
+    {{- end }}
   selector:
     matchLabels:
       kelos.dev/name: kelos

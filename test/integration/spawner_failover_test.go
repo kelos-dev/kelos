@@ -41,7 +41,7 @@ var _ = Describe("Polling spawner failover", func() {
 		for {
 			var obj unstructured.Unstructured
 			Expect(decoder.Decode(&obj)).To(Succeed())
-			if obj.GetKind() == "ClusterRole" && obj.GetName() == controller.SpawnerClusterRole {
+			if obj.GetKind() == "ClusterRole" && obj.GetName() == controller.SpawnerRoleName {
 				Expect(k8sClient.Create(ctx, &obj)).To(Succeed())
 				DeferCleanup(func() { Expect(k8sClient.Delete(ctx, &obj)).To(Succeed()) })
 				break

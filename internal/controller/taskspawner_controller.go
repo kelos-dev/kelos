@@ -42,6 +42,7 @@ const (
 // TaskSpawnerReconciler reconciles a TaskSpawner object.
 type TaskSpawnerReconciler struct {
 	client.Client
+	NamespacedRBAC    bool
 	Scheme            *runtime.Scheme
 	DeploymentBuilder *DeploymentBuilder
 	Recorder          record.EventRecorder
@@ -852,6 +853,10 @@ func (r *TaskSpawnerReconciler) ensureSpawnerRBAC(ctx context.Context, namespace
 
 	// Ensure RoleBinding
 	rbName := SpawnerServiceAccount
+	roleKind := "ClusterRole"
+	if r.NamespacedRBAC {
+		roleKind = "Role"
+	}
 	var rb rbacv1.RoleBinding
 	if err := r.Get(ctx, types.NamespacedName{Name: rbName, Namespace: namespace}, &rb); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -864,8 +869,8 @@ func (r *TaskSpawnerReconciler) ensureSpawnerRBAC(ctx context.Context, namespace
 			},
 			RoleRef: rbacv1.RoleRef{
 				APIGroup: rbacv1.GroupName,
-				Kind:     "ClusterRole",
-				Name:     SpawnerClusterRole,
+				Kind:     roleKind,
+				Name:     SpawnerRoleName,
 			},
 			Subjects: []rbacv1.Subject{
 				{
@@ -882,6 +887,8 @@ func (r *TaskSpawnerReconciler) ensureSpawnerRBAC(ctx context.Context, namespace
 		} else {
 			logger.Info("created RoleBinding", "namespace", namespace, "name", rbName)
 		}
+	} else if rb.RoleRef.Kind != roleKind || rb.RoleRef.Name != SpawnerRoleName {
+		return fmt.Errorf("RoleBinding %s/%s must reference %s %s", namespace, rbName, roleKind, SpawnerRoleName)
 	}
 
 	return nil

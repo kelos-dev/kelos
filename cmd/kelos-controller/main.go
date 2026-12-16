@@ -32,6 +32,7 @@ import (
 	"github.com/kelos-dev/kelos/internal/logging"
 	"github.com/kelos-dev/kelos/internal/telemetry"
 	"github.com/kelos-dev/kelos/internal/version"
+	"github.com/kelos-dev/kelos/internal/watchscope"
 )
 
 var (
@@ -73,8 +74,26 @@ func imageForVersion(image, imageVersion string) (string, error) {
 	return reference.FamiliarString(tagged), nil
 }
 
+func cacheOptions(namespaces []string) cache.Options {
+	options := cache.Options{
+		// Node heartbeats also use Leases. Cache only the locks Kelos reconciles.
+		ByObject: map[client.Object]cache.ByObject{
+			&coordinationv1.Lease{}: {Label: labels.SelectorFromSet(labels.Set{"kelos.dev/component": "spawner"})},
+		},
+	}
+	if len(namespaces) > 0 {
+		options.DefaultNamespaces = make(map[string]cache.Config, len(namespaces))
+		for _, name := range namespaces {
+			options.DefaultNamespaces[name] = cache.Config{}
+		}
+	}
+	return options
+}
+
 func main() {
 	var metricsAddr string
+	var watchNamespaces watchscope.Namespaces
+	var admissionWebhooks bool
 	var enableLeaderElection bool
 	var probeAddr string
 	var kelosVersion string
@@ -111,6 +130,8 @@ func main() {
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
+	flag.Var(&watchNamespaces, "watch-namespaces", "Comma-separated namespaces to reconcile using namespace-local Roles. Omit for all namespaces.")
+	flag.BoolVar(&admissionWebhooks, "admission-webhooks", true, "Serve the TaskBudget validating webhook.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
@@ -148,6 +169,11 @@ func main() {
 
 	opts, applyVerbosity := logging.SetupZapOptions(flag.CommandLine)
 	flag.Parse()
+
+	if len(watchNamespaces) > 0 && telemetryReport {
+		fmt.Fprintln(os.Stderr, "Error: --telemetry-report requires cluster-wide access")
+		os.Exit(1)
+	}
 
 	if err := applyVerbosity(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -260,10 +286,7 @@ func main() {
 		os.Exit(0)
 	}
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		// Node heartbeats also use Leases. Cache only the locks Kelos reconciles.
-		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&coordinationv1.Lease{}: {Label: labels.SelectorFromSet(labels.Set{"kelos.dev/component": "spawner"})},
-		}},
+		Cache:                  cacheOptions(watchNamespaces),
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
 		HealthProbeBindAddress: probeAddr,
@@ -352,6 +375,7 @@ func main() {
 		os.Exit(1)
 	}
 	if err = (&controller.TaskSpawnerReconciler{
+		NamespacedRBAC:    len(watchNamespaces) > 0,
 		Client:            mgr.GetClient(),
 		Scheme:            mgr.GetScheme(),
 		DeploymentBuilder: deploymentBuilder,
@@ -394,6 +418,7 @@ func main() {
 		os.Exit(1)
 	}
 	if err = (&controller.WorkerPoolReconciler{
+		NamespacedRBAC:              len(watchNamespaces) > 0,
 		Client:                      mgr.GetClient(),
 		Scheme:                      mgr.GetScheme(),
 		Recorder:                    mgr.GetEventRecorderFor("kelos-controller"),
@@ -417,7 +442,8 @@ func main() {
 	}
 
 	// Conversion registrations share the /convert endpoint and dispatch by GVK.
-	for _, registration := range conversion.WebhookRegistrations() {
+	registrations := conversion.WebhookRegistrations()
+	for _, registration := range registrations {
 		if err := ctrl.NewWebhookManagedBy(mgr, registration.Object).
 			WithConverter(registration.Converter).
 			Complete(); err != nil {
@@ -426,18 +452,23 @@ func main() {
 		}
 	}
 
-	if err := ctrl.NewWebhookManagedBy(mgr, &kelos.TaskBudget{}).
-		WithValidator(&admission.TaskBudgetValidator{}).
-		Complete(); err != nil {
-		setupLog.Error(err, "unable to create validating webhook", "object", "TaskBudget")
-		os.Exit(1)
+	if admissionWebhooks {
+		if err := ctrl.NewWebhookManagedBy(mgr, &kelos.TaskBudget{}).
+			WithValidator(&admission.TaskBudgetValidator{}).
+			Complete(); err != nil {
+			setupLog.Error(err, "unable to create validating webhook", "object", "TaskBudget")
+			os.Exit(1)
+		}
 	}
-
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		setupLog.Error(err, "unable to set up health check")
 		os.Exit(1)
 	}
-	if err := mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker()); err != nil {
+	readyName, readyCheck := "ping", healthz.Ping
+	if admissionWebhooks || len(registrations) > 0 {
+		readyName, readyCheck = "webhook", mgr.GetWebhookServer().StartedChecker()
+	}
+	if err := mgr.AddReadyzCheck(readyName, readyCheck); err != nil {
 		setupLog.Error(err, "unable to set up ready check")
 		os.Exit(1)
 	}

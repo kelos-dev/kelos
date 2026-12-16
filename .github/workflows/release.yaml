@@ -115,7 +115,7 @@ jobs:
           VERSION: ${{ needs.determine-version.outputs.version }}
         run: go run ./hack/release-notes "$VERSION" > /tmp/release-notes.md
 
-      - name: Upload CLI binaries to GitHub release
+      - name: Upload CLI binaries and CRDs to GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.determine-version.outputs.version }}
@@ -123,7 +123,9 @@ jobs:
           gh release create "$VERSION" --verify-tag --draft --title "$VERSION" --notes-file /tmp/release-notes.md || true
           gh release upload "$VERSION" --clobber \
             bin/kelos-* \
-            bin/checksums.txt
+            bin/checksums.txt \
+            internal/manifests/install-crd.yaml \
+            internal/manifests/minimal/install-crd-minimal.yaml
 
   publish-helm-chart:
     if: startsWith(github.ref, 'refs/tags/v')

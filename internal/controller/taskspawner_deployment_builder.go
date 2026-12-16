@@ -24,8 +24,7 @@ const (
 	// SpawnerServiceAccount is the service account used by spawner Deployments.
 	SpawnerServiceAccount = "kelos-spawner"
 
-	// SpawnerClusterRole is the ClusterRole referenced by spawner RoleBindings.
-	SpawnerClusterRole = "kelos-spawner-role"
+	SpawnerRoleName = "kelos-spawner-role"
 )
 
 // DeploymentBuilder constructs Kubernetes Deployments for TaskSpawners.

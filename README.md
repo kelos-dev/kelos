@@ -94,8 +94,10 @@ For repeated runs with Codex OAuth credentials, enable
 
 ## Quick Start
 
-You need a Kubernetes 1.28+ cluster with
-[cert-manager](https://cert-manager.io/docs/installation/) installed.
+The default installation requires Kubernetes 1.28+ and
+[cert-manager](https://cert-manager.io/docs/installation/).
+For shared clusters with administrator-managed CRDs, see the
+[namespace-scoped Helm installation](internal/manifests/charts/kelos/README.md#namespace-scoped-installation).
 
 Install the CLI:
 

@@ -70,6 +70,11 @@ func (e *budgetEnforcer) checkBudgetAdmission(ctx context.Context, task *kelos.T
 		// Budget matches this task — from here on, any operational error must
 		// block admission (fail closed).
 
+		if err := validateBudgetLimits(budget.Spec); err != nil {
+			e.setBudgetDegradedCondition(ctx, budget, "InvalidLimits", err.Error())
+			return false, ctrl.Result{}, fmt.Errorf("checking limits for budget %s: %w", budget.Name, err)
+		}
+
 		periodStart, periodEnd, err := computePeriodBoundaries(budget.Spec.Period, e.now())
 		if err != nil {
 			logger.Error(err, "TaskBudget has invalid period configuration, blocking task admission", "budget", budget.Name)
@@ -123,6 +128,18 @@ func (e *budgetEnforcer) checkBudgetAdmission(ctx context.Context, task *kelos.T
 	}
 	e.clearBudgetBlockedCondition(ctx, task)
 	return true, ctrl.Result{}, nil
+}
+
+func validateBudgetLimits(spec kelos.TaskBudgetSpec) error {
+	if spec.MaxCostUSD == nil && spec.MaxInputTokens == nil && spec.MaxOutputTokens == nil {
+		return fmt.Errorf("at least one of maxCostUSD, maxInputTokens, or maxOutputTokens must be set")
+	}
+	if (spec.MaxCostUSD != nil && spec.MaxCostUSD.Sign() < 0) ||
+		(spec.MaxInputTokens != nil && *spec.MaxInputTokens < 0) ||
+		(spec.MaxOutputTokens != nil && *spec.MaxOutputTokens < 0) {
+		return fmt.Errorf("budget limits must be non-negative")
+	}
+	return nil
 }
 
 // computePeriodBoundaries computes the start (inclusive) and end (exclusive) of

@@ -292,6 +292,23 @@ func oauthEnvVar(agentType string) string {
 	}
 }
 
+func validateWorkerCredentials(credentials *kelos.Credentials) error {
+	if credentials == nil {
+		return fmt.Errorf("worker credentials are required")
+	}
+	switch credentials.Type {
+	case kelos.CredentialTypeNone:
+		return nil
+	case kelos.CredentialTypeAPIKey, kelos.CredentialTypeOAuth:
+		if credentials.SecretRef == nil || credentials.SecretRef.Name == "" {
+			return fmt.Errorf("credentials.secretRef.name is required for %s", credentials.Type)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported credential type %q", credentials.Type)
+	}
+}
+
 // credentialEnvVars returns the environment variables to inject for the given
 // credentials and agent type. This centralises all credential-type-specific
 // logic so that new providers (e.g. Vertex) only need to add a case here.

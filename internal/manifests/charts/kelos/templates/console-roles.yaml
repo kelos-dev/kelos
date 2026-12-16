@@ -1,10 +1,15 @@
 {{- if and .Values.consoleServer.enabled (or (eq .Values.consoleServer.auth.mode "oidc") (eq .Values.consoleServer.auth.mode "github")) }}
 {{- $roles := list "kelos-console-user" "kelos-console-admin" }}
+{{- range $ns := .Values.watchNamespaces | default (list "") }}
+{{- $roleKind := ternary "Role" "ClusterRole" (ne $ns "") }}
 {{- range $name := $roles }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+kind: {{ $roleKind }}
 metadata:
+  {{- if $ns }}
+  namespace: {{ $ns | quote }}
+  {{- end }}
   name: {{ $name }}
 rules:
   - apiGroups: [kelos.dev]
@@ -47,9 +52,10 @@ rules:
     resources: [rolebindings]
     verbs: [list, create, delete]
   - apiGroups: [rbac.authorization.k8s.io]
-    resources: [clusterroles]
+    resources: [{{ if $ns }}roles{{ else }}clusterroles{{ end }}]
     resourceNames: [kelos-console-user, kelos-console-admin]
     verbs: [bind]
   {{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

@@ -1,10 +1,24 @@
 {{- /*
-kelos-system releases own their namespace: `kelos install` creates it from this
-manifest, and Helm deletes an owned Namespace, with everything in it, once the
-chart stops rendering it. Other release namespaces come from
-`helm install --create-namespace` or the user.
+Helm deletes an owned Namespace and its contents when a release stops
+rendering it. Check the installed controller without reading Namespaces.
 */}}
-{{- if eq .Release.Namespace "kelos-system" }}
+{{- if and .Release.IsUpgrade (eq .Release.Namespace "kelos-system") .Values.watchNamespaces }}
+{{- $manager := lookup "apps/v1" "Deployment" .Release.Namespace "kelos-controller-manager" }}
+{{- if $manager }}
+{{- $scoped := false }}
+{{- range $container := $manager.spec.template.spec.containers }}
+{{- range $arg := $container.args }}
+{{- if hasPrefix "--watch-namespaces=" $arg }}
+{{- $scoped = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if not $scoped }}
+{{- fail "Enabling watchNamespaces on a cluster-wide kelos-system release can delete its Namespace. Install a fresh scoped release instead." }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and (eq .Release.Namespace "kelos-system") (not .Values.watchNamespaces) }}
 ---
 apiVersion: v1
 kind: Namespace

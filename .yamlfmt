@@ -3,5 +3,6 @@ formatter:
 exclude:
   - internal/consoleserver/frontend/node_modules/
   - internal/manifests/install-crd.yaml
+  - internal/manifests/minimal/install-crd-minimal.yaml
   - internal/manifests/charts/kelos/templates/
   - internal/manifests/charts/kelos/charts/kelos-crds/templates/

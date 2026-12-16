@@ -85,7 +85,15 @@ spec:
             - --web-push-public-key-file=/var/run/secrets/kelos-web-push/public-key
             - --web-push-private-key-file=/var/run/secrets/kelos-web-push/private-key
             {{- end }}
-            - --default-namespace={{ .Values.consoleServer.defaultNamespace }}
+            {{- $defaultNamespace := .Values.consoleServer.defaultNamespace }}
+            {{- with .Values.watchNamespaces }}
+            {{- $defaultNamespace = default (first .) $defaultNamespace }}
+            {{- if not (has $defaultNamespace .) }}
+            {{- fail "consoleServer.defaultNamespace must be in watchNamespaces" }}
+            {{- end }}
+            - --watch-namespaces={{ join "," . }}
+            {{- end }}
+            - --default-namespace={{ default "default" $defaultNamespace }}
             {{- if .Values.consoleServer.secureCookie }}
             - --secure-cookie
             {{- end }}

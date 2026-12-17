@@ -310,12 +310,20 @@ entrypoint preserves Claude Code's own non-zero exit code when present;
 otherwise, it propagates the capture failure so the Task is not reported as
 successful.
 
-A run that terminates cleanly but returns a final message too short to be an
-answer after many turns is also treated as a failure, since Claude Code reports
-such a run as a success. `kelos-capture` emits `degenerate: true` alongside the
-usual outputs in that case and returns non-zero, so the Job's retry reruns the
-agent. The `response` output is still captured on the failing attempt, so the
-agent's final message is recorded in the Task's results either way.
+By default, a successfully completed Claude Code Task can return a short answer
+such as a ticket ID. For a Job-backed Task that expects a detailed final answer,
+set the following under `Task.spec.worker.podOverrides.env` to enable the
+short-response check:
+
+```yaml
+- name: KELOS_CLAUDE_CODE_DETECT_DEGENERATE_OUTPUT
+  value: "true"
+```
+
+With the check enabled, `kelos-capture` flags an otherwise successful run if it
+took at least 10 turns and the final message contains fewer than 200 Unicode
+characters after trimming whitespace. It emits `degenerate: true`, preserves
+the usual outputs including any response, and exits non-zero.
 
 Also use `set -uo pipefail` (without `-e`) so the capture step runs even if
 the agent exits non-zero.

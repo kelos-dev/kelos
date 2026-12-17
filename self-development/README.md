@@ -32,18 +32,18 @@ directory and its nested Agora, Kanon, Open Actions, and aloop directories refer
 [`gjkim42/kanon-repo`'s `instructions/AGENTS.md`](https://github.com/gjkim42/kanon-repo/blob/main/instructions/AGENTS.md)
 and installs all skills from that repository through `spec.skills`.
 Tasks and TaskSpawners add a second role-specific AgentConfig when they need
-local identity, conventions, or workflow instructions. The issue and PR
-pick-up SessionSpawners for Kelos, Agora, Kanon, Open Actions, and aloop, plus
-Sessions created with `cs`, use only `base-agent`.
+local identity, conventions, or workflow instructions. All SessionSpawners
+and the `cs` helper also reference [`agora-session`](agora-session.yaml)
+for messaging. Tasks do not receive an Agora mailbox.
 
-Apply the shared AgentConfig before deploying any self-development resource:
+Apply the shared resources before deploying the spawners.
 
 ```bash
 kubectl apply -f self-development/base-agent.yaml
+kubectl apply -f self-development/agora-session.yaml
 ```
 
-All other AgentConfigs provide only role- or repository-specific instructions;
-they do not duplicate the shared skills.
+Role-specific AgentConfigs inherit the shared skills through `base-agent`.
 
 Autonomous discovery agents that publish GitHub issues maintain at most one
 open `generated-by-kelos` issue slot per TaskSpawner. Its title starts with the
@@ -53,6 +53,32 @@ Each run checks whether an unassigned slot is still valid against the current
 repository before retaining, replacing, or closing it. Assigned issues and PRs
 are treated as ongoing human or agent work and are not updated by autonomous
 discovery jobs.
+
+## Agora mailboxes
+
+Deploy [Aloop dev](https://github.com/kelos-dev/aloop/blob/main/examples/personal/deploy/README.md#agora-in-dev)
+before starting Sessions. The workflow creates the `agora-enrollment` Secret in
+the Kelos namespace (`default`). If you change namespaces, set `KELOS_NAMESPACE`
+in Aloop dev and adjust the Service hostname in [agora-session.yaml](agora-session.yaml)
+for your Aloop namespace.
+
+The [Session Workspaces](session-workspaces.yaml) use Go to install a pinned
+Agora CLI on the Session volume. Setup reuses the binary when its version
+matches the pin, so resuming a Session can skip the download. At startup,
+`agora mcp` reads the mounted enrollment token and registers a mailbox on first
+use. The token lets trusted workers create mailboxes. Each Session keeps its
+own private credential in `/workspace/.kelos/session/agora` on its volume.
+`OnRootMismatch` preserves private file permissions on remount.
+
+Use `list_agents` to check your handle and find peers by Pod name. Use
+`list_inbox` to check mail during a turn. MCP does not wake Sessions or
+acknowledge deliveries. Suspension and Pod replacement preserve the mailbox
+while its volume is retained. Deleting a Session does not disable its mailbox.
+Record the handle before retiring a Session and disable it explicitly.
+
+```bash
+kubectl -n aloop exec deployment/aloop-agora -- agora-server disable HANDLE
+```
 
 ## Spawners
 
@@ -94,7 +120,6 @@ terminal clients after the initial turn.
 
 **Deploy:**
 ```bash
-kubectl apply -f self-development/base-agent.yaml
 kubectl apply -f self-development/kelos-workers.yaml
 ```
 
@@ -203,7 +228,6 @@ PR URL and asks the agent to find the best way to address it.
 
 **Deploy:**
 ```bash
-kubectl apply -f self-development/base-agent.yaml
 kubectl apply -f self-development/kelos-pr-responder.yaml
 ```
 
@@ -389,11 +413,11 @@ kubectl apply -f self-development/kelos-squash-commits.yaml
 ## Interactive Development Session
 
 `cs NAME` creates a persistent Claude Code Session using `opus` with the same
-Workspace, credentials Secret, effort, Git identity, and `base-agent` AgentConfig as
+Workspace, credentials Secret, effort, Git identity, and AgentConfigs as
 `kelos-workers`. It does not use the worker's resource requests and limits,
 allowing namespace resource defaults to apply.
 
-The Session requires the `base-agent` AgentConfig, `kelos-session-agent`
+The Session requires the [Agora setup](#agora-mailboxes), `base-agent`, `kelos-session-agent`
 Workspace, `personal-github-token` Secret, and `kelos-credentials` Secret
 described below. Its `10Gi` workspace persists across Pod replacement and is
 deleted with the Session.
@@ -421,27 +445,13 @@ TaskSpawners. They reference the `kelos-agent-credentials` Secret described
 below so GitHub operations use the Kelos bot identity.
 
 Sessions use dedicated Workspaces so they can authenticate with a personal
-token without changing Task credentials. The checked-in manifest includes
-Session Workspaces for Kelos, Agora, Kanon, Open Actions, and aloop.
-Apply both manifests after creating their Secrets below:
+token without changing Task credentials. Each [Session Workspace](session-workspaces.yaml)
+references the `personal-github-token` Secret and installs the pinned Agora CLI
+with `setupCommand`. After creating the Secrets below, apply both manifests.
 
 ```bash
 kubectl apply -f self-development/workspaces.yaml
 kubectl apply -f self-development/session-workspaces.yaml
-```
-
-The Kelos Session Workspace is equivalent to:
-
-```yaml
-apiVersion: kelos.dev/v1alpha2
-kind: Workspace
-metadata:
-  name: kelos-session-agent
-spec:
-  repo: https://github.com/kelos-dev/kelos.git
-  ref: main
-  secretRef:
-    name: personal-github-token
 ```
 
 ### 2. Project GitHub App Secret

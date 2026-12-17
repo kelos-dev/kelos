@@ -42,6 +42,16 @@ spec:
         secretRef:
           name: kelos-credentials
       podOverrides:
+        podSecurityContext:
+          fsGroupChangePolicy: OnRootMismatch
+        volumes:
+          - name: agora-enrollment
+            secret:
+              secretName: agora-enrollment
+        volumeMounts:
+          - name: agora-enrollment
+            mountPath: /var/run/secrets/agora
+            readOnly: true
         resources:
           requests:
             cpu: "250m"
@@ -60,3 +70,4 @@ spec:
             value: "gjkim042@gmail.com"
       agentConfigRefs:
         - name: base-agent
+        - name: agora-session

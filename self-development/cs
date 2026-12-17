@@ -34,6 +34,7 @@ spec:
   worker:
     agentConfigRefs:
       - name: base-agent
+      - name: agora-session
     workspaceRef:
       name: kelos-session-agent
     model: opus
@@ -44,6 +45,16 @@ spec:
       secretRef:
         name: kelos-credentials
     podOverrides:
+      podSecurityContext:
+        fsGroupChangePolicy: OnRootMismatch
+      volumes:
+        - name: agora-enrollment
+          secret:
+            secretName: agora-enrollment
+      volumeMounts:
+        - name: agora-enrollment
+          mountPath: /var/run/secrets/agora
+          readOnly: true
       env:
         - name: GIT_AUTHOR_NAME
           value: "Gunju Kim"

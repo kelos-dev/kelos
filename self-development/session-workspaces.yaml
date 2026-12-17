@@ -5,6 +5,15 @@ metadata:
 spec:
   repo: https://github.com/kelos-dev/kelos.git
   ref: main
+  setupCommand:
+    - sh
+    - -ec
+    - |
+      export GOBIN=/workspace/.kelos/session/bin
+      version=v0.0.0-20261217154237-b90bf38a6892
+      if [ ! -x "$GOBIN/agora" ] || ! go version -m "$GOBIN/agora" | grep -Fq "$version"; then
+        go install "github.com/kelos-dev/agora/cmd/agora@$version"
+      fi
   secretRef:
     name: personal-github-token
 ---
@@ -15,6 +24,15 @@ metadata:
 spec:
   repo: https://github.com/kelos-dev/agora.git
   ref: main
+  setupCommand:
+    - sh
+    - -ec
+    - |
+      export GOBIN=/workspace/.kelos/session/bin
+      version=v0.0.0-20261217154237-b90bf38a6892
+      if [ ! -x "$GOBIN/agora" ] || ! go version -m "$GOBIN/agora" | grep -Fq "$version"; then
+        go install "github.com/kelos-dev/agora/cmd/agora@$version"
+      fi
   secretRef:
     name: personal-github-token
 ---
@@ -25,6 +43,15 @@ metadata:
 spec:
   repo: https://github.com/kelos-dev/kanon.git
   ref: main
+  setupCommand:
+    - sh
+    - -ec
+    - |
+      export GOBIN=/workspace/.kelos/session/bin
+      version=v0.0.0-20261217154237-b90bf38a6892
+      if [ ! -x "$GOBIN/agora" ] || ! go version -m "$GOBIN/agora" | grep -Fq "$version"; then
+        go install "github.com/kelos-dev/agora/cmd/agora@$version"
+      fi
   secretRef:
     name: personal-github-token
 ---
@@ -35,6 +62,15 @@ metadata:
 spec:
   repo: https://github.com/kelos-dev/open-actions.git
   ref: main
+  setupCommand:
+    - sh
+    - -ec
+    - |
+      export GOBIN=/workspace/.kelos/session/bin
+      version=v0.0.0-20261217154237-b90bf38a6892
+      if [ ! -x "$GOBIN/agora" ] || ! go version -m "$GOBIN/agora" | grep -Fq "$version"; then
+        go install "github.com/kelos-dev/agora/cmd/agora@$version"
+      fi
   secretRef:
     name: personal-github-token
 ---
@@ -45,5 +81,14 @@ metadata:
 spec:
   repo: https://github.com/kelos-dev/aloop.git
   ref: main
+  setupCommand:
+    - sh
+    - -ec
+    - |
+      export GOBIN=/workspace/.kelos/session/bin
+      version=v0.0.0-20261217154237-b90bf38a6892
+      if [ ! -x "$GOBIN/agora" ] || ! go version -m "$GOBIN/agora" | grep -Fq "$version"; then
+        go install "github.com/kelos-dev/agora/cmd/agora@$version"
+      fi
   secretRef:
     name: personal-github-token

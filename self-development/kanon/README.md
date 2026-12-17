@@ -13,8 +13,8 @@ the agents they spawn operate on the Kanon repository.
 ## How It Works
 
 Every spawner references the root [`base-agent`](../base-agent.yaml) for shared
-instructions and skills. The issue and PR pick-up SessionSpawners reference
-only `base-agent`. The remaining TaskSpawners add repository- or role-specific
+instructions and skills. The issue and PR pick-up SessionSpawners also use
+[`agora-session`](../README.md#agora-mailboxes) for messaging. TaskSpawners add repository- or role-specific
 instructions where needed: triage and squash-commits share `agentconfig.yaml`
 (`kanon-dev-agent`), while planner, the reviewer, fake-user, and fake-strategist
 define their own AgentConfig inline.
@@ -56,7 +56,7 @@ maintain (`self-development/kanon/*`) live in *this* repository, so they use the
 > Kubernetes CRDs/API surface to review) and `kelos-image-update` (Kanon has no
 > coding-agent Dockerfiles to bump).
 
-Apply the shared Workspaces and root `base-agent` first, then the whole
+Apply the shared Workspaces and Session resources first, then the whole
 directory. The directory includes `agentconfig.yaml`, which defines the
 `kanon-dev-agent` role instructions referenced by the triage and
 squash-commits spawners:
@@ -65,11 +65,12 @@ squash-commits spawners:
 kubectl apply -f self-development/workspaces.yaml
 kubectl apply -f self-development/session-workspaces.yaml
 kubectl apply -f self-development/base-agent.yaml
+kubectl apply -f self-development/agora-session.yaml
 kubectl apply -f self-development/kanon/
 ```
 
 The per-spawner `kubectl apply` commands below are for deploying or updating an
-individual spawner after `base-agent` is installed.
+individual spawner after the shared resources are installed.
 
 ### kanon-workers.yaml
 

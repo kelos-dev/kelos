@@ -205,54 +205,54 @@ func TestSelfDevelopmentSpawnersUseBaseAgent(t *testing.T) {
 		{dir: "self-development", file: "kelos-fake-user.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-fake-user-agent"}}},
 		{dir: "self-development", file: "kelos-image-update.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-image-update-agent"}}},
 		{dir: "self-development", file: "kelos-planner.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-planner-agent"}}},
-		{dir: "self-development", file: "kelos-pr-responder.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}}},
-		{dir: "self-development", file: "kelos-pr-session.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}}},
+		{dir: "self-development", file: "kelos-pr-responder.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}}},
+		{dir: "self-development", file: "kelos-pr-session.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}}},
 		{dir: "self-development", file: "kelos-reviewer.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-reviewer-agent"}}},
 		{dir: "self-development", file: "kelos-self-update.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-self-update-agent"}}},
 		{dir: "self-development", file: "kelos-squash-commits.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-dev-agent"}}},
 		{dir: "self-development", file: "kelos-triage.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-dev-agent"}}},
-		{dir: "self-development", file: "kelos-workers.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}}},
+		{dir: "self-development", file: "kelos-workers.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}}},
 		{dir: "self-development/agora", file: "agora-config-update.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-dev-agent"}}},
 		{dir: "self-development/agora", file: "agora-fake-strategist.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-fake-strategist-agent"}}},
 		{dir: "self-development/agora", file: "agora-fake-user.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-fake-user-agent"}}},
 		{dir: "self-development/agora", file: "agora-planner.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-planner-agent"}}},
-		{dir: "self-development/agora", file: "agora-pr-responder.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}}},
+		{dir: "self-development/agora", file: "agora-pr-responder.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}}},
 		{dir: "self-development/agora", file: "agora-reviewer.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-reviewer-agent"}}},
 		{dir: "self-development/agora", file: "agora-self-update.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-dev-agent"}}},
 		{dir: "self-development/agora", file: "agora-squash-commits.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-dev-agent"}}},
 		{dir: "self-development/agora", file: "agora-triage.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-dev-agent"}}},
-		{dir: "self-development/agora", file: "agora-workers.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}}},
+		{dir: "self-development/agora", file: "agora-workers.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}}},
 		{dir: "self-development/kanon", file: "kanon-config-update.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-dev-agent"}}},
 		{dir: "self-development/kanon", file: "kanon-fake-strategist.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kanon-fake-strategist-agent"}}},
 		{dir: "self-development/kanon", file: "kanon-fake-user.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kanon-fake-user-agent"}}},
 		{dir: "self-development/kanon", file: "kanon-planner.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kanon-planner-agent"}}},
-		{dir: "self-development/kanon", file: "kanon-pr-responder.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}}},
+		{dir: "self-development/kanon", file: "kanon-pr-responder.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}}},
 		{dir: "self-development/kanon", file: "kanon-reviewer.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kanon-reviewer-agent"}}},
 		{dir: "self-development/kanon", file: "kanon-self-update.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-dev-agent"}}},
 		{dir: "self-development/kanon", file: "kanon-squash-commits.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kanon-dev-agent"}}},
 		{dir: "self-development/kanon", file: "kanon-triage.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kanon-dev-agent"}}},
-		{dir: "self-development/kanon", file: "kanon-workers.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}}},
+		{dir: "self-development/kanon", file: "kanon-workers.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}}},
 		{dir: "self-development/aloop", file: "aloop-config-update.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-dev-agent"}}},
 		{dir: "self-development/aloop", file: "aloop-fake-strategist.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "aloop-fake-strategist-agent"}}},
 		{dir: "self-development/aloop", file: "aloop-fake-user.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "aloop-fake-user-agent"}}},
 		{dir: "self-development/aloop", file: "aloop-planner.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "aloop-planner-agent"}}},
-		{dir: "self-development/aloop", file: "aloop-pr-responder.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}}},
+		{dir: "self-development/aloop", file: "aloop-pr-responder.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}}},
 		{dir: "self-development/aloop", file: "aloop-reviewer.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "aloop-reviewer-agent"}}},
 		{dir: "self-development/aloop", file: "aloop-self-update.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-dev-agent"}}},
 		{dir: "self-development/aloop", file: "aloop-squash-commits.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "aloop-dev-agent"}}},
 		{dir: "self-development/aloop", file: "aloop-triage.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "aloop-dev-agent"}}},
-		{dir: "self-development/aloop", file: "aloop-workers.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}}},
+		{dir: "self-development/aloop", file: "aloop-workers.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}}},
 		{dir: "self-development/open-actions", file: "open-actions-api-reviewer.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "open-actions-api-reviewer-agent"}}},
 		{dir: "self-development/open-actions", file: "open-actions-config-update.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-dev-agent"}}},
 		{dir: "self-development/open-actions", file: "open-actions-fake-strategist.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "open-actions-fake-strategist-agent"}}},
 		{dir: "self-development/open-actions", file: "open-actions-fake-user.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "open-actions-fake-user-agent"}}},
 		{dir: "self-development/open-actions", file: "open-actions-planner.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "open-actions-planner-agent"}}},
-		{dir: "self-development/open-actions", file: "open-actions-pr-responder.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}}},
+		{dir: "self-development/open-actions", file: "open-actions-pr-responder.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}}},
 		{dir: "self-development/open-actions", file: "open-actions-reviewer.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "open-actions-reviewer-agent"}}},
 		{dir: "self-development/open-actions", file: "open-actions-self-update.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "kelos-dev-agent"}}},
 		{dir: "self-development/open-actions", file: "open-actions-squash-commits.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "open-actions-dev-agent"}}},
 		{dir: "self-development/open-actions", file: "open-actions-triage.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "open-actions-dev-agent"}}},
-		{dir: "self-development/open-actions", file: "open-actions-workers.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}}},
+		{dir: "self-development/open-actions", file: "open-actions-workers.yaml", refs: []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}}},
 	}
 	for _, tt := range tests {
 		tt := tt
@@ -357,6 +357,7 @@ func TestDevelopmentSessionSpawnerTemplates(t *testing.T) {
 			if sessionSpawner.Spec.SessionTemplate.VolumeClaimTemplate == nil {
 				t.Fatalf("%s sessionTemplate.volumeClaimTemplate is nil", tt.file)
 			}
+			assertAgoraEnrollment(t, sessionSpawner.Spec.SessionTemplate.Worker.PodOverrides)
 			claim := sessionSpawner.Spec.SessionTemplate.VolumeClaimTemplate
 			if !reflect.DeepEqual(claim.AccessModes, []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}) {
 				t.Fatalf("%s volumeClaimTemplate.accessModes = %v, want [ReadWriteOnce]", tt.file, claim.AccessModes)
@@ -1048,7 +1049,8 @@ func TestInteractiveDevelopmentSessionWorker(t *testing.T) {
 	if err := sigyaml.Unmarshal(data[start:start+end], &session); err != nil {
 		t.Fatalf("decoding embedded Session from %s: %v", path, err)
 	}
-	wantAgentConfigs := []kelos.AgentConfigReference{{Name: "base-agent"}}
+	assertAgoraEnrollment(t, session.Spec.Worker.PodOverrides)
+	wantAgentConfigs := []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}}
 	if !reflect.DeepEqual(session.Spec.Worker.AgentConfigRefs, wantAgentConfigs) {
 		t.Fatalf("interactive Session agentConfigRefs = %v, want %v", session.Spec.Worker.AgentConfigRefs, wantAgentConfigs)
 	}
@@ -1731,4 +1733,78 @@ func developmentWebhookPayload(t *testing.T, repository string, filter kelos.Git
 		t.Fatalf("marshal payload: %v", err)
 	}
 	return data
+}
+
+func TestSelfDevelopmentSessionMCP(t *testing.T) {
+	t.Parallel()
+	base := readAgentConfigFromDir(t, "self-development", "base-agent.yaml")
+	for _, server := range base.Spec.MCPServers {
+		if server.Name == "agora" {
+			t.Fatal("base-agent exposes the Session mailbox to Tasks")
+		}
+	}
+	config := readAgentConfigFromDir(t, "self-development", "agora-session.yaml")
+	if len(config.Spec.MCPServers) != 1 {
+		t.Fatal("expected a single Agora MCP server")
+	}
+	server := config.Spec.MCPServers[0]
+	if server.Name != "agora" || server.Type != "stdio" || server.Command != "sh" || len(server.Args) != 2 || server.Args[0] != "-ec" {
+		t.Fatalf("unexpected Agora MCP command: %#v", server)
+	}
+	for _, part := range []string{
+		"AGORA_ENROLLMENT_TOKEN=$(cat /var/run/secrets/agora/token)",
+		"exec /workspace/.kelos/session/bin/agora mcp",
+		"--server http://aloop-agora.aloop.svc",
+		"--state-dir /workspace/.kelos/session/agora",
+	} {
+		if !strings.Contains(server.Args[1], part) {
+			t.Errorf("Agora MCP command missing %q", part)
+		}
+	}
+}
+
+func TestSelfDevelopmentSessionWorkspaceSetup(t *testing.T) {
+	t.Parallel()
+	file, err := os.Open("../../self-development/session-workspaces.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+
+	decoder := yamlutil.NewYAMLToJSONDecoder(file)
+	for {
+		var workspace kelos.Workspace
+		if err := decoder.Decode(&workspace); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		setup := strings.Join(workspace.Spec.SetupCommand, " ")
+		if !strings.Contains(setup, "GOBIN=/workspace/.kelos/session/bin") || !strings.Contains(setup, "github.com/kelos-dev/agora/cmd/agora@") {
+			t.Errorf("%s must install Agora at the Session MCP command path", workspace.Name)
+		}
+	}
+}
+
+func assertAgoraEnrollment(t *testing.T, overrides *kelos.PodOverrides) {
+	t.Helper()
+	if overrides == nil {
+		t.Fatal("Session needs pod overrides for Agora enrollment")
+	}
+	security := overrides.PodSecurityContext
+	if security == nil || security.FSGroupChangePolicy == nil || *security.FSGroupChangePolicy != corev1.FSGroupChangeOnRootMismatch {
+		t.Error("Session must use OnRootMismatch to preserve private Agora credentials on remount")
+	}
+	var volumeName string
+	for _, volume := range overrides.Volumes {
+		if volume.Secret != nil && volume.Secret.SecretName == "agora-enrollment" {
+			volumeName = volume.Name
+		}
+	}
+	for _, mount := range overrides.VolumeMounts {
+		if volumeName != "" && mount.Name == volumeName && mount.ReadOnly && mount.MountPath == "/var/run/secrets/agora" {
+			return
+		}
+	}
+	t.Fatal("Session must mount the agora-enrollment Secret read-only at /var/run/secrets/agora")
 }

@@ -17,6 +17,8 @@ Four scheduled agents maintain the workflow. `aloop-fake-user` looks for onboard
 
 ## Setup
 
+Each pick-up Session uses its own [Agora mailbox](../README.md#agora-mailboxes).
+
 1. Give the shared Kelos GitHub App access to `kelos-dev/aloop` for repository operations and check reporting. Tasks use the bot credentials in `aloop-agent`. Sessions use the personal GitHub token in `aloop-session-agent`, which needs write access to aloop. The two workflow maintenance tasks use `kelos-agent` to work in this repository. See the [shared credentials and Workspace setup](../README.md#prerequisites).
 2. Create the labels the spawners use in aloop.
 

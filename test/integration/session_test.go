@@ -94,6 +94,31 @@ spec:
 		Expect(session.Labels).To(HaveKeyWithValue("source", "yaml"))
 	})
 
+	It("passes MCP headers from a CLI-created AgentConfig to the Session worker", func() {
+		Expect(k8sClient.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "agora-headers", Namespace: namespace},
+			StringData: map[string]string{"Authorization": "Bearer test-token"},
+		})).To(Succeed())
+		Expect(runCLI(writeEnvtestKubeconfig(), namespace, "create", "agentconfig", "agora",
+			"--mcp", `agora={"type":"http","url":"https://agora.example.com/mcp","headersFrom":{"secretRef":{"name":"agora-headers"}}}`,
+		)).To(Succeed())
+
+		session := validSession(namespace, "mailbox", "codex")
+		session.Spec.Worker.AgentConfigRefs = []kelos.AgentConfigReference{{Name: "agora"}}
+		Expect(k8sClient.Create(ctx, session)).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			var sts appsv1.StatefulSet
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(session), &sts)).To(Succeed())
+			g.Expect(sts.Spec.Template.Spec.Containers[0].Env).To(ContainElement(And(
+				HaveField("Name", "KELOS_MCP_SERVERS"),
+				HaveField("Value", MatchJSON(`{"mcpServers":{"agora":{
+					"type":"http","url":"https://agora.example.com/mcp","headers":{"Authorization":"Bearer test-token"}
+				}}}`)),
+			)))
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+	})
+
 	It("creates a ready Session and publishes runtime notifications to the console", func() {
 		session := validSession(namespace, "chat", "claude-code")
 		Expect(k8sClient.Create(ctx, session)).To(Succeed())

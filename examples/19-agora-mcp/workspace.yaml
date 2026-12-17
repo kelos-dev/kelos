@@ -1,0 +1,15 @@
+apiVersion: kelos.dev/v1alpha2
+kind: Workspace
+metadata:
+  name: agora-kelos-demo
+spec:
+  repo: https://github.com/kelos-dev/agora.git
+  setupCommand:
+    - sh
+    - -ec
+    - |
+      export GOBIN=/workspace/.kelos/session/bin
+      version=v0.0.0-20261217154237-b90bf38a6892
+      if [ ! -x "$GOBIN/agora" ] || ! go version -m "$GOBIN/agora" | grep -Fq "$version"; then
+        go install "github.com/kelos-dev/agora/cmd/agora@$version"
+      fi

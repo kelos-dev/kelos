@@ -1,0 +1,34 @@
+apiVersion: kelos.dev/v1alpha2
+kind: Session
+metadata:
+  name: agora-demo
+spec:
+  initialPrompt: |
+    Call Agora's list_agents and report your own handle and whether aloop is in the directory.
+    Do not send any messages.
+  volumeClaimTemplate:
+    accessModes: [ReadWriteOnce]
+    resources:
+      requests:
+        storage: 1Gi
+  worker:
+    workspaceRef:
+      name: agora-kelos-demo
+    type: codex
+    credentials:
+      type: api-key
+      secretRef:
+        name: codex-credentials
+    agentConfigRefs:
+      - name: agora-kelos-demo
+    podOverrides:
+      podSecurityContext:
+        fsGroupChangePolicy: OnRootMismatch
+      volumes:
+        - name: agora-enrollment
+          secret:
+            secretName: agora-enrollment
+      volumeMounts:
+        - name: agora-enrollment
+          mountPath: /var/run/secrets/agora
+          readOnly: true

@@ -80,12 +80,13 @@ func parseMCPFlag(s string) (kelos.MCPServerSpec, error) {
 	}
 
 	var raw struct {
-		Type    string            `json:"type"`
-		Command string            `json:"command,omitempty"`
-		Args    []string          `json:"args,omitempty"`
-		URL     string            `json:"url,omitempty"`
-		Headers map[string]string `json:"headers,omitempty"`
-		Env     json.RawMessage   `json:"env,omitempty"`
+		Type        string                    `json:"type"`
+		Command     string                    `json:"command,omitempty"`
+		Args        []string                  `json:"args,omitempty"`
+		URL         string                    `json:"url,omitempty"`
+		Headers     map[string]string         `json:"headers,omitempty"`
+		HeadersFrom *kelos.SecretValuesSource `json:"headersFrom,omitempty"`
+		Env         json.RawMessage           `json:"env,omitempty"`
 	}
 	if err := json.Unmarshal([]byte(content), &raw); err != nil {
 		return kelos.MCPServerSpec{}, fmt.Errorf("invalid --mcp %q JSON: %w", name, err)
@@ -98,9 +99,15 @@ func parseMCPFlag(s string) (kelos.MCPServerSpec, error) {
 		if raw.Command == "" {
 			return kelos.MCPServerSpec{}, fmt.Errorf("--mcp %q: \"command\" is required when type is stdio", name)
 		}
+		if raw.HeadersFrom != nil {
+			return kelos.MCPServerSpec{}, fmt.Errorf("--mcp %q: headersFrom requires type http or sse", name)
+		}
 	case "http", "sse":
 		if raw.URL == "" {
 			return kelos.MCPServerSpec{}, fmt.Errorf("--mcp %q: \"url\" is required when type is %s", name, raw.Type)
+		}
+		if raw.HeadersFrom != nil && strings.TrimSpace(raw.HeadersFrom.SecretRef.Name) == "" {
+			return kelos.MCPServerSpec{}, fmt.Errorf("--mcp %q: headersFrom.secretRef.name is required", name)
 		}
 	default:
 		return kelos.MCPServerSpec{}, fmt.Errorf("--mcp %q: unsupported type %q (must be stdio, http, or sse)", name, raw.Type)
@@ -112,13 +119,14 @@ func parseMCPFlag(s string) (kelos.MCPServerSpec, error) {
 	}
 
 	return kelos.MCPServerSpec{
-		Name:    name,
-		Type:    raw.Type,
-		Command: raw.Command,
-		Args:    raw.Args,
-		URL:     raw.URL,
-		Headers: raw.Headers,
-		Env:     env,
+		Name:        name,
+		Type:        raw.Type,
+		Command:     raw.Command,
+		Args:        raw.Args,
+		URL:         raw.URL,
+		Headers:     raw.Headers,
+		HeadersFrom: raw.HeadersFrom,
+		Env:         env,
 	}, nil
 }
 

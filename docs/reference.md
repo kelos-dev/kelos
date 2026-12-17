@@ -1629,6 +1629,23 @@ to receive refreshed credentials during long-running work.
 | `spec.mcpServers[].envFrom.secretRef.name` | Secret whose data keys become stdio MCP environment variable names and values. Values from `envFrom` override inline `env` on key conflicts | No |
 | `spec.mcpServers[].alwaysLoad` | When `true`, Claude Code loads this server's tools at session start instead of deferring them behind tool search. Only Claude Code acts on it | No |
 
+### Authenticated HTTP MCP servers
+
+Use `headersFrom.secretRef.name` to pass the contents of a dedicated Secret as
+HTTP headers. For bearer authentication, store `Bearer TOKEN` under the
+`Authorization` key. Reference that Secret when creating the AgentConfig.
+
+```bash
+kelos create agentconfig remote \
+  --mcp 'remote={"type":"http","url":"https://example.com/mcp","headersFrom":{"secretRef":{"name":"remote-headers"}}}'
+```
+
+Reference the AgentConfig in `Task.spec.worker.agentConfigRefs` or
+`Session.spec.worker.agentConfigRefs`. Keep the Secret in the worker's namespace.
+
+For a stdio server that registers a separate mailbox for each Session, see
+the [Agora MCP example](../examples/19-agora-mcp/).
+
 ### Bundling a skill directory
 
 Inline skills can include reference documents, scripts, and templates using

@@ -93,6 +93,18 @@ func TestParseMCPFlag(t *testing.T) {
 			wantErr:    true,
 			wantErrStr: `"url" is required when type is sse`,
 		},
+		{
+			name:       "missing header secret name",
+			input:      `agora={"type":"http","url":"https://example.com/mcp","headersFrom":{"secretRef":{}}}`,
+			wantErr:    true,
+			wantErrStr: `--mcp "agora": headersFrom.secretRef.name is required`,
+		},
+		{
+			name:       "header secret on stdio",
+			input:      `local={"type":"stdio","command":"dbhub","headersFrom":{"secretRef":{"name":"headers"}}}`,
+			wantErr:    true,
+			wantErrStr: `--mcp "local": headersFrom requires type http or sse`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -165,7 +177,7 @@ func TestParseMCPEnv(t *testing.T) {
 func TestParseMCPFlag_FileRef(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "mcp.json")
-	if err := os.WriteFile(f, []byte(`{"type":"http","url":"https://example.com/mcp"}`), 0o644); err != nil {
+	if err := os.WriteFile(f, []byte(`{"type":"http","url":"https://example.com/mcp","headersFrom":{"secretRef":{"name":"agora-headers"}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -181,6 +193,9 @@ func TestParseMCPFlag_FileRef(t *testing.T) {
 	}
 	if spec.URL != "https://example.com/mcp" {
 		t.Errorf("URL = %q, want %q", spec.URL, "https://example.com/mcp")
+	}
+	if spec.HeadersFrom == nil || spec.HeadersFrom.SecretRef.Name != "agora-headers" {
+		t.Errorf("HeadersFrom = %+v, want Secret agora-headers", spec.HeadersFrom)
 	}
 }
 

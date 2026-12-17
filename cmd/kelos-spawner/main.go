@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"github.com/kelos-dev/agora"
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
 	"github.com/kelos-dev/kelos/internal/contextfetch"
 	"github.com/kelos-dev/kelos/internal/githubapp"
@@ -51,6 +52,7 @@ func main() {
 	var githubAppID string
 	var githubAppInstallationID string
 	var githubAppPrivateKey string
+	var agoraSecretName string
 	var jiraBaseURL string
 	var jiraProject string
 	var jiraJQL string
@@ -68,6 +70,7 @@ func main() {
 	flag.StringVar(&githubAppID, "github-app-id", "", "GitHub App ID for installation token generation (env: GITHUB_APP_ID)")
 	flag.StringVar(&githubAppInstallationID, "github-app-installation-id", "", "GitHub App installation ID (env: GITHUB_APP_INSTALLATION_ID)")
 	flag.StringVar(&githubAppPrivateKey, "github-app-private-key", "", "GitHub App private key in PEM format (env: GITHUB_APP_PRIVATE_KEY)")
+	flag.StringVar(&agoraSecretName, "agora-secret-name", "", "Secret supplying AGORA_URL and AGORA_TOKEN")
 	flag.StringVar(&jiraBaseURL, "jira-base-url", "", "Jira instance base URL (e.g. https://mycompany.atlassian.net)")
 	flag.StringVar(&jiraProject, "jira-project", "", "Jira project key")
 	flag.StringVar(&jiraJQL, "jira-jql", "", "Optional JQL filter for Jira issues")
@@ -138,10 +141,21 @@ func main() {
 		GitHubAppID:      reportingGitHubAppID,
 		GHProxyURL:       ghProxyURL,
 		TokenResolver:    tokenResolver,
+		AgoraSecretName:  agoraSecretName,
+		JiraUser:         os.Getenv("JIRA_USER"),
+		JiraToken:        os.Getenv("JIRA_TOKEN"),
 		JiraBaseURL:      jiraBaseURL,
 		JiraProject:      jiraProject,
 		JiraJQL:          jiraJQL,
 		HTTPClient:       httpClient,
+	}
+
+	if agoraSecretName != "" {
+		cfgArgs.Agora, err = agora.NewClient(os.Getenv("AGORA_URL"), os.Getenv("AGORA_TOKEN"), &http.Client{Timeout: 30 * time.Second})
+		if err != nil {
+			log.Error(err, "Invalid Agora configuration", "secret", agoraSecretName)
+			os.Exit(1)
+		}
 	}
 
 	if oneShot {
@@ -207,51 +221,36 @@ func runReportingCycle(ctx context.Context, cl client.Client, key types.Namespac
 	return nil
 }
 
-func taskNameForWorkItem(taskSpawnerName, workItemID string) string {
-	return strings.ToLower(taskSpawnerName + "-" + workItemID)
+const agoraDeliveryAnnotation = "kelos.dev/agora-delivery-id"
+
+func taskNameForWorkItem(spawner string, item source.WorkItem) string {
+	id := strings.ToLower(item.ID)
+	if item.Agora != nil {
+		id = strings.ReplaceAll(id, "_", "-")
+		// The Job uses the Task name as a label. Preserve the delivery ID.
+		if limit := 63 - len(id) - 1; limit > 0 && len(spawner) > limit {
+			spawner = strings.TrimRight(spawner[:limit], ".-")
+		}
+	}
+	return spawner + "-" + id
 }
 
-func runCycle(ctx context.Context, cl client.Client, key types.NamespacedName, githubOwner, githubRepo, githubAPIBaseURL string, tokenResolver func(context.Context) (string, error), jiraBaseURL, jiraProject, jiraJQL string, httpClient *http.Client) error {
-	return runCycleWithProxy(ctx, cl, key, githubOwner, githubRepo, "", githubAPIBaseURL, tokenResolver, jiraBaseURL, jiraProject, jiraJQL, httpClient)
+func runCycle(ctx context.Context, cl client.Client, key types.NamespacedName, cfg spawnerRuntimeConfig) error {
+	return runDiscovery(ctx, cl, key, func(ts *kelos.TaskSpawner) (source.Source, error) {
+		return buildSource(ctx, ts, cfg)
+	})
 }
 
-func runCycleWithProxy(ctx context.Context, cl client.Client, key types.NamespacedName, githubOwner, githubRepo, ghProxyURL, githubAPIBaseURL string, tokenResolver func(context.Context) (string, error), jiraBaseURL, jiraProject, jiraJQL string, httpClient *http.Client) error {
+func runDiscovery(ctx context.Context, cl client.Client, key types.NamespacedName, build func(*kelos.TaskSpawner) (source.Source, error)) (err error) {
 	start := time.Now()
-	err := runCycleCore(ctx, cl, key, githubOwner, githubRepo, ghProxyURL, githubAPIBaseURL, tokenResolver, jiraBaseURL, jiraProject, jiraJQL, httpClient)
-	discoveryDurationSeconds.Observe(time.Since(start).Seconds())
-	if err != nil {
-		discoveryErrorsTotal.Inc()
-	}
-	return err
-}
+	defer func() {
+		discoveryDurationSeconds.Observe(time.Since(start).Seconds())
+		if err != nil {
+			discoveryErrorsTotal.Inc()
+		}
+	}()
 
-func runCycleCore(ctx context.Context, cl client.Client, key types.NamespacedName, githubOwner, githubRepo, ghProxyURL, githubAPIBaseURL string, tokenResolver func(context.Context) (string, error), jiraBaseURL, jiraProject, jiraJQL string, httpClient *http.Client) error {
-	var ts kelos.TaskSpawner
-	if err := cl.Get(ctx, key, &ts); err != nil {
-		return fmt.Errorf("fetching TaskSpawner: %w", err)
-	}
-
-	src, err := buildSourceWithProxy(ctx, &ts, githubOwner, githubRepo, ghProxyURL, githubAPIBaseURL, tokenResolver, jiraBaseURL, jiraProject, jiraJQL, httpClient)
-	if err != nil {
-		return fmt.Errorf("building source: %w", err)
-	}
-
-	return runCycleWithSourceCore(ctx, cl, key, src)
-}
-
-func runCycleWithSource(ctx context.Context, cl client.Client, key types.NamespacedName, src source.Source) error {
-	start := time.Now()
-	err := runCycleWithSourceCore(ctx, cl, key, src)
-	discoveryDurationSeconds.Observe(time.Since(start).Seconds())
-	if err != nil {
-		discoveryErrorsTotal.Inc()
-	}
-	return err
-}
-
-func runCycleWithSourceCore(ctx context.Context, cl client.Client, key types.NamespacedName, src source.Source) error {
 	log := ctrl.Log.WithName("spawner")
-
 	var ts kelos.TaskSpawner
 	if err := cl.Get(ctx, key, &ts); err != nil {
 		return fmt.Errorf("fetching TaskSpawner: %w", err)
@@ -288,6 +287,10 @@ func runCycleWithSourceCore(ctx context.Context, cl client.Client, key types.Nam
 		return nil
 	}
 
+	src, err := build(&ts)
+	if err != nil {
+		return fmt.Errorf("building source: %w", err)
+	}
 	items, err := src.Discover(ctx)
 	if err != nil {
 		return fmt.Errorf("discovering items: %w", err)
@@ -307,6 +310,7 @@ func runCycleWithSourceCore(ctx context.Context, cl client.Client, key types.Nam
 	}
 
 	existingTaskMap := make(map[string]*kelos.Task)
+	acceptedDeliveries := make(map[string]bool)
 	activeTasks := 0
 	for i := range existingTaskList.Items {
 		t := &existingTaskList.Items[i]
@@ -319,18 +323,30 @@ func runCycleWithSourceCore(ctx context.Context, cl client.Client, key types.Nam
 			continue
 		}
 		existingTaskMap[t.Name] = t
+		if id := t.Annotations[agoraDeliveryAnnotation]; id != "" {
+			acceptedDeliveries[id] = true
+		}
 		if t.Status.Phase != kelos.TaskPhaseSucceeded && t.Status.Phase != kelos.TaskPhaseFailed {
 			activeTasks++
 		}
 	}
 
+	var createErrs []error
 	var newItems []source.WorkItem
 	for _, item := range items {
+		// A Task may have committed before the spawner could acknowledge its
+		// delivery. Recover by delivery ID even if the name template changed.
+		if item.Agora != nil && acceptedDeliveries[item.ID] {
+			if err := item.Agora.Accept(ctx, nil); err != nil {
+				createErrs = append(createErrs, fmt.Errorf("delivery %s: %w", item.ID, err))
+			}
+			continue
+		}
 		// Resolve the Task name the same way BuildTask will, so a configured
 		// nameTemplate is honored when matching against existing Tasks for
 		// deduplication. The name template renders from the work item's base
 		// variables (context sources are not available at this stage).
-		taskName, err := taskbuilder.ResolveTaskName(taskNameForWorkItem(ts.Name, item.ID), &ts.Spec.TaskTemplate, source.WorkItemToTemplateVars(item))
+		taskName, err := taskbuilder.ResolveTaskName(taskNameForWorkItem(ts.Name, item), &ts.Spec.TaskTemplate, source.WorkItemToTemplateVars(item))
 		if err != nil {
 			// A name resolution failure is a configuration problem (bad template,
 			// missing key, empty result) affecting every item. Fail the cycle and
@@ -341,6 +357,11 @@ func runCycleWithSourceCore(ctx context.Context, cl client.Client, key types.Nam
 		existing, found := existingTaskMap[taskName]
 		if !found {
 			newItems = append(newItems, item)
+			continue
+		}
+
+		if item.Agora != nil {
+			createErrs = append(createErrs, fmt.Errorf("task %s already exists for a different delivery", taskName))
 			continue
 		}
 
@@ -390,7 +411,6 @@ func runCycleWithSourceCore(ctx context.Context, cl client.Client, key types.Nam
 	}
 
 	newTasksCreated := 0
-	var createErrs []error
 	for _, item := range newItems {
 		// Enforce max concurrency limit
 		if maxConcurrency > 0 && int32(activeTasks) >= maxConcurrency {
@@ -406,7 +426,7 @@ func runCycleWithSourceCore(ctx context.Context, cl client.Client, key types.Nam
 
 		// Default name used when no nameTemplate is configured; BuildTask
 		// resolves the final name (honoring nameTemplate) and sets task.Name.
-		defaultName := taskNameForWorkItem(ts.Name, item.ID)
+		defaultName := taskNameForWorkItem(ts.Name, item)
 
 		templateVars := source.WorkItemToTemplateVars(item)
 
@@ -451,7 +471,6 @@ func runCycleWithSourceCore(ctx context.Context, cl client.Client, key types.Nam
 			continue
 		}
 
-		// Apply source-specific annotations (GitHub reporting metadata)
 		srcAnnotations := sourceAnnotations(&ts, item)
 		if len(srcAnnotations) > 0 {
 			if task.Annotations == nil {
@@ -471,34 +490,27 @@ func runCycleWithSourceCore(ctx context.Context, cl client.Client, key types.Nam
 			}
 		}
 
-		if err := cl.Create(ctx, task); err != nil {
-			if apierrors.IsAlreadyExists(err) {
-				// The dedup map only holds this spawner's Tasks, so a collision
-				// here is with a Task not in it. Confirm ownership before treating
-				// it as a benign duplicate; a clash with an unrelated Task (e.g.
-				// another spawner rendering the same nameTemplate) is a config
-				// error that must surface rather than silently drop this item.
-				existing := &kelos.Task{}
-				if getErr := cl.Get(ctx, client.ObjectKey{Namespace: task.Namespace, Name: task.Name}, existing); getErr != nil {
-					log.Error(getErr, "Reading existing Task after create conflict", "task", task.Name)
-					createErrs = append(createErrs, fmt.Errorf("item %s: reading existing Task %s: %w", item.ID, task.Name, getErr))
-				} else if taskbuilder.TaskBelongsToSpawner(existing, ts.Name, ts.UID) {
-					log.Info("Task already exists, skipping", "task", task.Name)
-				} else {
-					err := fmt.Errorf("task %s name collides with an existing Task not owned by spawner %s", task.Name, ts.Name)
-					log.Error(err, "creating Task", "task", task.Name)
-					createErrs = append(createErrs, fmt.Errorf("item %s: %w", item.ID, err))
+		store := func() error {
+			if err := cl.Create(ctx, task); err != nil {
+				if !apierrors.IsAlreadyExists(err) {
+					return fmt.Errorf("creating Task %s: %w", task.Name, err)
 				}
-			} else {
-				log.Error(err, "creating Task", "task", task.Name)
-				createErrs = append(createErrs, fmt.Errorf("item %s: creating Task %s: %w", item.ID, task.Name, err))
+				return checkExistingTask(ctx, cl, &ts, task.Name, item)
 			}
-			continue
+			log.Info("Created Task", "task", task.Name, "item", item.ID)
+			newTasksCreated++
+			activeTasks++
+			return nil
 		}
-
-		log.Info("Created Task", "task", task.Name, "item", item.ID)
-		newTasksCreated++
-		activeTasks++
+		if item.Agora != nil {
+			err = item.Agora.Accept(ctx, store)
+		} else {
+			err = store()
+		}
+		if err != nil {
+			log.Error(err, "Processing work item", "item", item.ID, "task", task.Name)
+			createErrs = append(createErrs, fmt.Errorf("item %s: %w", item.ID, err))
+		}
 	}
 
 	tasksCreatedTotal.Add(float64(newTasksCreated))
@@ -574,6 +586,22 @@ func runCycleWithSourceCore(ctx context.Context, cl client.Client, key types.Nam
 	return nil
 }
 
+// A concurrent create can win after the Task list was read. A name alone
+// does not establish that this spawner accepted the current delivery.
+func checkExistingTask(ctx context.Context, cl client.Client, ts *kelos.TaskSpawner, name string, item source.WorkItem) error {
+	var existing kelos.Task
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: ts.Namespace, Name: name}, &existing); err != nil {
+		return fmt.Errorf("reading existing Task %s: %w", name, err)
+	}
+	if !taskbuilder.TaskBelongsToSpawner(&existing, ts.Name, ts.UID) {
+		return fmt.Errorf("task %s name collides with an existing Task not owned by spawner %s", name, ts.Name)
+	}
+	if item.Agora != nil && existing.Annotations[agoraDeliveryAnnotation] != item.ID {
+		return fmt.Errorf("task %s already exists for a different delivery", name)
+	}
+	return nil
+}
+
 // conditionDiscoveryError is set on a TaskSpawner when a discovery cycle fails
 // to create one or more Tasks (e.g. a name collision or an unresolvable
 // nameTemplate), so the failure is visible on the resource.
@@ -620,10 +648,11 @@ func recordCycleFailure(ctx context.Context, cl client.Client, key types.Namespa
 	return cycleErr
 }
 
-// sourceAnnotations returns annotations that stamp GitHub source metadata
-// onto a spawned Task. These annotations enable downstream consumers (such
-// as the reporting watcher) to identify the originating issue or PR.
+// sourceAnnotations records the source identity used for redelivery and reporting.
 func sourceAnnotations(ts *kelos.TaskSpawner, item source.WorkItem) map[string]string {
+	if item.Agora != nil {
+		return map[string]string{agoraDeliveryAnnotation: item.ID}
+	}
 	if ts.Spec.When.GitHubIssues == nil && ts.Spec.When.GitHubPullRequests == nil {
 		return nil
 	}
@@ -739,28 +768,33 @@ func resolveGitHubCommentPolicy(policy *kelos.GitHubCommentPolicy) resolvedGitHu
 	}
 }
 
-func buildSource(ctx context.Context, ts *kelos.TaskSpawner, owner, repo, apiBaseURL string, tokenResolver func(context.Context) (string, error), jiraBaseURL, jiraProject, jiraJQL string, httpClient *http.Client) (source.Source, error) {
-	return buildSourceWithProxy(ctx, ts, owner, repo, "", apiBaseURL, tokenResolver, jiraBaseURL, jiraProject, jiraJQL, httpClient)
-}
+func buildSource(ctx context.Context, ts *kelos.TaskSpawner, cfg spawnerRuntimeConfig) (source.Source, error) {
+	if a := ts.Spec.When.Agora; a != nil {
+		// A Secret change rolls the Deployment. The outgoing pod must not use
+		// its mailbox with a different TaskSpawner configuration.
+		if a.SecretRef.Name != cfg.AgoraSecretName {
+			return nil, fmt.Errorf("Agora Secret %s is not mounted in this spawner", a.SecretRef.Name)
+		}
+		return source.NewAgoraSource(cfg.Agora, a.AllowedSenders)
+	}
 
-func buildSourceWithProxy(ctx context.Context, ts *kelos.TaskSpawner, owner, repo, ghProxyURL, apiBaseURL string, tokenResolver func(context.Context) (string, error), jiraBaseURL, jiraProject, jiraJQL string, httpClient *http.Client) (source.Source, error) {
 	if ts.Spec.When.GitHubIssues != nil {
 		gh := ts.Spec.When.GitHubIssues
 		commentPolicy := resolveGitHubCommentPolicy(gh.CommentPolicy)
-		baseURL := apiBaseURL
+		baseURL := cfg.GitHubAPIBaseURL
 		token := ""
-		if ghProxyURL != "" {
-			baseURL = ghProxyURL
-		} else if tokenResolver != nil {
-			resolvedToken, err := tokenResolver(ctx)
+		if cfg.GHProxyURL != "" {
+			baseURL = cfg.GHProxyURL
+		} else if cfg.TokenResolver != nil {
+			resolvedToken, err := cfg.TokenResolver(ctx)
 			if err != nil {
 				return nil, err
 			}
 			token = resolvedToken
 		}
 		return &source.GitHubSource{
-			Owner:             owner,
-			Repo:              repo,
+			Owner:             cfg.GitHubOwner,
+			Repo:              cfg.GitHubRepo,
 			Types:             gh.Types,
 			Labels:            gh.Labels,
 			ExcludeLabels:     gh.ExcludeLabels,
@@ -770,7 +804,7 @@ func buildSourceWithProxy(ctx context.Context, ts *kelos.TaskSpawner, owner, rep
 			ExcludeAuthors:    gh.ExcludeAuthors,
 			Token:             token,
 			BaseURL:           baseURL,
-			Client:            httpClient,
+			Client:            cfg.HTTPClient,
 			TriggerComment:    commentPolicy.TriggerComment,
 			ExcludeComments:   commentPolicy.ExcludeComments,
 			AllowedUsers:      commentPolicy.AllowedUsers,
@@ -783,12 +817,12 @@ func buildSourceWithProxy(ctx context.Context, ts *kelos.TaskSpawner, owner, rep
 	if ts.Spec.When.GitHubPullRequests != nil {
 		gh := ts.Spec.When.GitHubPullRequests
 		commentPolicy := resolveGitHubCommentPolicy(gh.CommentPolicy)
-		baseURL := apiBaseURL
+		baseURL := cfg.GitHubAPIBaseURL
 		token := ""
-		if ghProxyURL != "" {
-			baseURL = ghProxyURL
-		} else if tokenResolver != nil {
-			resolvedToken, err := tokenResolver(ctx)
+		if cfg.GHProxyURL != "" {
+			baseURL = cfg.GHProxyURL
+		} else if cfg.TokenResolver != nil {
+			resolvedToken, err := cfg.TokenResolver(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -796,8 +830,8 @@ func buildSourceWithProxy(ctx context.Context, ts *kelos.TaskSpawner, owner, rep
 		}
 
 		src := &source.GitHubPullRequestSource{
-			Owner:             owner,
-			Repo:              repo,
+			Owner:             cfg.GitHubOwner,
+			Repo:              cfg.GitHubRepo,
 			Labels:            gh.Labels,
 			ExcludeLabels:     gh.ExcludeLabels,
 			State:             gh.State,
@@ -805,7 +839,7 @@ func buildSourceWithProxy(ctx context.Context, ts *kelos.TaskSpawner, owner, rep
 			ExcludeAuthors:    gh.ExcludeAuthors,
 			Token:             token,
 			BaseURL:           baseURL,
-			Client:            httpClient,
+			Client:            cfg.HTTPClient,
 			ReviewState:       gh.ReviewState,
 			TriggerComment:    commentPolicy.TriggerComment,
 			ExcludeComments:   commentPolicy.ExcludeComments,
@@ -823,15 +857,12 @@ func buildSourceWithProxy(ctx context.Context, ts *kelos.TaskSpawner, owner, rep
 	}
 
 	if ts.Spec.When.Jira != nil {
-		user := os.Getenv("JIRA_USER")
-		token := os.Getenv("JIRA_TOKEN")
-
 		return &source.JiraSource{
-			BaseURL: jiraBaseURL,
-			Project: jiraProject,
-			JQL:     jiraJQL,
-			User:    user,
-			Token:   token,
+			BaseURL: cfg.JiraBaseURL,
+			Project: cfg.JiraProject,
+			JQL:     cfg.JiraJQL,
+			User:    cfg.JiraUser,
+			Token:   cfg.JiraToken,
 		}, nil
 	}
 

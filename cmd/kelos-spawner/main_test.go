@@ -141,6 +141,10 @@ func newTask(name, namespace, spawnerName string, phase kelos.TaskPhase) kelos.T
 	}
 }
 
+func runCycleWithSource(ctx context.Context, cl client.Client, key types.NamespacedName, src source.Source) error {
+	return runDiscovery(ctx, cl, key, func(*kelos.TaskSpawner) (source.Source, error) { return src, nil })
+}
+
 func TestTaskNameForWorkItem(t *testing.T) {
 	tests := []struct {
 		name            string
@@ -164,7 +168,7 @@ func TestTaskNameForWorkItem(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := taskNameForWorkItem(tt.taskSpawnerName, tt.workItemID)
+			got := taskNameForWorkItem(tt.taskSpawnerName, source.WorkItem{ID: tt.workItemID})
 			if got != tt.want {
 				t.Errorf("taskNameForWorkItem() = %q, want %q", got, tt.want)
 			}
@@ -252,7 +256,7 @@ func TestRunCycleWithSource_AssignsTaskSpawnerCredentials(t *testing.T) {
 func TestBuildSource_GitHubIssuesWithBaseURL(t *testing.T) {
 	ts := newTaskSpawner("spawner", "default", nil)
 
-	src, err := buildSource(context.Background(), ts, "my-org", "my-repo", "https://github.example.com/api/v3", noToken, "", "", "", nil)
+	src, err := buildSource(context.Background(), ts, spawnerRuntimeConfig{GitHubOwner: "my-org", GitHubRepo: "my-repo", GitHubAPIBaseURL: "https://github.example.com/api/v3", TokenResolver: noToken})
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -275,7 +279,7 @@ func TestBuildSource_GitHubIssuesWithBaseURL(t *testing.T) {
 func TestBuildSource_GitHubIssuesDefaultBaseURL(t *testing.T) {
 	ts := newTaskSpawner("spawner", "default", nil)
 
-	src, err := buildSource(context.Background(), ts, "kelos-dev", "kelos", "", noToken, "", "", "", nil)
+	src, err := buildSource(context.Background(), ts, spawnerRuntimeConfig{GitHubOwner: "kelos-dev", GitHubRepo: "kelos", TokenResolver: noToken})
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -303,7 +307,7 @@ func TestBuildSource_GitHubPullRequests(t *testing.T) {
 		},
 	}
 
-	src, err := buildSource(context.Background(), ts, "kelos-dev", "kelos", "https://github.example.com/api/v3", noToken, "", "", "", nil)
+	src, err := buildSource(context.Background(), ts, spawnerRuntimeConfig{GitHubOwner: "kelos-dev", GitHubRepo: "kelos", GitHubAPIBaseURL: "https://github.example.com/api/v3", TokenResolver: noToken})
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -360,10 +364,7 @@ func TestBuildSource_Jira(t *testing.T) {
 		},
 	}
 
-	t.Setenv("JIRA_USER", "user@example.com")
-	t.Setenv("JIRA_TOKEN", "jira-api-token")
-
-	src, err := buildSource(context.Background(), ts, "", "", "", noToken, "https://mycompany.atlassian.net", "PROJ", "status = Open", nil)
+	src, err := buildSource(context.Background(), ts, spawnerRuntimeConfig{TokenResolver: noToken, JiraBaseURL: "https://mycompany.atlassian.net", JiraProject: "PROJ", JiraJQL: "status = Open", JiraUser: "user@example.com", JiraToken: "jira-api-token"})
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -695,7 +696,7 @@ func TestRunCycle_BuildSourceFailureCountsDiscoveryErrorAndDuration(t *testing.T
 	beforeErrors := testutil.ToFloat64(discoveryErrorsTotal)
 	beforeDurationCount := histogramSampleCount(t, discoveryDurationSeconds)
 
-	err := runCycle(context.Background(), cl, key, "owner", "repo", "", noToken, "", "", "", nil)
+	err := runCycle(context.Background(), cl, key, spawnerRuntimeConfig{GitHubOwner: "owner", GitHubRepo: "repo", TokenResolver: noToken})
 	if err == nil {
 		t.Fatal("Expected buildSource error")
 	}
@@ -1380,7 +1381,7 @@ func TestBuildSource_PriorityLabelsPassedToSource(t *testing.T) {
 		"priority/imporant-soon",
 	}
 
-	src, err := buildSource(context.Background(), ts, "owner", "repo", "", noToken, "", "", "", nil)
+	src, err := buildSource(context.Background(), ts, spawnerRuntimeConfig{GitHubOwner: "owner", GitHubRepo: "repo", TokenResolver: noToken})
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -1409,7 +1410,7 @@ func TestRunCycleWithSource_CommentFieldsPassedToSource(t *testing.T) {
 		},
 	}
 
-	src, err := buildSource(context.Background(), ts, "owner", "repo", "", noToken, "", "", "", nil)
+	src, err := buildSource(context.Background(), ts, spawnerRuntimeConfig{GitHubOwner: "owner", GitHubRepo: "repo", TokenResolver: noToken})
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -1438,7 +1439,7 @@ func TestBuildSource_CommentPolicyPassedToIssueSource(t *testing.T) {
 		},
 	}
 
-	src, err := buildSource(context.Background(), ts, "owner", "repo", "", noToken, "", "", "", nil)
+	src, err := buildSource(context.Background(), ts, spawnerRuntimeConfig{GitHubOwner: "owner", GitHubRepo: "repo", TokenResolver: noToken})
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -1478,7 +1479,7 @@ func TestBuildSource_CommentPolicyPassedToPullRequestSource(t *testing.T) {
 		},
 	}
 
-	src, err := buildSource(context.Background(), ts, "owner", "repo", "", noToken, "", "", "", nil)
+	src, err := buildSource(context.Background(), ts, spawnerRuntimeConfig{GitHubOwner: "owner", GitHubRepo: "repo", TokenResolver: noToken})
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}

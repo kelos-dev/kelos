@@ -141,6 +141,19 @@ func (b *DeploymentBuilder) buildPodParts(ts *kelos.TaskSpawner, workspace *kelo
 		}
 	}
 
+	if a := ts.Spec.When.Agora; a != nil {
+		args = append(args, "--agora-secret-name="+a.SecretRef.Name)
+		for _, key := range []string{"AGORA_URL", "AGORA_TOKEN"} {
+			envVars = append(envVars, corev1.EnvVar{
+				Name: key,
+				ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: a.SecretRef.Name},
+					Key:                  key,
+				}},
+			})
+		}
+	}
+
 	if ts.Spec.When.Jira != nil {
 		jira := ts.Spec.When.Jira
 		args = append(args,

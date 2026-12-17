@@ -15,7 +15,8 @@ type WorkItem struct {
 	URL      string
 	Labels   []string
 	Comments string
-	Kind     string // "Issue" or "PR"
+	Kind     string
+	Agora    *AgoraDelivery
 	Branch   string
 	// ReviewState is the aggregated pull request review state for GitHub PR sources.
 	ReviewState string

@@ -1599,3 +1599,26 @@ func TestPrintTaskSpawnerDetailShowsPerSourcePollInterval(t *testing.T) {
 		t.Errorf("expected deprecated top-level poll interval (5m) not to appear in line %q", pollLine)
 	}
 }
+
+func TestPrintAgoraSpawner(t *testing.T) {
+	ts := kelos.TaskSpawner{
+		ObjectMeta: metav1.ObjectMeta{Name: "reviewer"},
+		Spec: kelos.TaskSpawnerSpec{When: kelos.When{Agora: &kelos.Agora{
+			SecretRef:      kelos.SecretReference{Name: "reviewer-mailbox"},
+			AllowedSenders: []string{"aloop", "maintainer"},
+			PollInterval:   "10s",
+		}}},
+	}
+	var output bytes.Buffer
+	printTaskSpawnerTable(&output, []kelos.TaskSpawner{ts}, false)
+	if !regexp.MustCompile(`(?m)^reviewer\s+Agora\s+`).MatchString(output.String()) {
+		t.Fatalf("unexpected spawner table:\n%s", output.String())
+	}
+	output.Reset()
+	printTaskSpawnerDetail(&output, &ts)
+	for _, line := range []string{`Source:\s+Agora`, `Mailbox Secret:\s+reviewer-mailbox`, `Allowed Senders:\s+aloop, maintainer`, `Poll Interval:\s+10s`} {
+		if !regexp.MustCompile("(?m)^" + line + "$").MatchString(output.String()) {
+			t.Errorf("missing %s in:\n%s", line, output.String())
+		}
+	}
+}

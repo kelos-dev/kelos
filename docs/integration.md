@@ -229,6 +229,22 @@ spec:
 
 **Webhook-specific variables:** `{{.Event}}`, `{{.Action}}`, `{{.Sender}}`, `{{.Ref}}`, `{{.Repository}}`, `{{.Payload}}` (full payload access).
 
+### Agora
+
+Use an [Agora mailbox](https://github.com/kelos-dev/agora) to start a Task for each message from a trusted sender. The spawner checks the mailbox and acknowledges each delivery after it saves the Task. Configure the Secret in the TaskSpawner namespace with `AGORA_URL` and `AGORA_TOKEN`.
+
+```yaml
+spec:
+  when:
+    agora:
+      secretRef:
+        name: reviewer-mailbox
+      allowedSenders: [aloop]
+      pollInterval: 10s
+```
+
+The [two-way example](../examples/19-taskspawner-agora/) shows how to grant a worker access to reply with the `agora` CLI. For the complete list of template variables and retry behavior, see [Agora messages](reference.md#agora-messages).
+
 ### Jira
 
 React to Jira issues. The spawner polls the Jira API (Cloud or Data Center/Server) using JQL.

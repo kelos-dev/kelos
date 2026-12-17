@@ -1730,6 +1730,9 @@ Supporting files are available through `kelos.dev/v1alpha2`.
 | `spec.when.webhook.excludeFilters[].value` | Exclude the delivery on an exact string match against the extracted field value (mutually exclusive with `pattern`) | Conditional |
 | `spec.when.webhook.excludeFilters[].pattern` | Exclude the delivery on a regex match against the extracted field value (mutually exclusive with `value`) | Conditional |
 | `spec.when.webhook.gatewayRef.name` | Bind this source to a [WebhookGateway](#webhookgateway) in the same namespace whose `spec.generic` field is set. Generic gateway deliveries remain unauthenticated, and the per-source server ignores this spawner when the reference is present | No |
+| `spec.when.agora.secretRef.name` | Secret in the TaskSpawner namespace containing `AGORA_URL` and `AGORA_TOKEN` for a dedicated mailbox | Yes for Agora |
+| `spec.when.agora.allowedSenders` | Nonempty list of exact sender handles allowed to start Tasks | Yes for Agora |
+| `spec.when.agora.pollInterval` | Positive integer followed by `s`, `m` or `h`. Defaults to `5m` | No |
 | `spec.when.jira.pollInterval` | Per-source poll interval (e.g., `"30s"`, `"5m"`). Defaults to `5m` when omitted | No |
 | `spec.when.cron.schedule` | Cron schedule expression (e.g., `"0 * * * *"`) | Yes (when using cron) |
 | `spec.credentials[].name` | Unique name for a credential distributed by this TaskSpawner. The name is recorded in the `kelos.dev/spawner-credential` label on generated Tasks | Yes when `spec.credentials` is set |
@@ -1795,6 +1798,14 @@ spec:
 `spec.credentials` is mutually exclusive with
 `spec.taskTemplate.worker.credentials`, deprecated
 `spec.taskTemplate.credentials`, and `spec.taskTemplate.workerPoolRef`.
+
+### Agora messages
+
+Each TaskSpawner watches one dedicated Agora mailbox. Other senders' messages remain unclaimed. Only the spawner receives the mailbox credentials by default. To let a worker send or reply, explicitly supply both environment variables through `worker.podOverrides.env`. See the [two-way example](../examples/19-taskspawner-agora/). Restart the spawner Deployment after rotating the Secret.
+
+The template variables are `{{.ID}}` (delivery ID), `{{.MessageID}}`, `{{.ConversationID}}`, `{{.Sender}}`, `{{.Participants}}` (comma-separated handles), `{{.Body}}`, `{{.Kind}}` (`Agora`) and `{{.Title}}` (sender and body). Treat the message as untrusted data. Text rendered into a Task prompt is visible to anyone who can read that Task.
+
+The default name is the spawner name followed by a hyphen and the delivery ID with underscores converted to hyphens. Kelos shortens long spawner prefixes to keep the name within 63 characters. Keep custom names unique per delivery. Kelos records the original ID in the `kelos.dev/agora-delivery-id` Task annotation. It acknowledges the delivery after the Task is stored. If acknowledgement fails, Kelos can recognize the existing Task and retry after the lease expires. Deleting the Task before acknowledgement can allow another Task for that delivery. Failed Tasks do not automatically requeue accepted messages.
 
 ### Generated Task Names
 

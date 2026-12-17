@@ -36,6 +36,7 @@ COPY hack/agent-gh-wrapper.sh /usr/local/bin/gh
 RUN chmod +x /usr/local/bin/gh
 
 ARG TARGETARCH
+COPY bin/agora-linux-${TARGETARCH} /usr/local/bin/agora
 COPY bin/kelos-capture-linux-${TARGETARCH} /kelos/kelos-capture
 
 RUN useradd -u 61100 -m -s /bin/bash agent \

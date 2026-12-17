@@ -91,8 +91,14 @@ IMAGE_PLATFORMS ?= linux/$(LOCAL_ARCH)
 IMAGE_ARCHES = $(shell echo "$(IMAGE_PLATFORMS)" | tr ',' '\n' | cut -d'/' -f2 | tr '\n' ' ')
 PUSH ?= false
 
+.PHONY: build-agora
+build-agora: ## Build the Agora CLI for the agent images.
+	@for arch in $(IMAGE_ARCHES); do \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -o bin/agora-linux-$$arch github.com/kelos-dev/agora/cmd/agora; \
+	done
+
 .PHONY: image
-image: ## Build docker images (use WHAT, IMAGE_PLATFORMS, PUSH=true to customize).
+image: build-agora ## Build docker images (use WHAT, IMAGE_PLATFORMS, PUSH=true to customize).
 	@for dir in $(filter cmd/%,$(or $(WHAT),$(IMAGE_DIRS))); do \
 		name=$$(basename $$dir); \
 		for arch in $(IMAGE_ARCHES); do \

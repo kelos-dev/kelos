@@ -21,6 +21,7 @@ const (
 
 // When defines the conditions that trigger task spawning.
 // Exactly one field must be set.
+// +kubebuilder:validation:XValidation:rule="!has(self.agora) || !(has(self.githubIssues) || has(self.githubPullRequests) || has(self.cron) || has(self.jira) || has(self.githubWebhook) || has(self.linearWebhook) || has(self.webhook) || has(self.slack))",message="agora cannot be combined with another source"
 type When struct {
 	// GitHubIssues discovers issues from a GitHub repository.
 	// +optional
@@ -33,6 +34,10 @@ type When struct {
 	// Cron triggers task spawning on a cron schedule.
 	// +optional
 	Cron *Cron `json:"cron,omitempty"`
+
+	// Agora receives messages from a dedicated mailbox.
+	// +optional
+	Agora *Agora `json:"agora,omitempty"`
 
 	// Jira discovers issues from a Jira project.
 	// +optional
@@ -346,6 +351,25 @@ type FilePatterns struct {
 	// An item whose changed files all match Exclude is rejected.
 	// +optional
 	Exclude []string `json:"exclude,omitempty"`
+}
+
+// Agora creates Tasks for messages from trusted senders.
+type Agora struct {
+	// SecretRef names a Secret in the TaskSpawner namespace with AGORA_URL and AGORA_TOKEN.
+	// +kubebuilder:validation:Required
+	SecretRef SecretReference `json:"secretRef"`
+
+	// AllowedSenders lists the exact Agora handles allowed to start Tasks.
+	// Other deliveries remain in the mailbox.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:items:Pattern="^[a-z0-9][a-z0-9_.-]{0,62}$"
+	AllowedSenders []string `json:"allowedSenders"`
+
+	// PollInterval controls how often Kelos checks the mailbox. Defaults to 5m.
+	// +optional
+	// +kubebuilder:validation:Pattern="^[1-9][0-9]*(s|m|h)$"
+	PollInterval string `json:"pollInterval,omitempty"`
 }
 
 // Jira discovers issues from a Jira project.
@@ -1152,6 +1176,7 @@ type TaskTemplate struct {
 	// Branch is the git branch spawned Tasks should work on.
 	// Supports Go text/template variables from the work item, e.g. "kelos-task-{{.Number}}".
 	// Available variables (all sources): {{.ID}}, {{.Title}}, {{.Kind}}
+	// Agora: {{.Sender}}, {{.MessageID}}, {{.ConversationID}}, {{.Participants}}, {{.Body}}
 	// GitHub issue/Jira sources: {{.Number}}, {{.Body}}, {{.URL}}, {{.Labels}}, {{.Comments}}
 	// GitHub pull request sources additionally expose: {{.Branch}}, {{.ReviewState}}, {{.ReviewComments}}
 	// GitHub webhook sources: {{.Event}}, {{.Action}}, {{.Sender}}, {{.Ref}}, {{.Repository}}, {{.Payload}} (full payload access); issue and pull request events also expose {{.Number}}, {{.Title}}, {{.Body}}, {{.URL}} (plus {{.Branch}} for pull requests)
@@ -1171,6 +1196,7 @@ type TaskTemplate struct {
 
 	// PromptTemplate is a Go text/template for rendering the task prompt.
 	// Available variables (all sources): {{.ID}}, {{.Title}}, {{.Kind}}
+	// Agora: {{.Sender}}, {{.MessageID}}, {{.ConversationID}}, {{.Participants}}, {{.Body}}
 	// GitHub issue/Jira sources: {{.Number}}, {{.Body}}, {{.URL}}, {{.Labels}}, {{.Comments}}
 	// GitHub pull request sources additionally expose: {{.Branch}}, {{.ReviewState}}, {{.ReviewComments}}
 	// GitHub webhook sources: {{.Event}}, {{.Action}}, {{.Sender}}, {{.Ref}}, {{.Repository}}, {{.Payload}} (full payload access); issue and pull request events also expose {{.Number}}, {{.Title}}, {{.Body}}, {{.URL}} (plus {{.Branch}} for pull requests)
@@ -1201,6 +1227,7 @@ type TaskTemplate struct {
 	// that differ only past that point collapse to the same value and would
 	// reuse a single Task for distinct work items.
 	// Available variables (all sources): {{.ID}}, {{.Title}}, {{.Kind}}
+	// Agora: {{.Sender}}, {{.MessageID}}, {{.ConversationID}}, {{.Participants}}, {{.Body}}
 	// GitHub issue/Jira sources: {{.Number}}, {{.Body}}, {{.URL}}, {{.Labels}}, {{.Comments}}
 	// GitHub pull request sources additionally expose: {{.Branch}}, {{.ReviewState}}, {{.ReviewComments}}
 	// GitHub webhook sources: {{.Event}}, {{.Action}}, {{.Sender}}, {{.Ref}}, {{.Repository}}, {{.Payload}} (full payload access); issue and pull request events also expose {{.Number}}, {{.Title}}, {{.Body}}, {{.URL}} (plus {{.Branch}} for pull requests)

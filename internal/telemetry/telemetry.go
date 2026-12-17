@@ -272,6 +272,9 @@ func collect(ctx context.Context, c client.Client, clientset kubernetes.Interfac
 		if s.Spec.When.Cron != nil {
 			sourceTypes["cron"] = struct{}{}
 		}
+		if s.Spec.When.Agora != nil {
+			sourceTypes["agora"] = struct{}{}
+		}
 		if s.Spec.When.Jira != nil {
 			sourceTypes["jira"] = struct{}{}
 		}
@@ -388,6 +391,8 @@ func taskSpawnerSource(when kelos.When) string {
 		return "generic_webhook"
 	case when.Cron != nil:
 		return "cron"
+	case when.Agora != nil:
+		return "agora"
 	case when.Jira != nil:
 		return "jira"
 	case when.Slack != nil:

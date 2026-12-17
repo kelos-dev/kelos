@@ -215,6 +215,8 @@ func printTaskSpawnerTable(w io.Writer, spawners []kelos.TaskSpawner, allNamespa
 			source = "GitHub Issues"
 		} else if s.Spec.When.GitHubPullRequests != nil {
 			source = "GitHub Pull Requests"
+		} else if s.Spec.When.Agora != nil {
+			source = "Agora"
 		} else if s.Spec.When.Jira != nil {
 			source = s.Spec.When.Jira.Project
 		} else if s.Spec.When.Cron != nil {
@@ -253,6 +255,8 @@ func effectivePollInterval(ts *kelos.TaskSpawner) string {
 		return ts.Spec.When.GitHubIssues.PollInterval
 	case ts.Spec.When.GitHubPullRequests != nil && ts.Spec.When.GitHubPullRequests.PollInterval != "":
 		return ts.Spec.When.GitHubPullRequests.PollInterval
+	case ts.Spec.When.Agora != nil && ts.Spec.When.Agora.PollInterval != "":
+		return ts.Spec.When.Agora.PollInterval
 	case ts.Spec.When.Jira != nil && ts.Spec.When.Jira.PollInterval != "":
 		return ts.Spec.When.Jira.PollInterval
 	}
@@ -290,6 +294,10 @@ func printTaskSpawnerDetail(w io.Writer, ts *kelos.TaskSpawner) {
 		if gh.ReviewState != "" {
 			printField(w, "Review State", gh.ReviewState)
 		}
+	} else if a := ts.Spec.When.Agora; a != nil {
+		printField(w, "Source", "Agora")
+		printField(w, "Mailbox Secret", a.SecretRef.Name)
+		printField(w, "Allowed Senders", strings.Join(a.AllowedSenders, ", "))
 	} else if ts.Spec.When.Jira != nil {
 		jira := ts.Spec.When.Jira
 		printField(w, "Source", "Jira")

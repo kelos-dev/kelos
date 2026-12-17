@@ -33,6 +33,7 @@ ARG CLAUDE_CODE_VERSION=2.1.351
 RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}
 
 COPY claude-code/kelos_entrypoint.sh /kelos_entrypoint.sh
+COPY hack/session-agent-config.sh /hack/session-agent-config.sh
 RUN chmod +x /kelos_entrypoint.sh
 
 COPY hack/agent-gh-wrapper.sh /usr/local/bin/gh

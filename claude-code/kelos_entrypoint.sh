@@ -12,6 +12,12 @@
 set -uo pipefail
 
 claude_config_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+managed_servers=""
+if [ "${KELOS_SESSION_SETUP_ONLY:-}" = "1" ]; then
+  source "$(dirname "$0")/../hack/session-agent-config.sh" || exit 1
+  prepare_session_agent_config "$claude_config_dir" CLAUDE.md || exit 1
+  managed_servers="$kelos_managed/mcp-servers.json"
+fi
 
 # Write user-level instructions (additive, no conflict with repo)
 if [ -n "${KELOS_AGENTS_MD:-}" ]; then
@@ -22,7 +28,7 @@ fi
 # Write MCP server configuration to the user-scoped Claude configuration.
 # This avoids overwriting the repository's own .mcp.json while
 # still making the servers available to Claude Code.
-if [ -n "${KELOS_MCP_SERVERS:-}" ]; then
+if [ -n "${KELOS_MCP_SERVERS:-}" ] || [ -f "$managed_servers" ]; then
   node -e '
 const fs = require("fs");
 const os = require("os");
@@ -30,13 +36,27 @@ const path = require("path");
 const cfgPath = process.env.CLAUDE_CONFIG_DIR
   ? path.join(process.env.CLAUDE_CONFIG_DIR, ".claude.json")
   : path.join(os.homedir(), ".claude.json");
+const managed = process.argv[1];
 let existing = {};
-try { existing = JSON.parse(fs.readFileSync(cfgPath, "utf8")); } catch {}
-const mcp = JSON.parse(process.env.KELOS_MCP_SERVERS);
-existing.mcpServers = Object.assign(existing.mcpServers || {}, mcp.mcpServers || {});
+try {
+  existing = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+} catch (err) {
+  if (managed && err.code !== "ENOENT") throw err;
+}
+const servers = JSON.parse(process.env.KELOS_MCP_SERVERS || "{}").mcpServers || {};
+existing.mcpServers ||= {};
+if (managed && fs.existsSync(managed)) {
+  for (const name of JSON.parse(fs.readFileSync(managed, "utf8"))) delete existing.mcpServers[name];
+}
+Object.assign(existing.mcpServers, servers);
 fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
 fs.writeFileSync(cfgPath, JSON.stringify(existing, null, 2));
-'
+if (managed) {
+  const names = Object.keys(servers);
+  if (names.length) fs.writeFileSync(managed, JSON.stringify(names));
+  else fs.rmSync(managed, {force: true});
+}
+' "$managed_servers" || exit 1
 fi
 
 # Run pre-agent setup command if configured. KELOS_SETUP_COMMAND is the

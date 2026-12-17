@@ -35,6 +35,7 @@ RUN npm install -g @openai/codex@${CODEX_VERSION}
 RUN command -v bwrap
 
 COPY codex/kelos_entrypoint.sh /kelos_entrypoint.sh
+COPY hack/session-agent-config.sh /hack/session-agent-config.sh
 
 COPY hack/agent-gh-wrapper.sh /usr/local/bin/gh
 RUN chmod +x /usr/local/bin/gh

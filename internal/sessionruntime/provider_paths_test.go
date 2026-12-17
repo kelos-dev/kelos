@@ -60,14 +60,20 @@ func TestProviderSetupUsesConventionalPaths(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					entrypoint, err := os.ReadFile(filepath.Join("..", "..", tt.agentType, "kelos_entrypoint.sh"))
+					script, err := filepath.Abs(filepath.Join("..", "..", tt.agentType, "kelos_entrypoint.sh"))
 					if err != nil {
 						t.Fatal(err)
 					}
-					script := filepath.Join(tmp, "entrypoint.sh")
-					writeProviderTestFile(t, script, strings.ReplaceAll(string(entrypoint), "/kelos/kelos-capture", capture))
-					if err := os.Chmod(script, 0700); err != nil {
-						t.Fatal(err)
+					if mode == "task" {
+						entrypoint, err := os.ReadFile(script)
+						if err != nil {
+							t.Fatal(err)
+						}
+						script = filepath.Join(tmp, "entrypoint.sh")
+						writeProviderTestFile(t, script, strings.ReplaceAll(string(entrypoint), "/kelos/kelos-capture", capture))
+						if err := os.Chmod(script, 0700); err != nil {
+							t.Fatal(err)
+						}
 					}
 					if err := os.MkdirAll(workdir, 0700); err != nil {
 						t.Fatal(err)

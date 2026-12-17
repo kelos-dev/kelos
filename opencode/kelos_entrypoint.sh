@@ -16,6 +16,10 @@ set -uo pipefail
 opencode_config_dir="${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}"
 export OPENCODE_CONFIG_DIR="$opencode_config_dir"
 mkdir -p "$opencode_config_dir"
+if [ "${KELOS_SESSION_SETUP_ONLY:-}" = "1" ]; then
+  source "$(dirname "$0")/../hack/session-agent-config.sh" || exit 1
+  prepare_session_agent_config "$opencode_config_dir" AGENTS.md || exit 1
+fi
 
 # Map OPENCODE_API_KEY to the correct provider environment variable
 # based on the provider prefix in KELOS_MODEL.
@@ -107,6 +111,9 @@ if [ -n "${KELOS_PLUGIN_DIR:-}" ] && [ -d "${KELOS_PLUGIN_DIR}" ]; then
             exit 1
           fi
           installed_skill_targets="${installed_skill_targets}${targetdir}"$'\t'"${sourceid}"$'\n'
+          if [ "${KELOS_SESSION_SETUP_ONLY:-}" = "1" ]; then
+            touch "$kelos_managed/skills/${targetdir##*/}" || exit 1
+          fi
           rm -rf "$targetdir"
           mkdir -p "$targetdir"
           cp -R "${skilldir}." "$targetdir/"
@@ -118,6 +125,9 @@ if [ -n "${KELOS_PLUGIN_DIR:-}" ] && [ -d "${KELOS_PLUGIN_DIR}" ]; then
       mkdir -p "$opencode_config_dir/agents"
       for agentfile in "${plugindir}agents"/*.md; do
         [ -f "$agentfile" ] || continue
+        if [ "${KELOS_SESSION_SETUP_ONLY:-}" = "1" ]; then
+          touch "$kelos_managed/agents/${agentfile##*/}" || exit 1
+        fi
         cp "$agentfile" "$opencode_config_dir/agents/"
       done
     fi

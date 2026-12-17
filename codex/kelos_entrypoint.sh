@@ -15,6 +15,8 @@ codex_home="${CODEX_HOME:-$HOME/.codex}"
 mkdir -p "$codex_home"
 if [ "${KELOS_SESSION_SETUP_ONLY:-}" = "1" ]; then
   : >"$codex_home/config.toml"
+  source "$(dirname "$0")/../hack/session-agent-config.sh" || exit 1
+  prepare_session_agent_config "$codex_home" AGENTS.md || exit 1
 fi
 
 # Write auth.json from env var for OAuth/ChatGPT credential flow.
@@ -58,6 +60,9 @@ if [ -n "${KELOS_PLUGIN_DIR:-}" ] && [ -d "${KELOS_PLUGIN_DIR}" ]; then
             exit 1
           fi
           installed_skill_targets="${installed_skill_targets}${targetdir}"$'\t'"${sourceid}"$'\n'
+          if [ "${KELOS_SESSION_SETUP_ONLY:-}" = "1" ]; then
+            touch "$kelos_managed/skills/${targetdir##*/}" || exit 1
+          fi
           rm -rf "$targetdir"
           mkdir -p "$targetdir"
           cp -R "${skilldir}." "$targetdir/"

@@ -33,6 +33,7 @@ ARG COPILOT_CLI_VERSION=1.0.127
 RUN npm install -g @github/copilot@${COPILOT_CLI_VERSION}
 
 COPY copilot/kelos_entrypoint.sh /kelos_entrypoint.sh
+COPY hack/session-agent-config.sh /hack/session-agent-config.sh
 RUN chmod +x /kelos_entrypoint.sh
 
 COPY hack/agent-gh-wrapper.sh /usr/local/bin/gh

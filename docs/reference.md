@@ -345,7 +345,7 @@ active finish before the TaskPipeline enters `Failed`.
 
 A Session is one interactive Claude Code, Codex, GitHub Copilot, or OpenCode
 conversation that web and terminal clients can share and reconnect to. The spec is immutable
-except for `spec.worker.credentials`, `spec.worker.model`,
+except for `spec.worker.credentials`, `spec.worker.model`, `spec.worker.agentConfigRefs`,
 `spec.suspend`, `spec.idlePolicy`, `spec.promptSuggestions`, and fields under `spec.worker.podOverrides`.
 Conversation events and history are retained on the Session workspace rather
 than in the Kubernetes API. If configured, `spec.initialPrompt` also remains in
@@ -359,7 +359,7 @@ the Session resource and is visible through the Kubernetes API.
 | `spec.worker.effort` | Provider reasoning-effort override | No |
 | `spec.worker.image` | Agent image override implementing the Session image contract | No |
 | `spec.worker.workspaceRef.name` | Workspace cloned into the Session Pod | No |
-| `spec.worker.agentConfigRefs[].name` | Ordered AgentConfig resources | No |
+| `spec.worker.agentConfigRefs[].name` | Ordered AgentConfig references in the Session's namespace. Remove the field to clear all references. An explicit empty list is invalid. | No |
 | `spec.worker.podOverrides` | Pod resources, scheduling, environment, volumes, and sidecars | No |
 | `spec.worker.podOverrides.serviceAccountName` | Service account for the Session Pod; omit or clear to use the Session's managed service account | No |
 | `spec.worker.podOverrides.runtimeClassName` | RuntimeClass for the Session Pod, e.g. a gVisor or Kata Containers sandbox. The RuntimeClass must already exist in the cluster; otherwise Pod creation fails and the StatefulSet records `FailedCreate` events. The Session's own agent can change or clear it (see below) | No |
@@ -778,10 +778,29 @@ Background tasks do not delay Pod replacement and stop when the runtime is repla
 Rejected turns are not retried automatically; submit them again after the
 Session reconnects. Suspended Sessions remain at zero replicas while their
 StatefulSet is updated and use the updated template when resumed. Changes to
-`spec.worker.credentials`, `spec.worker.model`, and fields under
-`spec.worker.podOverrides` follow this process. Session Pods that use the default
-runtime image also follow it when a Kelos upgrade changes that image; an
-explicitly tagged or digested runtime image remains pinned.
+`spec.worker.credentials`, `spec.worker.model`, `spec.worker.agentConfigRefs`, and
+fields under `spec.worker.podOverrides` follow this process. Session Pods that
+use the default runtime image also follow it when a Kelos upgrade changes that
+image. An explicitly tagged or digested runtime image remains pinned.
+
+You can add, reorder, or remove AgentConfig references on an existing Session.
+Kelos concatenates instructions and appends plugins and skills in list order.
+When multiple AgentConfigs define the same MCP server name, the last one wins.
+Updating the list keeps the Session identity. Pod replacement preserves the
+workspace and conversation history only with `spec.volumeClaimTemplate`.
+An `emptyDir` workspace is lost with the Pod.
+
+The bundled agent images track the configuration they install in a persistent
+workspace so they can remove it when a reference is dropped. When upgrading an
+existing Session, start it once with the updated agent image and its current
+references before removing any. Files installed by an image without tracking
+may otherwise remain in the provider's configuration directory.
+
+Anyone who can patch or update a Session, including its own agent through the
+runtime service account, can select AgentConfigs in the same namespace. This
+can give the agent access to tools and Secret values used by MCP servers even
+if the caller cannot read those Secrets directly. Use an admission policy to
+restrict which AgentConfigs a Session may reference.
 
 Changing `spec.worker.podOverrides.serviceAccountName` follows the same process.
 The running Pod keeps its Session runtime permissions while draining. Once the

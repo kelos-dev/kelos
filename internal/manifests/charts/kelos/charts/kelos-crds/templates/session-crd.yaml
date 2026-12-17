@@ -7232,10 +7232,6 @@ spec:
               rule: has(self.worker.workspaceRef) == has(oldSelf.worker.workspaceRef)
                 && (!has(self.worker.workspaceRef) || self.worker.workspaceRef ==
                 oldSelf.worker.workspaceRef)
-            - message: worker.agentConfigRefs is immutable
-              rule: has(self.worker.agentConfigRefs) == has(oldSelf.worker.agentConfigRefs)
-                && (!has(self.worker.agentConfigRefs) || self.worker.agentConfigRefs
-                == oldSelf.worker.agentConfigRefs)
             - message: initialBranch is immutable
               rule: '(!has(self.initialBranch) ? '''' : self.initialBranch) == (!has(oldSelf.initialBranch)
                 ? '''' : oldSelf.initialBranch)'

@@ -72,6 +72,75 @@ func TestAgentEntrypointsHandleKelosEffort(t *testing.T) {
 	}
 }
 
+func TestSessionEntrypointsRemoveManagedAgentConfig(t *testing.T) {
+	for _, tt := range []struct {
+		provider, configEnv, instructions, agent string
+	}{
+		{"claude-code", "CLAUDE_CONFIG_DIR", "CLAUDE.md", ""},
+		{"codex", "CODEX_HOME", "AGENTS.md", ""},
+		{"copilot", "COPILOT_HOME", "copilot-instructions.md", "team:reviewer.agent.md"},
+		{"opencode", "OPENCODE_CONFIG_DIR", "AGENTS.md", "reviewer.md"},
+	} {
+		t.Run(tt.provider, func(t *testing.T) {
+			home := t.TempDir()
+			dir := filepath.Join(home, "config")
+			plugins := filepath.Join(home, "plugins")
+			writeFile(t, filepath.Join(plugins, "team", "skills", "review", "SKILL.md"), "review")
+			writeFile(t, filepath.Join(plugins, "team", "agents", "reviewer.md"), "reviewer")
+			writeFile(t, filepath.Join(dir, "skills", "local:example", "SKILL.md"), "local")
+			writeFile(t, filepath.Join(dir, "sessions", "conversation"), "history")
+			if tt.provider == "claude-code" {
+				writeFile(t, filepath.Join(dir, ".claude.json"), `{"mcpServers":{"local":{"command":"local"}}}`)
+			}
+
+			setup := func(env ...string) {
+				t.Helper()
+				cmd := exec.Command("bash", filepath.Join("..", "..", tt.provider, "kelos_entrypoint.sh"))
+				cmd.Env = append([]string{
+					"HOME=" + home, "PATH=" + os.Getenv("PATH"), tt.configEnv + "=" + dir,
+					"KELOS_SESSION_SETUP_ONLY=1", "COPILOT_GITHUB_TOKEN=test",
+				}, env...)
+				if output, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("Session setup failed: %v\n%s", err, output)
+				}
+			}
+			setup("KELOS_AGENTS_MD=Instructions", "KELOS_PLUGIN_DIR="+plugins,
+				`KELOS_MCP_SERVERS={"mcpServers":{"team":{"command":"team-server"}}}`)
+			skill := filepath.Join(dir, "skills", "team:review")
+			if tt.provider != "claude-code" {
+				assertFileContent(t, filepath.Join(skill, "SKILL.md"), "review")
+			}
+			if tt.agent != "" {
+				assertFileContent(t, filepath.Join(dir, "agents", tt.agent), "reviewer")
+			}
+
+			setup()
+			assertPathMissing(t, filepath.Join(dir, tt.instructions))
+			assertPathMissing(t, skill)
+			if tt.agent != "" {
+				assertPathMissing(t, filepath.Join(dir, "agents", tt.agent))
+			}
+			switch tt.provider {
+			case "claude-code":
+				data, err := os.ReadFile(filepath.Join(dir, ".claude.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var config struct{ MCPServers map[string]json.RawMessage }
+				if err := json.Unmarshal(data, &config); err != nil || len(config.MCPServers) != 1 || config.MCPServers["local"] == nil {
+					t.Fatalf("expected only the local MCP server, got %s: %v", data, err)
+				}
+			case "copilot":
+				assertPathMissing(t, filepath.Join(dir, "mcp-config.json"))
+			case "codex":
+				assertFileContent(t, filepath.Join(dir, "config.toml"), "")
+			}
+			assertFileContent(t, filepath.Join(dir, "skills", "local:example", "SKILL.md"), "local")
+			assertFileContent(t, filepath.Join(dir, "sessions", "conversation"), "history")
+		})
+	}
+}
+
 func TestCodexEntrypointUsesPersistentSessionHome(t *testing.T) {
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")

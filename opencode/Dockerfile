@@ -33,6 +33,7 @@ ARG OPENCODE_VERSION=1.19.6
 RUN npm install -g opencode-ai@${OPENCODE_VERSION}
 
 COPY opencode/kelos_entrypoint.sh /kelos_entrypoint.sh
+COPY hack/session-agent-config.sh /hack/session-agent-config.sh
 RUN chmod +x /kelos_entrypoint.sh
 
 COPY hack/agent-gh-wrapper.sh /usr/local/bin/gh

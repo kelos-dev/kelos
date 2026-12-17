@@ -37,6 +37,9 @@ command. That process invokes `/kelos_entrypoint.sh` when the runtime starts wit
 `KELOS_SESSION_SETUP_ONLY=1` and no prompt. In this mode the entrypoint must
 prepare credentials, instructions, plugins, MCP configuration, and the
 workspace setup command, then exit successfully without starting the provider.
+The Session's AgentConfig references can change between starts. On each start,
+remove instructions, plugins, and MCP servers installed by the entrypoint that
+are absent from the current configuration, preserving unrelated provider state.
 Kelos runs the workspace setup command whenever the Session runtime container
 starts, including in a replacement Pod, because setup can install into the
 container's writable layer. Setup commands must therefore be safe to run again.
@@ -337,6 +340,11 @@ Also use `set -uo pipefail` (without `-e`) so the capture step runs even if
 the agent exits non-zero.
 
 ## Reference implementations
+
+If you reuse the Claude Code, Codex, OpenCode, or Copilot entrypoint in a custom
+Session image, copy [`hack/session-agent-config.sh`](../hack/session-agent-config.sh)
+to `/hack/session-agent-config.sh` in the image. These entrypoints source the
+helper during Session setup to remove configuration from dropped AgentConfigs.
 
 - `claude-code/kelos_entrypoint.sh` — wraps the `claude` CLI (Anthropic Claude Code).
 - `codex/kelos_entrypoint.sh` — wraps the `codex` CLI (OpenAI Codex).

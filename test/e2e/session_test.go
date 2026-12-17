@@ -469,31 +469,22 @@ var _ = Describe("Session remote control", func() {
 		DeferCleanup(func() {
 			_ = f.Clientset.CoreV1().Secrets(f.Namespace).Delete(context.TODO(), credentialSecretName, metav1.DeleteOptions{})
 		})
+		configs := f.KelosClientset.ApiV1alpha2().AgentConfigs(f.Namespace)
+		config, err := configs.Create(context.TODO(), &kelos.AgentConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: sessionName + "-instructions"},
+			Spec:       kelos.AgentConfigSpec{AgentsMD: "Include a test plan."},
+		}, metav1.CreateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			_ = configs.Delete(context.TODO(), config.Name, metav1.DeleteOptions{})
+		})
 
 		createSession(f, &kelos.Session{
 			ObjectMeta: metav1.ObjectMeta{Name: sessionName},
-			Spec: kelos.SessionSpec{Worker: kelos.WorkerSpec{
-				Type:        "claude-code",
-				Credentials: &kelos.Credentials{Type: kelos.CredentialTypeNone},
-				PodOverrides: &kelos.PodOverrides{
-					Env: []corev1.EnvVar{{
-						Name:  "PATH",
-						Value: "/workspace/fake-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-					}},
-					Volumes: []corev1.Volume{{
-						Name: "fake-provider",
-						VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-							LocalObjectReference: corev1.LocalObjectReference{Name: configMapName},
-							DefaultMode:          &mode,
-						}},
-					}},
-					VolumeMounts: []corev1.VolumeMount{{
-						Name:      "fake-provider",
-						MountPath: "/workspace/fake-bin",
-						ReadOnly:  true,
-					}},
-				},
-			}},
+			Spec: kelos.SessionSpec{
+				Worker:              fakeProviderWorker(configMapName, mode),
+				VolumeClaimTemplate: sessionTestVolumeClaimTemplate(),
+			},
 		})
 		DeferCleanup(func() {
 			_ = f.KelosClientset.ApiV1alpha2().Sessions(f.Namespace).Delete(context.TODO(), sessionName, metav1.DeleteOptions{})
@@ -517,11 +508,14 @@ var _ = Describe("Session remote control", func() {
 		Expect(statefulSet.Status.UpdateRevision).NotTo(BeEmpty())
 		originalRevision := statefulSet.Status.UpdateRevision
 		Expect(pod.Labels).To(HaveKeyWithValue(appsv1.StatefulSetRevisionLabel, originalRevision))
+		claimName := sessionWorkspaceClaimName(pod)
+		Expect(claimName).NotTo(BeEmpty())
 		Expect(statefulSet.Spec.UpdateStrategy.Type).To(Equal(appsv1.OnDeleteStatefulSetStrategyType))
 		Expect(statefulSet.Spec.UpdateStrategy.RollingUpdate).To(BeNil())
 
 		baseURL := startConsoleServerPortForward()
-		connection := connectSessionWebSocket(loginSessionWeb(baseURL, token), baseURL, f.Namespace, sessionName)
+		webClient := loginSessionWeb(baseURL, token)
+		connection := connectSessionWebSocket(webClient, baseURL, f.Namespace, sessionName)
 		DeferCleanup(func() { _ = connection.Close() })
 		sendSessionRequest(connection, sessionruntime.ClientRequest{Type: "subscribe"})
 		waitForSessionHistory(connection)
@@ -533,7 +527,7 @@ var _ = Describe("Session remote control", func() {
 		})
 		Expect(input.Questions).To(HaveLen(1))
 
-		By("updating the Session credentials, model, and Pod overrides")
+		By("updating the Session AgentConfig references, credentials, model, and Pod overrides")
 		Eventually(func() error {
 			currentSession, getErr := f.KelosClientset.ApiV1alpha2().Sessions(f.Namespace).Get(context.TODO(), sessionName, metav1.GetOptions{})
 			if getErr != nil {
@@ -544,6 +538,7 @@ var _ = Describe("Session remote control", func() {
 				SecretRef: &kelos.SecretReference{Name: credentialSecretName},
 			}
 			currentSession.Spec.Worker.Model = updatedModel
+			currentSession.Spec.Worker.AgentConfigRefs = []kelos.AgentConfigReference{{Name: config.Name}}
 			currentSession.Spec.Worker.PodOverrides.ServiceAccountName = serviceAccountName
 			if currentSession.Spec.Worker.PodOverrides.Labels == nil {
 				currentSession.Spec.Worker.PodOverrides.Labels = map[string]string{}
@@ -609,10 +604,12 @@ var _ = Describe("Session remote control", func() {
 			session, getErr := f.KelosClientset.ApiV1alpha2().Sessions(f.Namespace).Get(context.TODO(), sessionName, metav1.GetOptions{})
 			g.Expect(getErr).NotTo(HaveOccurred())
 			g.Expect(session.Status.Phase).To(Equal(kelos.SessionPhaseReady))
+			g.Expect(session.UID).To(Equal(current.UID))
 			g.Expect(session.Status.PodUID).NotTo(Equal(podUID))
 			currentPod, getErr := f.Clientset.CoreV1().Pods(f.Namespace).Get(context.TODO(), session.Status.PodName, metav1.GetOptions{})
 			g.Expect(getErr).NotTo(HaveOccurred())
 			g.Expect(currentPod.UID).To(Equal(session.Status.PodUID))
+			g.Expect(sessionWorkspaceClaimName(currentPod)).To(Equal(claimName))
 			g.Expect(currentPod.Spec.ServiceAccountName).To(Equal(serviceAccountName))
 			binding, getErr := f.Clientset.RbacV1().RoleBindings(f.Namespace).Get(context.TODO(), pod.Spec.ServiceAccountName, metav1.GetOptions{})
 			g.Expect(getErr).NotTo(HaveOccurred())
@@ -627,6 +624,7 @@ var _ = Describe("Session remote control", func() {
 			modelEnv, found := envVarByName(agentContainer.Env, "KELOS_MODEL")
 			g.Expect(found).To(BeTrue())
 			g.Expect(modelEnv.Value).To(Equal(updatedModel))
+			g.Expect(agentContainer.Env).To(ContainElement(corev1.EnvVar{Name: "KELOS_AGENTS_MD", Value: config.Spec.AgentsMD}))
 			credentialEnv, found := envVarByName(agentContainer.Env, "ANTHROPIC_API_KEY")
 			g.Expect(found).To(BeTrue())
 			g.Expect(credentialEnv.ValueFrom).NotTo(BeNil())
@@ -637,6 +635,17 @@ var _ = Describe("Session remote control", func() {
 			g.Expect(session.Annotations).NotTo(HaveKey(sessionupdate.ReportAnnotation))
 			g.Expect(session.Annotations).NotTo(HaveKey(sessionupdate.ForceUpdateAnnotation))
 		}, 2*time.Minute, time.Second).Should(Succeed())
+
+		By("replaying the completed turn from the replacement Pod")
+		resumed := connectSessionWebSocket(webClient, baseURL, f.Namespace, sessionName)
+		DeferCleanup(func() { _ = resumed.Close() })
+		sendSessionRequest(resumed, sessionruntime.ClientRequest{Type: "subscribe"})
+		completion := waitForSessionEvent(resumed, func(event sessionruntime.Event) bool {
+			return event.Type == sessionruntime.EventTurnCompleted || event.Type == sessionruntime.EventHistoryEnd
+		})
+		Expect(completion.Type).To(Equal(sessionruntime.EventTurnCompleted))
+		Expect(completion.TurnID).To(Equal(input.TurnID))
+		Expect(completion.Status).To(Equal("completed"))
 	})
 
 	It("round-trips initial branch and initial prompt through Session web creation", func() {

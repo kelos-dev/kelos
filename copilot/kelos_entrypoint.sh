@@ -6,6 +6,15 @@ set -euo pipefail
 
 config_dir="${COPILOT_HOME:-$HOME/.copilot}"
 mkdir -p "$config_dir"
+if [ "${KELOS_SESSION_SETUP_ONLY:-}" = "1" ]; then
+  source "$(dirname "$0")/../hack/session-agent-config.sh" || exit 1
+  prepare_session_agent_config "$config_dir" copilot-instructions.md || exit 1
+  if [ -n "${KELOS_MCP_SERVERS:-}" ]; then
+    touch "$kelos_managed/mcp-config.json"
+  elif [ -f "$kelos_managed/mcp-config.json" ]; then
+    rm -f "$config_dir/mcp-config.json" "$kelos_managed/mcp-config.json"
+  fi
+fi
 if [ -n "${KELOS_AGENTS_MD:-}" ]; then
   printf '%s\n' "$KELOS_AGENTS_MD" >"$config_dir/copilot-instructions.md"
 fi
@@ -28,12 +37,19 @@ if [ -n "${KELOS_PLUGIN_DIR:-}" ]; then
         exit 1
       fi
       installed_skills[$target]="$name/$skill_name"
+      if [ "${KELOS_SESSION_SETUP_ONLY:-}" = "1" ]; then
+        touch "$kelos_managed/skills/${target##*/}"
+      fi
       rm -rf "$target"
       cp -R "$skill" "$target"
     done
     for agent in "$plugin"agents/*.md; do
       [ -f "$agent" ] || continue
-      cp "$agent" "$config_dir/agents/$name:$(basename "$agent" .md).agent.md"
+      target="$name:$(basename "$agent" .md).agent.md"
+      if [ "${KELOS_SESSION_SETUP_ONLY:-}" = "1" ]; then
+        touch "$kelos_managed/agents/$target"
+      fi
+      cp "$agent" "$config_dir/agents/$target"
     done
   done
 fi

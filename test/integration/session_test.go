@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -500,6 +501,68 @@ spec:
 		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
 	})
 
+	It("reconciles ordered AgentConfig references on an existing Session", func() {
+		for _, name := range []string{"base", "tools"} {
+			Expect(k8sClient.Create(ctx, &kelos.AgentConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+				Spec: kelos.AgentConfigSpec{
+					AgentsMD: name,
+					MCPServers: []kelos.MCPServerSpec{{
+						Name: "shared", Type: "stdio", Command: name,
+					}},
+				},
+			})).To(Succeed())
+		}
+		session := validSession(namespace, "config-refs", "codex")
+		session.Spec.Suspend = ptr.To(true)
+		Expect(k8sClient.Create(ctx, session)).To(Succeed())
+		key := client.ObjectKeyFromObject(session)
+		var original appsv1.StatefulSet
+		Eventually(func() error {
+			return k8sClient.Get(ctx, key, &original)
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		base := kelos.AgentConfigReference{Name: "base"}
+		tools := kelos.AgentConfigReference{Name: "tools"}
+		for _, step := range []struct {
+			refs    []kelos.AgentConfigReference
+			agents  string
+			command string
+		}{
+			{[]kelos.AgentConfigReference{base}, "base", "base"},
+			{[]kelos.AgentConfigReference{base, tools}, "base\n\ntools", "tools"},
+			{[]kelos.AgentConfigReference{tools, base}, "tools\n\nbase", "base"},
+			{[]kelos.AgentConfigReference{tools}, "tools", "tools"},
+			{nil, "", ""},
+		} {
+			By(fmt.Sprintf("setting agentConfigRefs to %v", step.refs))
+			before := session.DeepCopy()
+			session.Spec.Worker.AgentConfigRefs = step.refs
+			Expect(k8sClient.Patch(ctx, session, client.MergeFrom(before))).To(Succeed())
+			Eventually(func(g Gomega) {
+				var sts appsv1.StatefulSet
+				g.Expect(k8sClient.Get(ctx, key, &sts)).To(Succeed())
+				g.Expect(sts.UID).To(Equal(original.UID))
+				g.Expect(sts.Spec.Replicas).To(HaveValue(BeZero()))
+				g.Expect(sts.Spec.UpdateStrategy.Type).To(Equal(appsv1.OnDeleteStatefulSetStrategyType))
+				env := sts.Spec.Template.Spec.Containers[0].Env
+				if len(step.refs) == 0 {
+					g.Expect(env).NotTo(ContainElement(HaveField("Name", BeElementOf("KELOS_AGENTS_MD", "KELOS_MCP_SERVERS"))))
+					return
+				}
+				g.Expect(env).To(ContainElement(corev1.EnvVar{Name: "KELOS_AGENTS_MD", Value: step.agents}))
+				g.Expect(env).To(ContainElement(And(
+					HaveField("Name", "KELOS_MCP_SERVERS"),
+					HaveField("Value", MatchJSON(fmt.Sprintf(`{"mcpServers":{"shared":{"type":"stdio","command":%q}}}`, step.command))),
+				)))
+			}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+		}
+
+		emptyList := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"worker":{"agentConfigRefs":[]}}}`))
+		err := k8sClient.Patch(ctx, session, emptyList)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected an empty list to fail validation, got %v", err)
+	})
+
 	It("changes the Pod template when plugin content changes", func() {
 		agentConfig := &kelos.AgentConfig{
 			ObjectMeta: metav1.ObjectMeta{Name: "session-plugins", Namespace: namespace},
@@ -824,9 +887,6 @@ spec:
 			}},
 			{name: "worker-workspace-ref", mutate: func(session *kelos.Session) {
 				session.Spec.Worker.WorkspaceRef = &kelos.WorkspaceReference{Name: "workspace"}
-			}},
-			{name: "worker-agent-config-refs", mutate: func(session *kelos.Session) {
-				session.Spec.Worker.AgentConfigRefs = []kelos.AgentConfigReference{{Name: "agent-config"}}
 			}},
 			{name: "initial-branch", mutate: func(session *kelos.Session) {
 				session.Spec.InitialBranch = "another-branch"

@@ -677,7 +677,7 @@ func TestDevelopmentCommandPatternsMatchCommandLines(t *testing.T) {
 	}
 }
 
-func TestReviewersUseStickyPRComments(t *testing.T) {
+func TestReviewersUseChecksAndStickyReviewComments(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -751,6 +751,10 @@ func TestReviewersUseStickyPRComments(t *testing.T) {
 			t.Parallel()
 
 			ts := readTaskSpawnerFromDir(t, tt.dir, tt.file)
+			reporting := ts.Spec.When.GitHubWebhook.Reporting
+			if reporting == nil || reporting.Checks == nil || reporting.Comments != nil || reporting.Enabled {
+				t.Fatalf("%s reporting = %+v, want GitHub checks only", tt.file, reporting)
+			}
 			prompt := ts.Spec.TaskTemplate.PromptTemplate
 
 			if !strings.Contains(prompt, tt.marker) {

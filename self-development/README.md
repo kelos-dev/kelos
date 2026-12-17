@@ -650,6 +650,8 @@ agent-directed Sessions:
 
 Each matching webhook delivery creates a discrete Task or Session. A created
 Session remains available for interactive follow-ups through Session clients.
+Reviewers and API reviewers report PR progress through GitHub checks and
+update a single PR comment with the final review.
 Bot status and review replies should not include trigger commands accidentally.
 Explicit bot comments can trigger reviewer spawners when those spawners include
 a matching bot-author filter.

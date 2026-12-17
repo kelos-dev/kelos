@@ -61,8 +61,6 @@ spec:
           state: open
           author: gjkim42
       reporting:
-        comments:
-          mode: Sticky
         checks: {}
   maxConcurrency: 3
   taskTemplate:

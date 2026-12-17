@@ -42,20 +42,13 @@ func newUsageAccumulator(agentType string) usageAccumulator {
 	}
 }
 
-// StreamUsage reads JSON lines from r, forwards every byte to w (with a
-// final newline appended if the input did not end in one, matching what
-// `tee` produced previously), and returns the parsed token usage for the
-// given agent type. Returns nil usage for empty/unknown agent types or
-// when no usage data is present. For Claude Code, a reported startup mode
-// other than auto or an incomplete final result returns the parsed usage
-// together with an error. A degenerate final result sets the "degenerate"
-// key in the returned usage.
-//
-// Bytes from r are forwarded to w exactly as read, in order — there is no
-// scanner buffer between us and r, so an arbitrarily long line is still
-// forwarded faithfully (memory cost is bounded by the longest line, which
-// the agent producer is already holding).
-func StreamUsage(agentType string, r io.Reader, w io.Writer) (usage map[string]string, err error) {
+// StreamUsage forwards the agent's JSON lines to w, appending a newline if
+// the last line is unterminated, and collects usage and response outputs.
+// Claude Code startup permission mode mismatches and unsuccessful results
+// return the captured outputs alongside the error.
+// When detectDegenerateOutput is enabled, a completed Claude Code run that
+// meets the short-response thresholds also returns an error and a "degenerate" marker.
+func StreamUsage(agentType string, detectDegenerateOutput bool, r io.Reader, w io.Writer) (usage map[string]string, err error) {
 	acc := newUsageAccumulator(agentType)
 	bw := bufio.NewWriter(w)
 	defer func() {
@@ -106,22 +99,17 @@ func StreamUsage(agentType string, r io.Reader, w io.Writer) (usage map[string]s
 		}
 		if claude.last != nil {
 			completion := extractClaudeCodeCompletion(claude.last)
-			status := completion.Status()
-			// Marked only when degeneracy is what makes the run
-			// incomplete. An explicit error result is a different
-			// failure even when its short message trips the same
-			// length floor, and mislabelling it would hide the real
-			// reason from downstream consumers. Recorded even though
-			// the run fails, so those consumers can tell a degenerate
-			// result apart from any other failure.
-			if status == claudecode.ResultIncomplete && completion.IsDegenerateOutput() {
-				if usage == nil {
-					usage = make(map[string]string)
-				}
-				usage["degenerate"] = "true"
+			if message := completion.FailureMessage(); message != "" {
+				return usage, errors.New(message)
 			}
-			if status != claudecode.ResultCompleted {
-				return usage, errors.New(completion.FailureMessage())
+			if detectDegenerateOutput {
+				if err := completion.DegenerateOutputError(); err != nil {
+					if usage == nil {
+						usage = make(map[string]string)
+					}
+					usage["degenerate"] = "true"
+					return usage, err
+				}
 			}
 		}
 	}

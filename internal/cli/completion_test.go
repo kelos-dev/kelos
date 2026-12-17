@@ -143,7 +143,7 @@ func TestFlagCompletionAgentType(t *testing.T) {
 	root.Execute()
 
 	output := out.String()
-	for _, expected := range []string{"claude-code", "codex", "gemini"} {
+	for _, expected := range []string{"claude-code", "codex", "gemini", "copilot"} {
 		if !strings.Contains(output, expected) {
 			t.Errorf("expected %s in type completions, got %q", expected, output)
 		}

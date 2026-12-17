@@ -32,6 +32,11 @@ func TestProviderSetupUsesConventionalPaths(t *testing.T) {
 			configFile: "config.toml", config: "model_verbosity = \"low\"\n",
 		},
 		{
+			agentType: "copilot", command: "copilot", directory: ".copilot",
+			configEnv: "COPILOT_HOME", stateDir: "copilot-home", instructions: "copilot-instructions.md",
+			configFile: "settings.json", config: `{"theme":"system"}`,
+		},
+		{
 			agentType: "opencode", command: "opencode", directory: ".config/opencode",
 			configEnv: "OPENCODE_CONFIG_DIR", stateDir: "opencode-config", instructions: "AGENTS.md",
 			configFile: "opencode.json", config: `{"theme":"system"}`,
@@ -102,6 +107,9 @@ mv "$HOME/.claude.json.tmp" "$HOME/.claude.json"
 							"HOME=" + home, "PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 							"KELOS_AGENTS_MD=Team instructions", "KELOS_SETUP_COMMAND=" + string(setupJSON),
 							`KELOS_MCP_SERVERS={"mcpServers":{"tools":{"command":"tools-server"}}}`,
+						}
+						if tt.agentType == "copilot" {
+							environment = append(environment, "COPILOT_GITHUB_TOKEN=test")
 						}
 						if mode == "session" {
 							environment = append(environment, tt.configEnv+"="+configDir, "XDG_DATA_HOME="+filepath.Join(stateDir, "opencode-data"))
@@ -202,6 +210,7 @@ func TestPrepareProviderPathsRejectsMissingConfiguration(t *testing.T) {
 		wantError   string
 	}{
 		{name: "claude config", agentType: "claude-code", wantError: "CLAUDE_CONFIG_DIR"},
+		{name: "copilot home", agentType: "copilot", wantError: ".copilot"},
 		{name: "codex home", agentType: "codex", wantError: ".codex"},
 		{name: "opencode data", agentType: "opencode", wantError: "XDG_DATA_HOME"},
 		{name: "opencode config", agentType: "opencode", environment: []string{"XDG_DATA_HOME=" + t.TempDir()}, wantError: ".config/opencode"},

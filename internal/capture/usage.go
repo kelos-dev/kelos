@@ -33,6 +33,8 @@ func newUsageAccumulator(agentType string) usageAccumulator {
 		return &lastResultAccumulator{extract: extractGemini, extractResponse: extractGeminiResponse}
 	case "opencode":
 		return &sumAccumulator{event: "step_finish", extract: extractOpencodeUsage, extractResponse: extractOpencodeResponse}
+	case "copilot":
+		return &sumAccumulator{event: "kelos.usage", extract: extractCopilotUsage, extractResponse: extractCopilotResponse}
 	case "cursor":
 		return &lastResultAccumulator{extract: extractCursor}
 	default:
@@ -168,8 +170,7 @@ func (a *lastResultAccumulator) result() map[string]string {
 }
 
 // sumAccumulator adds per-event input/output token counts as the stream is
-// read. Used by codex and opencode whose totals are spread across many
-// per-turn or per-step events.
+// read, including per-turn, per-step, and per-model counts.
 type sumAccumulator struct {
 	event           string
 	extract         func(map[string]any) (int64, int64)
@@ -286,6 +287,20 @@ func extractGemini(m map[string]any) map[string]string {
 		return nil
 	}
 	return result
+}
+
+func extractCopilotUsage(m map[string]any) (int64, int64) {
+	usage, _ := m["usage"].(map[string]any)
+	return toInt64(usage["inputTokens"]), toInt64(usage["outputTokens"])
+}
+
+func extractCopilotResponse(m map[string]any) string {
+	if m["type"] != "assistant.message" {
+		return ""
+	}
+	data, _ := m["data"].(map[string]any)
+	content, _ := data["content"].(string)
+	return content
 }
 
 // extractCodexUsage pulls (input, output) from a codex

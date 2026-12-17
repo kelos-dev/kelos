@@ -564,7 +564,10 @@ spec:
 		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
 	})
 
-	It("accepts only the initial providers", func() {
+	It("accepts supported providers and validates worker settings", func() {
+		copilot := validSession(namespace, "copilot", "copilot")
+		Expect(k8sClient.Create(ctx, copilot)).To(Succeed())
+
 		opencode := validSession(namespace, "opencode", "opencode")
 		Expect(k8sClient.Create(ctx, opencode)).To(Succeed())
 

@@ -62,6 +62,7 @@ codexImage: ghcr.io/kelos-dev/codex
 geminiImage: ghcr.io/kelos-dev/gemini
 opencodeImage: ghcr.io/kelos-dev/opencode
 cursorImage: ghcr.io/kelos-dev/cursor
+copilotImage: ghcr.io/kelos-dev/copilot
 spawner:
   replicas: 1
   image: ghcr.io/kelos-dev/kelos-spawner

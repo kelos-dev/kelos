@@ -73,6 +73,10 @@ spec:
             {{- if .Values.image.pullPolicy }}
             - --cursor-image-pull-policy={{ .Values.image.pullPolicy }}
             {{- end }}
+            - --copilot-image={{ .Values.copilotImage }}
+            {{- if .Values.image.pullPolicy }}
+            - --copilot-image-pull-policy={{ .Values.image.pullPolicy }}
+            {{- end }}
             - --spawner-replicas={{ .Values.spawner.replicas }}
             - --ghproxy-replicas={{ .Values.ghproxy.replicas }}
             - --spawner-image={{ .Values.spawner.image }}

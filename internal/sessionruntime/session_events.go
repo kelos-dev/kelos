@@ -191,7 +191,9 @@ func (s *sessionEvents) finish(turn *sessionTurn, err error) {
 }
 
 func (s *sessionEvents) finishLocked(turn *sessionTurn, status, message string) {
-	if turn.completion == nil && turn.ctx.Err() == nil && turn.kind != sessionCommandShell && (s.server.config.AgentType == "claude-code" || s.server.config.AgentType == "opencode") {
+	agent := s.server.config.AgentType
+	if turn.completion == nil && turn.ctx.Err() == nil && turn.kind != sessionCommandShell &&
+		(agent == "claude-code" || agent == "opencode" || agent == "copilot") {
 		turn.completion = &Event{Type: EventTurnCompleted, Status: status, Text: message}
 		go func() {
 			diff := s.server.readWorkspaceDiff(turn.ctx, s.server.config.WorkingDir)

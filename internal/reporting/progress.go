@@ -53,6 +53,9 @@ func ExtractLatestAssistantText(r io.Reader, agentType string) string {
 		return extractCodexText(r)
 	case "gemini":
 		return extractGeminiText(r)
+	case "copilot":
+		text, _ := extractCopilotProgress(r)
+		return text
 	case "opencode":
 		return extractOpenCodeText(r)
 	case "claude-code", "cursor", "":
@@ -200,6 +203,43 @@ func extractOpenCodeText(r io.Reader) string {
 	}
 
 	return truncate(lastText)
+}
+
+func extractCopilotProgress(r io.Reader) (text, activity string) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+	for scanner.Scan() {
+		var event struct {
+			Type string `json:"type"`
+			Data struct {
+				Content   string `json:"content"`
+				ToolTitle string `json:"toolTitle"`
+				ToolName  string `json:"toolName"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+			continue
+		}
+		switch event.Type {
+		case "assistant.message":
+			if event.Data.Content != "" {
+				text = event.Data.Content
+			}
+			activity = ""
+		case "tool.execution_start":
+			if event.Data.ToolTitle != "" {
+				activity = truncateActivity(event.Data.ToolTitle, 50)
+				if !strings.HasSuffix(activity, "...") {
+					activity += "..."
+				}
+			} else if event.Data.ToolName != "" {
+				activity = "Using " + event.Data.ToolName + "..."
+			}
+		case "tool.execution_complete", "result":
+			activity = ""
+		}
+	}
+	return truncate(text), activity
 }
 
 // truncate trims text to maxProgressLen runes, appending "..." if truncated.

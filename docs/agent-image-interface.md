@@ -42,8 +42,8 @@ starts, including in a replacement Pod, because setup can install into the
 container's writable layer. Setup commands must therefore be safe to run again.
 The built-in repository clone, remotes, branch, and workspace-file initialization
 are skipped when a replacement Pod resumes an initialized workspace.
-The corresponding `claude`, `codex`, or `opencode` executable must remain available on
-`PATH` for the Session runtime.
+The corresponding `claude`, `codex`, `copilot`, or `opencode` executable must
+remain available on `PATH` for the Session runtime.
 
 The provider-state paths below are stored on the Session workspace. They survive
 container restarts. They survive Pod replacement only when
@@ -59,6 +59,11 @@ app-server thread can resume from retained state. Codex-compatible entrypoints
 must write authentication, configuration, instructions, and skills under
 `CODEX_HOME` when it is set.
 
+For GitHub Copilot Sessions, Kelos sets `COPILOT_HOME` on the Session workspace.
+The entrypoint must use it for configuration, instructions, agents, and skills.
+The CLI must support the [Agent Client Protocol](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server)
+over stdio with `copilot --acp`.
+
 For OpenCode Sessions, Kelos sets `OPENCODE_CONFIG_DIR` and `XDG_DATA_HOME` to
 the Session workspace so configuration and the provider conversation can be
 reused by a restarted runtime. OpenCode-compatible entrypoints must honor these
@@ -72,6 +77,7 @@ user paths to these workspace-backed locations:
 | Claude Code | `~/.claude` | `$CLAUDE_CONFIG_DIR` |
 | Claude Code | `~/.claude.json` | `$CLAUDE_CONFIG_DIR/.claude.json` |
 | Codex | `~/.codex` | `$CODEX_HOME` |
+| GitHub Copilot | `~/.copilot` | `$COPILOT_HOME` |
 | OpenCode | `~/.config/opencode` | `$OPENCODE_CONFIG_DIR` |
 | OpenCode | `~/.local/share/opencode` | `$XDG_DATA_HOME/opencode` |
 
@@ -105,13 +111,14 @@ Kelos sets the following reserved environment variables on agent containers:
 | `GEMINI_API_KEY` | API key for Google Gemini (`gemini` agent, api-key or oauth credential type) | When agent type is `gemini` |
 | `OPENCODE_API_KEY` | API key for OpenCode (`opencode` agent, api-key or oauth credential type). The OpenCode entrypoint maps this for supported provider prefixes, including `ZHIPU_API_KEY` for `zai/*` models. | When agent type is `opencode` |
 | `CURSOR_API_KEY` | API key for Cursor CLI (`cursor` agent, api-key or oauth credential type) | When agent type is `cursor` |
+| `COPILOT_GITHUB_TOKEN` | GitHub Copilot CLI token (`copilot` agent, api-key or oauth credential type) | When agent type is `copilot` and using built-in credentials |
 | `CLAUDE_CODE_OAUTH_TOKEN` | OAuth token (`claude-code` agent, oauth credential type) | When credential type is `oauth` and agent type is `claude-code` |
 | `GITHUB_TOKEN` | GitHub token for workspace access. **Captured at pod start and not refreshed in-process — custom images should read `KELOS_GITHUB_TOKEN_FILE` instead (see [GitHub token freshness](#github-token-freshness)).** | When workspace has a `secretRef` and `Workspace.spec.agentGitHubToken` is not `None` |
 | `GH_TOKEN` | GitHub token for `gh` CLI (github.com). Same freshness caveat as `GITHUB_TOKEN`; the bundled `gh` wrapper in reference images overrides it from the token file on each call. | When workspace has a `secretRef`, `Workspace.spec.agentGitHubToken` is not `None`, and repo is on github.com |
 | `GH_ENTERPRISE_TOKEN` | GitHub token for `gh` CLI (GitHub Enterprise). Same freshness caveat as `GH_TOKEN`. | When workspace has a `secretRef`, `Workspace.spec.agentGitHubToken` is not `None`, and repo is on a GitHub Enterprise host |
 | `GH_HOST` | Hostname for GitHub Enterprise | When repo is on a GitHub Enterprise host |
 | `KELOS_GITHUB_TOKEN_FILE` | Path to a file containing the current GitHub token. The file is kubelet-synced from the underlying Secret, so re-reading it on each GitHub call picks up refreshed installation tokens without a pod restart. **Recommended source of truth for custom agent images.** | When workspace has a `secretRef` and `Workspace.spec.agentGitHubToken` is not `None` |
-| `KELOS_AGENT_TYPE` | The agent type (`claude-code`, `codex`, `gemini`, `opencode`, `cursor`) | Always |
+| `KELOS_AGENT_TYPE` | The agent type (`claude-code`, `codex`, `gemini`, `opencode`, `cursor`, `copilot`) | Always |
 | `KELOS_TASK_NAME` | The name of the Task being run, so an image can correlate its run with the Task that launched it (progress streaming, steering, cancellation against an external control plane). Set by the worker-runner on each Task a pooled worker executes. The worker pod is long-lived and serves many Tasks, so read this at agent start rather than caching it per pod. Job-backed Tasks can supply the same information themselves through `podOverrides.env`, which pooled Tasks cannot use. | Worker pool Tasks |
 | `KELOS_BASE_BRANCH` | The base branch (workspace `ref`) for the task | When workspace has a non-empty `ref` |
 | `KELOS_AGENTS_MD` | User-level instructions from AgentConfig | When `agentConfigRefs` is set and `agentsMD` is non-empty |
@@ -135,6 +142,7 @@ The bundled agent images handle `KELOS_EFFORT` as follows:
 - `claude-code`: passes `--effort`.
 - `gemini`: writes a temporary model alias with `thinkingConfig` when the model family supports it, otherwise adds effort guidance to user-level instructions.
 - `opencode`: writes agent model options including `reasoningEffort` and provider variants where available.
+- `copilot`: passes `--reasoning-effort`. The selected model determines the supported levels.
 - `cursor`: adds effort guidance to user-level instructions because Cursor CLI does not expose a documented effort flag.
 
 ### 4. User ID
@@ -152,8 +160,8 @@ USER agent
 
 #### Passwordless sudo
 
-Bundled agent images (`claude-code`, `codex`, `gemini`, `opencode`, and
-`cursor`) include passwordless sudo. The agent starts as UID 61100 and can
+Bundled agent images (`claude-code`, `codex`, `gemini`, `opencode`, `cursor`,
+and `copilot`) include passwordless sudo. The agent starts as UID 61100 and can
 run any command as root inside the container using sudo, for example
 `sudo -n apt-get update && sudo -n apt-get install -y jq`. This also works
 in `Workspace.spec.setupCommand`. Prefer baking frequently used packages
@@ -273,6 +281,10 @@ from stdin and uses `KELOS_AGENT_TYPE` to parse agent-specific formats. All
 agents emit `input-tokens` and `output-tokens`; `claude-code` additionally
 emits `cost-usd`.
 
+The Copilot entrypoint appends one `kelos.usage` event per model from
+Copilot's `--usage-output-file`. Capture sums these counts and takes the
+last non-empty `assistant.message` as the response.
+
 Results can be referenced in dependency prompt templates:
 
 ```
@@ -303,6 +315,10 @@ on-disk copy of the stream and the pod does not need ephemeral storage for
 agent output. `PIPESTATUS[0]` captures the agent's exit code correctly with
 `set -uo pipefail`.
 
+Copilot reports per-model token counts in a separate usage file. The bundled
+entrypoint appends a `kelos.usage` event for each model to the stream sent to
+`kelos-capture` and removes the temporary usage file on exit.
+
 The Claude Code reference entrypoint also checks the capture process exit code.
 `kelos-capture` returns non-zero when Claude Code emits a terminal result that
 does not represent normal completion, such as `stop_reason: tool_use`. The
@@ -326,4 +342,5 @@ the agent exits non-zero.
 - `codex/kelos_entrypoint.sh` — wraps the `codex` CLI (OpenAI Codex).
 - `gemini/kelos_entrypoint.sh` — wraps the `gemini` CLI (Google Gemini).
 - `opencode/kelos_entrypoint.sh` — wraps the `opencode` CLI (OpenCode).
+- `copilot/kelos_entrypoint.sh` — wraps the `copilot` CLI (GitHub Copilot).
 - `cursor/kelos_entrypoint.sh` — wraps the `agent` CLI (Cursor).

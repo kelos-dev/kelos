@@ -1940,3 +1940,16 @@ func TestWorkerPoolReconciler_AssignTaskChecksWorkspaceRestrictions(t *testing.T
 		})
 	}
 }
+
+func TestWorkerPoolCopilotImage(t *testing.T) {
+	pool := newTestWorkerPool("copilot-pool", "default", 1)
+	pool.Spec.Worker.Type = "copilot"
+	r := &WorkerPoolReconciler{CopilotImage: "ghcr.io/kelos-dev/copilot:v1", CopilotImagePullPolicy: corev1.PullAlways}
+	sts, err := r.buildStatefulSet(pool, "wp-copilot-pool", "svc", &newTestWorkspace("default").Spec, nil)
+	require.NoError(t, err)
+	agent := sts.Spec.Template.Spec.Containers[0]
+	assert.Equal(t, r.CopilotImage, agent.Image)
+	assert.Equal(t, corev1.PullAlways, agent.ImagePullPolicy)
+	assert.Equal(t, "copilot", envValue(agent.Env, "KELOS_AGENT_TYPE"))
+	assertAgentProcessCommand(t, agent.Command, "/kelos/bin/kelos-worker-runner", true)
+}

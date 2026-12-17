@@ -266,6 +266,7 @@ func TestRenderChart_ImageArgs(t *testing.T) {
 		"--gemini-image=ghcr.io/kelos-dev/gemini",
 		"--opencode-image=ghcr.io/kelos-dev/opencode",
 		"--cursor-image=ghcr.io/kelos-dev/cursor",
+		"--copilot-image=ghcr.io/kelos-dev/copilot",
 		"--spawner-image=ghcr.io/kelos-dev/kelos-spawner",
 		"--worker-runner-image=ghcr.io/kelos-dev/kelos-worker-runner",
 		"--session-runtime-image=ghcr.io/kelos-dev/kelos-session-runtime",

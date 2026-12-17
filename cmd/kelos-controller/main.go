@@ -107,6 +107,8 @@ func main() {
 	var openCodeImagePullPolicy string
 	var cursorImage string
 	var cursorImagePullPolicy string
+	var copilotImage string
+	var copilotImagePullPolicy string
 	var spawnerReplicas int
 	var ghproxyReplicas int
 	var spawnerImage string
@@ -146,6 +148,8 @@ func main() {
 	flag.StringVar(&openCodeImagePullPolicy, "opencode-image-pull-policy", "", "The image pull policy for OpenCode agent containers (e.g., Always, Never, IfNotPresent).")
 	flag.StringVar(&cursorImage, "cursor-image", controller.CursorImageRepository, "The image repository or tagged image to use for Cursor CLI agent containers.")
 	flag.StringVar(&cursorImagePullPolicy, "cursor-image-pull-policy", "", "The image pull policy for Cursor CLI agent containers (e.g., Always, Never, IfNotPresent).")
+	flag.StringVar(&copilotImage, "copilot-image", controller.CopilotImageRepository, "The image repository or tagged image to use for GitHub Copilot CLI agent containers.")
+	flag.StringVar(&copilotImagePullPolicy, "copilot-image-pull-policy", "", "The image pull policy for GitHub Copilot CLI agent containers (e.g., Always, Never, IfNotPresent).")
 	flag.IntVar(&spawnerReplicas, "spawner-replicas", controller.DefaultServiceReplicas, "Number of pods per spawner Deployment.")
 	flag.IntVar(&ghproxyReplicas, "ghproxy-replicas", controller.DefaultServiceReplicas, "Number of pods per ghproxy Deployment.")
 	flag.StringVar(&spawnerImage, "spawner-image", controller.SpawnerImageRepository, "The image repository or tagged image to use for spawner Deployments.")
@@ -192,6 +196,7 @@ func main() {
 		{name: "gemini-image", value: &geminiImage},
 		{name: "opencode-image", value: &openCodeImage},
 		{name: "cursor-image", value: &cursorImage},
+		{name: "copilot-image", value: &copilotImage},
 		{name: "spawner-image", value: &spawnerImage},
 		{name: "ghproxy-image", value: &ghProxyImage},
 		{name: "worker-runner-image", value: &workerRunnerImage},
@@ -315,6 +320,8 @@ func main() {
 	jobBuilder.OpenCodeImagePullPolicy = corev1.PullPolicy(openCodeImagePullPolicy)
 	jobBuilder.CursorImage = cursorImage
 	jobBuilder.CursorImagePullPolicy = corev1.PullPolicy(cursorImagePullPolicy)
+	jobBuilder.CopilotImage = copilotImage
+	jobBuilder.CopilotImagePullPolicy = corev1.PullPolicy(copilotImagePullPolicy)
 	if err = (&controller.TaskReconciler{
 		Client:       mgr.GetClient(),
 		Scheme:       mgr.GetScheme(),
@@ -436,6 +443,8 @@ func main() {
 		OpenCodeImagePullPolicy:     corev1.PullPolicy(openCodeImagePullPolicy),
 		CursorImage:                 cursorImage,
 		CursorImagePullPolicy:       corev1.PullPolicy(cursorImagePullPolicy),
+		CopilotImage:                copilotImage,
+		CopilotImagePullPolicy:      corev1.PullPolicy(copilotImagePullPolicy),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "WorkerPool")
 		os.Exit(1)

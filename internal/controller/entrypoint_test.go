@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -498,5 +499,86 @@ func assertPathMissing(t *testing.T, path string) {
 		t.Fatalf("expected %s to be removed", path)
 	} else if !os.IsNotExist(err) {
 		t.Fatalf("checking %s: %v", path, err)
+	}
+}
+
+func TestCopilotEntrypoint(t *testing.T) {
+	script, err := os.ReadFile("../../copilot/kelos_entrypoint.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := strings.Replace(string(script), "/kelos/kelos-capture", "capture", 1)
+	const fakeCommands = `capture() {
+  cat
+  return "$capture_exit"
+}
+copilot() {
+  printf '%s\n' "$@" >args
+  while [ "$1" != "--usage-output-file" ]; do shift; done
+  printf '{"modelMetrics":{"test":{"usage":{"inputTokens":10,"outputTokens":2}}}}' >"$2"
+  echo '{"type":"assistant.message","data":{"content":"done"}}'
+  return "$agent_exit"
+}
+`
+	for _, tt := range []struct {
+		name, token                 string
+		setup, agent, capture, want int
+	}{
+		{name: "success", token: "test"},
+		{name: "agent failure", token: "test", agent: 7, want: 7},
+		{name: "capture failure", token: "test", capture: 8, want: 8},
+		{name: "setup failure", token: "test", setup: 9, want: 9},
+		{name: "missing Copilot token", want: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			plugins := filepath.Join(home, "plugins")
+			writeFile(t, filepath.Join(plugins, "tools", "skills", "review", "SKILL.md"), "review")
+			writeFile(t, filepath.Join(plugins, "tools", "skills", "review", "references", "guide.md"), "guide")
+			writeFile(t, filepath.Join(plugins, "tools", "agents", "reviewer.md"), "reviewer")
+			const mcp = `{"mcpServers":{"tools":{"type":"stdio","command":"test-server"}}}`
+			cmd := exec.Command("bash", "-c", fakeCommands+entry, "entrypoint", "--review this")
+			cmd.Dir = home
+			cmd.Env = []string{
+				"PATH=" + os.Getenv("PATH"),
+				"HOME=" + home,
+				"GH_TOKEN=workspace",
+				"COPILOT_GITHUB_TOKEN=" + tt.token,
+				"KELOS_MODEL=test-model",
+				"KELOS_EFFORT=high",
+				"KELOS_AGENTS_MD=be thorough",
+				"KELOS_PLUGIN_DIR=" + plugins,
+				"KELOS_MCP_SERVERS=" + mcp,
+				fmt.Sprintf(`KELOS_SETUP_COMMAND=["sh","-c","exit %d"]`, tt.setup),
+				fmt.Sprintf("agent_exit=%d", tt.agent),
+				fmt.Sprintf("capture_exit=%d", tt.capture),
+			}
+			out, err := cmd.CombinedOutput()
+			if cmd.ProcessState.ExitCode() != tt.want {
+				t.Fatalf("entrypoint exit = %d, want %d: %v\n%s", cmd.ProcessState.ExitCode(), tt.want, err, out)
+			}
+			if tt.setup != 0 || tt.token == "" {
+				assertPathMissing(t, filepath.Join(home, "args"))
+				return
+			}
+			assertFileContent(t, filepath.Join(home, ".copilot", "copilot-instructions.md"), "be thorough\n")
+			assertFileContent(t, filepath.Join(home, ".copilot", "mcp-config.json"), mcp+"\n")
+			assertFileContent(t, filepath.Join(home, ".copilot", "skills", "tools:review", "references", "guide.md"), "guide")
+			assertFileContent(t, filepath.Join(home, ".copilot", "agents", "tools:reviewer.agent.md"), "reviewer")
+			args, err := os.ReadFile(filepath.Join(home, "args"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"--allow-all\n", "--output-format\njson\n", "--prompt=--review this\n", "--model\ntest-model\n", "--reasoning-effort\nhigh\n", "--usage-output-file\n"} {
+				if !strings.Contains(string(args), want) {
+					t.Errorf("args missing %q: %s", want, args)
+				}
+			}
+			for _, want := range []string{`{"type":"assistant.message","data":{"content":"done"}}`, `{"type":"kelos.usage","usage":{"inputTokens":10,"outputTokens":2}}`} {
+				if !strings.Contains(string(out), want) {
+					t.Errorf("output missing %q: %s", want, out)
+				}
+			}
+		})
 	}
 }

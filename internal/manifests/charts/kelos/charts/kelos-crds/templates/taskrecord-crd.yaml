@@ -119,6 +119,7 @@ spec:
                 - gemini
                 - opencode
                 - cursor
+                - copilot
                 type: string
               usage:
                 description: Usage contains structured token and cost usage reported

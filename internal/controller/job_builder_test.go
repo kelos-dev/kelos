@@ -2208,6 +2208,52 @@ func TestBuildOpenCodeJob_OAuthCredentials(t *testing.T) {
 	}
 }
 
+func TestBuildCopilotJob(t *testing.T) {
+	for _, credential := range []kelos.CredentialType{kelos.CredentialTypeAPIKey, kelos.CredentialTypeOAuth} {
+		t.Run(string(credential), func(t *testing.T) {
+			task := &kelos.Task{
+				ObjectMeta: metav1.ObjectMeta{Name: "review", Namespace: "default"},
+				Spec: kelos.TaskSpec{Worker: &kelos.WorkerSpec{
+					Type:        "copilot",
+					Model:       "test-model",
+					Effort:      "high",
+					Credentials: &kelos.Credentials{Type: credential, SecretRef: &kelos.SecretReference{Name: "copilot-auth"}},
+				}},
+			}
+			ws := &kelos.WorkspaceSpec{Repo: "https://github.com/org/repo", SecretRef: &kelos.SecretReference{Name: "repo-auth"}}
+			job, err := NewJobBuilder().Build(task, ws, nil, "review")
+			if err != nil {
+				t.Fatal(err)
+			}
+			agent := job.Spec.Template.Spec.Containers[0]
+			if agent.Image != "ghcr.io/kelos-dev/copilot:latest" {
+				t.Errorf("agent image = %q", agent.Image)
+			}
+			assertAgentProcessCommand(t, agent.Command, "/kelos_entrypoint.sh", true)
+			for name, want := range map[string]string{"KELOS_AGENT_TYPE": "copilot", "KELOS_MODEL": "test-model", "KELOS_EFFORT": "high"} {
+				if got := envValue(agent.Env, name); got != want {
+					t.Errorf("%s = %q, want %q", name, got, want)
+				}
+			}
+			secrets := map[string]string{}
+			for _, env := range agent.Env {
+				if env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil {
+					ref := env.ValueFrom.SecretKeyRef
+					secrets[env.Name] = ref.Name + "/" + ref.Key
+				}
+			}
+			want := map[string]string{
+				"COPILOT_GITHUB_TOKEN": "copilot-auth/COPILOT_GITHUB_TOKEN",
+				"GH_TOKEN":             "repo-auth/GITHUB_TOKEN",
+				"GITHUB_TOKEN":         "repo-auth/GITHUB_TOKEN",
+			}
+			if !reflect.DeepEqual(secrets, want) {
+				t.Errorf("secret references = %v, want %v", secrets, want)
+			}
+		})
+	}
+}
+
 func TestBuildCursorJob_DefaultImage(t *testing.T) {
 	builder := NewJobBuilder()
 	task := &kelos.Task{
@@ -6567,7 +6613,7 @@ func TestBuildJob_ExtraContainers_AgentTypeNamesAllowed(t *testing.T) {
 	// Agent-type literals are no longer reserved: the agent container is
 	// named kelos.AgentContainerName, so these names are free for
 	// user-supplied containers.
-	for _, name := range []string{"claude-code", "codex", "gemini", "opencode", "cursor"} {
+	for _, name := range []string{"claude-code", "codex", "gemini", "opencode", "cursor", "copilot"} {
 		t.Run(name, func(t *testing.T) {
 			task := &kelos.Task{
 				ObjectMeta: metav1.ObjectMeta{

@@ -49,6 +49,9 @@ var fakeClaude string
 //go:embed fixtures/fake-opencode.js
 var fakeOpenCode string
 
+//go:embed fixtures/copilot-local.js
+var copilotLocal string
+
 //go:embed fixtures/fake-gh.sh
 var fakeGitHubCLI string
 
@@ -715,13 +718,13 @@ var _ = Describe("Session remote control", func() {
 		}, 30*time.Second, 200*time.Millisecond).Should(Succeed())
 	})
 
-	It("runs an OpenCode conversation through terminal chat", func() {
-		sessionName := "opencode-session"
+	DescribeTable("runs a conversation through terminal chat", func(provider, executable, model string, env []corev1.EnvVar) {
+		sessionName := provider + "-session"
 		configMapName := sessionName + "-provider"
 		mode := int32(0555)
 		_, err := f.Clientset.CoreV1().ConfigMaps(f.Namespace).Create(context.TODO(), &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Name: configMapName, Namespace: f.Namespace},
-			Data:       map[string]string{"opencode": fakeOpenCode},
+			Data:       map[string]string{provider: executable},
 		}, metav1.CreateOptions{})
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() {
@@ -731,13 +734,14 @@ var _ = Describe("Session remote control", func() {
 		createSession(f, &kelos.Session{
 			ObjectMeta: metav1.ObjectMeta{Name: sessionName},
 			Spec: kelos.SessionSpec{Worker: kelos.WorkerSpec{
-				Type:        "opencode",
+				Type:        provider,
+				Model:       model,
 				Credentials: &kelos.Credentials{Type: kelos.CredentialTypeNone},
 				PodOverrides: &kelos.PodOverrides{
-					Env: []corev1.EnvVar{{
+					Env: append(env, corev1.EnvVar{
 						Name:  "PATH",
 						Value: "/workspace/fake-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-					}},
+					}),
 					Volumes: []corev1.Volume{{
 						Name: "fake-provider",
 						VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
@@ -763,10 +767,13 @@ var _ = Describe("Session remote control", func() {
 		})
 
 		current := waitForSessionPhase(f, f.Namespace, sessionName, kelos.SessionPhaseReady)
-		runTerminalTurn(f.Namespace, sessionName, "hello", ContainSubstring("agent › opencode: hello"))
+		runTerminalTurn(f.Namespace, sessionName, "hello", ContainSubstring("agent › "+provider+": hello"))
 		Expect(f.KelosClientset.ApiV1alpha2().Sessions(f.Namespace).Delete(context.TODO(), sessionName, metav1.DeleteOptions{})).To(Succeed())
 		waitForPodDeletion(f, f.Namespace, current.Status.PodName)
-	})
+	},
+		Entry("OpenCode", "opencode", fakeOpenCode, "", []corev1.EnvVar{}),
+		Entry("GitHub Copilot", "copilot", copilotLocal, "testmodel", []corev1.EnvVar{{Name: "COPILOT_GITHUB_TOKEN", Value: "test-token"}}),
+	)
 
 	It("publishes and clears workspace status", func() {
 		const branch = "agent/session-status"

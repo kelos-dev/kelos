@@ -88,7 +88,7 @@ type SessionPullRequest struct {
 
 // SessionSpec defines the desired state of a Session.
 //
-// +kubebuilder:validation:XValidation:rule="has(self.worker.type) && self.worker.type in ['claude-code', 'codex', 'opencode']",message="worker.type must be claude-code, codex, or opencode"
+// +kubebuilder:validation:XValidation:rule="has(self.worker.type) && self.worker.type in ['claude-code', 'codex', 'opencode', 'copilot']",message="worker.type must be claude-code, codex, opencode, or copilot"
 // +kubebuilder:validation:XValidation:rule="!has(self.initialBranch) || size(self.initialBranch) == 0 || has(self.worker.workspaceRef)",message="worker.workspaceRef is required when initialBranch is set"
 type SessionSpec struct {
 	// Worker defines the agent and execution environment for this Session.
@@ -98,7 +98,7 @@ type SessionSpec struct {
 	// conversations, including subsessions. Defaults to false. Generating suggestions
 	// uses additional model requests. Codex and OpenCode apply changes to subsequent requests.
 	// Claude Code resumes its agent processes in the same Pod with the updated setting
-	// once the Session and its subsessions are idle.
+	// once the Session and its subsessions are idle. Copilot ignores this setting.
 	// +optional
 	// +kubebuilder:default=false
 	PromptSuggestions *bool `json:"promptSuggestions,omitempty"`

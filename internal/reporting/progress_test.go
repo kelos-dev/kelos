@@ -189,3 +189,24 @@ func TestExtractLatestAssistantText_CursorFallsBackToClaude(t *testing.T) {
 		t.Errorf("cursor should use claude parser, got %q", got)
 	}
 }
+
+func TestCopilotProgress(t *testing.T) {
+	const logs = `{"type":"assistant.message","data":{"content":"Inspecting the files."}}
+{"type":"assistant.message","data":{"content":""}}
+{"type":"tool.execution_start","data":{"toolName":"view","toolTitle":"Viewing file"}}
+`
+	if got := ExtractLatestAssistantText(strings.NewReader(logs), "copilot"); got != "Inspecting the files." {
+		t.Errorf("text = %q", got)
+	}
+	if got := ExtractActivity(strings.NewReader(logs), "copilot"); got != "Viewing file..." {
+		t.Errorf("activity = %q", got)
+	}
+	longTitle := strings.Repeat("界", 50)
+	longLog := `{"type":"tool.execution_start","data":{"toolTitle":"` + longTitle + `extra"}}`
+	if got := ExtractActivity(strings.NewReader(longLog), "copilot"); got != longTitle+"..." {
+		t.Errorf("truncated activity = %q", got)
+	}
+	if got := ExtractActivity(strings.NewReader(logs+`{"type":"tool.execution_complete"}`), "copilot"); got != "" {
+		t.Errorf("activity after tool completion = %q", got)
+	}
+}

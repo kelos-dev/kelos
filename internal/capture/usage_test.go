@@ -142,6 +142,22 @@ func TestStreamUsage(t *testing.T) {
 			},
 		},
 		{
+			name:      "copilot captures the final message and sums model usage",
+			agentType: "copilot",
+			content: `{"type":"assistant.message","data":{"content":"Looking into this."}}
+{"type":"assistant.message_delta","data":{"deltaContent":"do"}}
+{"type":"assistant.message","data":{"content":"done","outputTokens":4}}
+{"type":"result","exitCode":0,"usage":{"premiumRequests":1}}
+{"type":"kelos.usage","usage":{"inputTokens":100,"outputTokens":10}}
+{"type":"kelos.usage","usage":{"inputTokens":40,"outputTokens":4}}
+`,
+			want: map[string]string{
+				"input-tokens":  "140",
+				"output-tokens": "14",
+				"response":      "ZG9uZQ==",
+			},
+		},
+		{
 			name:      "cursor result with camelCase usage",
 			agentType: "cursor",
 			content: `{"type":"thinking","subtype":"delta","text":"working..."}

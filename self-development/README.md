@@ -54,6 +54,26 @@ repository before retaining, replacing, or closing it. Assigned issues and PRs
 are treated as ongoing human or agent work and are not updated by autonomous
 discovery jobs.
 
+## Session cluster access
+
+`cs` and all SessionSpawners in this directory and its subdirectories use the
+`kelos-session-admin` ServiceAccount. Any code running in these Sessions can
+read Secrets and change access controls across the cluster. Review PR branches
+before running them in a Session. Tasks and TaskSpawners use separate accounts.
+
+The dev deployment runs [apply-session-admin.sh](apply-session-admin.sh)
+before applying the spawners. For manual setup, run it once on the intended
+dev cluster with the namespace where you will create Sessions.
+
+```bash
+self-development/apply-session-admin.sh default
+```
+
+The script binds the `cluster-admin` ClusterRole to the ServiceAccount in the
+specified namespace. Running it again with a different namespace on the same
+cluster switches the binding to that namespace's account. Existing Sessions
+keep their configured ServiceAccounts.
+
 ## Agora mailboxes
 
 Deploy [Aloop dev](https://github.com/kelos-dev/aloop/blob/main/examples/personal/deploy/README.md#agora-in-dev)
@@ -417,7 +437,8 @@ Workspace, credentials Secret, effort, Git identity, and AgentConfigs as
 `kelos-workers`. It does not use the worker's resource requests and limits,
 allowing namespace resource defaults to apply.
 
-The Session requires the [Agora setup](#agora-mailboxes), `base-agent`, `kelos-session-agent`
+The Session requires [cluster access](#session-cluster-access), the
+[Agora setup](#agora-mailboxes), `base-agent`, `kelos-session-agent`
 Workspace, `personal-github-token` Secret, and `kelos-credentials` Secret
 described below. Its `10Gi` workspace persists across Pod replacement and is
 deleted with the Session.

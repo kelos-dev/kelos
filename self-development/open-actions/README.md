@@ -62,7 +62,8 @@ meta-maintenance spawners (`open-actions-config-update`,
 > builds its own controller and runner images in-repo; there are no
 > coding-agent Dockerfiles to bump).
 
-Apply the shared Workspaces and Session resources first, then the whole
+Set up [Session cluster access](../README.md#session-cluster-access) in the
+deployment namespace. Apply the shared resources, then the whole
 directory. The directory includes `agentconfig.yaml`, which defines the
 `open-actions-dev-agent` role instructions referenced by the triage and
 squash-commits spawners:

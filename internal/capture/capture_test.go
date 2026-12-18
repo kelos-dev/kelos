@@ -282,6 +282,7 @@ func TestCaptureOutputsUpstreamRepoNoPRs(t *testing.T) {
 func TestRunClaudeCodeResultStatus(t *testing.T) {
 	tests := []struct {
 		name       string
+		detection  string
 		input      string
 		wantCode   int
 		wantStderr string
@@ -293,15 +294,17 @@ func TestRunClaudeCodeResultStatus(t *testing.T) {
 		unwantOutputs []string
 	}{
 		{
-			name:          "completed result",
-			input:         `{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","terminal_reason":"completed","total_cost_usd":0.01}` + "\n",
+			name:          "short completed result after many turns",
+			wantOutputs:   []string{"response: T1BTLTEyMzQ=\n"},
+			input:         `{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","terminal_reason":"completed","num_turns":41,"result":"OPS-1234","total_cost_usd":0.01}` + "\n",
 			wantCode:      0,
 			wantStderr:    "",
 			unwantOutputs: []string{"degenerate: "},
 		},
 		{
-			name:          "incomplete result",
-			input:         `{"type":"result","subtype":"success","is_error":false,"stop_reason":"tool_use","result":"Starting the next tool","total_cost_usd":0.01}` + "\n",
+			name:          "incomplete result with detection enabled",
+			detection:     "true",
+			input:         `{"type":"result","subtype":"success","is_error":false,"stop_reason":"tool_use","num_turns":41,"result":"Starting the next tool","total_cost_usd":0.01}` + "\n",
 			wantCode:      1,
 			wantStderr:    "kelos-capture: Claude Code run incomplete (stop_reason=tool_use)\n",
 			unwantOutputs: []string{"degenerate: "},
@@ -310,7 +313,8 @@ func TestRunClaudeCodeResultStatus(t *testing.T) {
 			// The degenerate marker and the response are both emitted
 			// on the failing attempt so downstream consumers can tell
 			// this failure apart from any other.
-			name:        "degenerate result",
+			name:        "degenerate result with detection enabled",
+			detection:   "true",
 			input:       `{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","terminal_reason":"completed","num_turns":41,"result":"` + garbledResultJSON + `","total_cost_usd":0.01}` + "\n",
 			wantCode:    1,
 			wantStderr:  "kelos-capture: Claude Code returned a degenerate final message (degenerate_output=turns=41,chars=44)\n",
@@ -325,7 +329,7 @@ func TestRunClaudeCodeResultStatus(t *testing.T) {
 				"git rev-parse --is-inside-work-tree": {err: fmt.Errorf("not a git repo")},
 			}}
 			var stdout, stderr bytes.Buffer
-			gotCode := run("claude-code", strings.NewReader(tt.input), &stdout, &stderr, commandRunner)
+			gotCode := run("claude-code", tt.detection, strings.NewReader(tt.input), &stdout, &stderr, commandRunner)
 			if gotCode != tt.wantCode {
 				t.Fatalf("run() exit code = %d, want %d", gotCode, tt.wantCode)
 			}
@@ -360,4 +364,12 @@ func TestMain(m *testing.M) {
 	os.Unsetenv("KELOS_AGENT_TYPE")
 	os.Unsetenv("KELOS_UPSTREAM_REPO")
 	os.Exit(m.Run())
+}
+
+func TestRunInvalidDetectionSetting(t *testing.T) {
+	var stderr bytes.Buffer
+	code := run("claude-code", "sometimes", strings.NewReader(""), &bytes.Buffer{}, &stderr, mockRunner{})
+	if code != 1 || !strings.Contains(stderr.String(), detectDegenerateOutputEnv) {
+		t.Fatalf("run() returned %d, stderr = %q", code, stderr.String())
+	}
 }

@@ -18,3 +18,8 @@ spec:
     ## Standards
     - Do not create duplicate issues — check existing issues first with `gh issue list`
     - Keep changes minimal and focused
+
+    ## Project Conventions
+    - In a `Tool.Run` implementation, return `aloop.ToolError` for a failure the worker can act on, such as a request the external API rejects, an expired or revoked authorization, or a referenced item that is missing or cannot be parsed. Any other error aborts the run and leaves the signals or chat question pending, so the same failure repeats on every wake or poll and holds up later work.
+    - When a change makes a passage in `README.md`, `docs/`, or a doc comment false or incomplete, such as a description of what the inbox database stores or how to run the tests, update that passage in the same PR.
+    - Check each claim and example that you add or rewrite in `README.md`, `docs/`, or a doc comment against the code. Limit a claim to the cases where it holds, name every path that triggers the behavior it describes, and state any constraint a caller must respect, such as a context that ends with the HTTP request. Examples must work when a reader follows them as written.

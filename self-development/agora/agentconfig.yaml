@@ -37,3 +37,7 @@ spec:
       breaking change.
     - When changing one of these public contracts, update the matching
       `README.md`, `examples/`, or `skills/` documentation in the same PR.
+    - Name the handle, message, conversation, or delivery ID in errors and
+      logs about a specific mailbox entry, for example
+      `fmt.Errorf("delivery %s acknowledgement failed: %w", id, err)` or a
+      `delivery_id` log field, so operators can tell which entry failed.

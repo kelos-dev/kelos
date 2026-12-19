@@ -357,7 +357,7 @@ func TestDevelopmentSessionSpawnerTemplates(t *testing.T) {
 			if sessionSpawner.Spec.SessionTemplate.VolumeClaimTemplate == nil {
 				t.Fatalf("%s sessionTemplate.volumeClaimTemplate is nil", tt.file)
 			}
-			assertAgoraEnrollment(t, sessionSpawner.Spec.SessionTemplate.Worker.PodOverrides)
+			assertDevelopmentSessionPodOverrides(t, sessionSpawner.Spec.SessionTemplate.Worker.PodOverrides)
 			claim := sessionSpawner.Spec.SessionTemplate.VolumeClaimTemplate
 			if !reflect.DeepEqual(claim.AccessModes, []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}) {
 				t.Fatalf("%s volumeClaimTemplate.accessModes = %v, want [ReadWriteOnce]", tt.file, claim.AccessModes)
@@ -1053,7 +1053,7 @@ func TestInteractiveDevelopmentSessionWorker(t *testing.T) {
 	if err := sigyaml.Unmarshal(data[start:start+end], &session); err != nil {
 		t.Fatalf("decoding embedded Session from %s: %v", path, err)
 	}
-	assertAgoraEnrollment(t, session.Spec.Worker.PodOverrides)
+	assertDevelopmentSessionPodOverrides(t, session.Spec.Worker.PodOverrides)
 	wantAgentConfigs := []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}}
 	if !reflect.DeepEqual(session.Spec.Worker.AgentConfigRefs, wantAgentConfigs) {
 		t.Fatalf("interactive Session agentConfigRefs = %v, want %v", session.Spec.Worker.AgentConfigRefs, wantAgentConfigs)
@@ -1790,10 +1790,13 @@ func TestSelfDevelopmentSessionWorkspaceSetup(t *testing.T) {
 	}
 }
 
-func assertAgoraEnrollment(t *testing.T, overrides *kelos.PodOverrides) {
+func assertDevelopmentSessionPodOverrides(t *testing.T, overrides *kelos.PodOverrides) {
 	t.Helper()
 	if overrides == nil {
-		t.Fatal("Session needs pod overrides for Agora enrollment")
+		t.Fatal("Session needs pod overrides")
+	}
+	if overrides.ServiceAccountName != "kelos-session-admin" {
+		t.Errorf("Session serviceAccountName = %q, want kelos-session-admin", overrides.ServiceAccountName)
 	}
 	security := overrides.PodSecurityContext
 	if security == nil || security.FSGroupChangePolicy == nil || *security.FSGroupChangePolicy != corev1.FSGroupChangeOnRootMismatch {

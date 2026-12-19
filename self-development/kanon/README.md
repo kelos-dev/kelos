@@ -56,7 +56,8 @@ maintain (`self-development/kanon/*`) live in *this* repository, so they use the
 > Kubernetes CRDs/API surface to review) and `kelos-image-update` (Kanon has no
 > coding-agent Dockerfiles to bump).
 
-Apply the shared Workspaces and Session resources first, then the whole
+Set up [Session cluster access](../README.md#session-cluster-access) in the
+deployment namespace. Apply the shared resources, then the whole
 directory. The directory includes `agentconfig.yaml`, which defines the
 `kanon-dev-agent` role instructions referenced by the triage and
 squash-commits spawners:

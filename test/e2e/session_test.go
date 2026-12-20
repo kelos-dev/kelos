@@ -60,6 +60,25 @@ var portForwardAddressPattern = regexp.MustCompile(`Forwarding from 127\.0\.0\.1
 var _ = Describe("Session remote control", func() {
 	f := framework.NewFramework("session-control")
 
+	It("completes foreground deletion of a suspended Session", func() {
+		session := createSession(f, &kelos.Session{
+			ObjectMeta: metav1.ObjectMeta{Name: "foreground-delete"},
+			Spec: kelos.SessionSpec{
+				Suspend: ptr.To(true),
+				Worker: kelos.WorkerSpec{
+					Type:        "codex",
+					Credentials: &kelos.Credentials{Type: kelos.CredentialTypeNone},
+				},
+			},
+		})
+		waitForSessionPhase(f, f.Namespace, session.Name, kelos.SessionPhaseSuspended)
+
+		Expect(f.KelosClientset.ApiV1alpha2().Sessions(f.Namespace).Delete(context.TODO(), session.Name, metav1.DeleteOptions{
+			PropagationPolicy: ptr.To(metav1.DeletePropagationForeground),
+		})).To(Succeed())
+		waitForSessionDeletion(f, f.Namespace, session.Name)
+	})
+
 	It("shares one provider session across clients and resets its workspace", func() {
 		token := os.Getenv(sessionWebTokenEnv)
 		if token == "" {
@@ -1184,7 +1203,7 @@ func waitForSessionDeletion(f *framework.Framework, namespace, name string) {
 	Eventually(func() bool {
 		_, err := f.KelosClientset.ApiV1alpha2().Sessions(namespace).Get(context.TODO(), name, metav1.GetOptions{})
 		return apierrors.IsNotFound(err)
-	}, 3*time.Minute, time.Second).Should(BeTrue(), "Session %s/%s was not reaped for idleness", namespace, name)
+	}, 3*time.Minute, time.Second).Should(BeTrue(), "Session %s/%s was not deleted", namespace, name)
 }
 
 func waitForSessionWorkspaceStatus(f *framework.Framework, namespace, name, branch string, pullRequest *kelos.SessionPullRequest) {

@@ -29,7 +29,7 @@ RUN ARCH=$(dpkg --print-architecture) \
 
 ENV PATH="/usr/local/go/bin:${PATH}"
 
-ARG COPILOT_CLI_VERSION=1.0.127
+ARG COPILOT_CLI_VERSION=1.0.129
 RUN npm install -g @github/copilot@${COPILOT_CLI_VERSION}
 
 COPY copilot/kelos_entrypoint.sh /kelos_entrypoint.sh

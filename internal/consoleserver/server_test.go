@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -2350,6 +2351,85 @@ func TestNormalizeSessionDisplayName(t *testing.T) {
 				t.Fatalf("normalizeSessionDisplayName(%q) = %q, want %q", test.value, got, test.want)
 			}
 		})
+	}
+}
+
+func TestUpdateSessionNotifications(t *testing.T) {
+	server := testServer(t)
+	session := completionSession()
+	session.Annotations[completionReadAnnotation(httptest.NewRequest(http.MethodGet, "/", nil))] = "journal/1"
+	session.Labels = map[string]string{"team": "platform"}
+	if err := server.client.Create(t.Context(), session); err != nil {
+		t.Fatal(err)
+	}
+	for _, muted := range []bool{true, false} {
+		body := fmt.Sprintf(`{"uid":"uid-1","alertsMuted":%t}`, muted)
+		request := httptest.NewRequest(http.MethodPatch, "/api/sessions/team-a/chat/notifications", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer secret-token")
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("Response = %d %s", response.Code, response.Body.String())
+		}
+		var summary sessionSummary
+		if err := json.Unmarshal(response.Body.Bytes(), &summary); err != nil {
+			t.Fatal(err)
+		}
+		if summary.UID != "uid-1" || summary.AlertsMuted != muted || summary.ReadNotificationID != "journal/1" {
+			t.Fatalf("Summary for alertsMuted=%t = %#v", muted, summary)
+		}
+		var stored kelos.Session
+		if err := server.client.Get(t.Context(), client.ObjectKeyFromObject(session), &stored); err != nil {
+			t.Fatal(err)
+		}
+		want := maps.Clone(session.Annotations)
+		if muted {
+			want["kelos.dev/mute-notifications"] = "true"
+		}
+		if !maps.Equal(stored.Annotations, want) || !maps.Equal(stored.Labels, session.Labels) {
+			t.Fatalf("Metadata for alertsMuted=%t = %#v", muted, stored.ObjectMeta)
+		}
+	}
+}
+
+func TestUpdateSessionNotificationsRejectsInvalidRequests(t *testing.T) {
+	server := oidcTestServer(t, reviewFunc(allowReview))
+	if err := server.client.Create(t.Context(), completionSession()); err != nil {
+		t.Fatal(err)
+	}
+	observed := &observedClient{Client: server.client}
+	server.client = observed
+	for _, test := range []struct {
+		body   string
+		status int
+	}{
+		{`{"alertsMuted":true}`, http.StatusBadRequest},
+		{`{"uid":"uid-1"}`, http.StatusBadRequest},
+		{`{"uid":"uid-1","alertsMuted":null}`, http.StatusBadRequest},
+		{`{"uid":"uid-1","alertsMuted":"true"}`, http.StatusBadRequest},
+		{`{"uid":"replaced","alertsMuted":true}`, http.StatusConflict},
+	} {
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, oidcRequest(http.MethodPatch, "/api/sessions/team-a/chat/notifications", test.body))
+		if response.Code != test.status {
+			t.Fatalf("Response for %s = %d %s", test.body, response.Code, response.Body.String())
+		}
+	}
+	if slices.Contains(observed.calls, "patch") {
+		t.Fatalf("Invalid request patched a Session: %v", observed.calls)
+	}
+}
+
+func TestUpdateSessionNotificationsConflictsWithConcurrentUpdate(t *testing.T) {
+	server := oidcTestServer(t, reviewFunc(allowReview))
+	if err := server.client.Create(t.Context(), completionSession()); err != nil {
+		t.Fatal(err)
+	}
+	server.client = completionRaceClient{Client: server.client}
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, oidcRequest(http.MethodPatch, "/api/sessions/team-a/chat/notifications", `{"uid":"uid-1","alertsMuted":true}`))
+	if response.Code != http.StatusConflict {
+		t.Fatalf("Response = %d %s", response.Code, response.Body.String())
 	}
 }
 

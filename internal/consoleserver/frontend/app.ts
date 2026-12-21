@@ -445,6 +445,8 @@ const elements = requireElements({
   sessionActionsMenu: document.querySelector('#session-actions-menu'),
   sessionActionRename: document.querySelector('#session-action-rename'),
   sessionActionSection: document.querySelector('#session-action-section'),
+  sessionActionNotifications: document.querySelector('#session-action-notifications'),
+  sessionNotificationsLabel: document.querySelector('#session-notifications-label'),
   sessionActionLifecycle: document.querySelector('#session-action-lifecycle'),
   sessionActionReset: document.querySelector('#session-action-reset'),
   sessionActionDelete: document.querySelector('#session-action-delete'),
@@ -734,6 +736,7 @@ const state = {
   displayNameSession: null as SessionSummary | null,
   sessionActionKey: '',
   sessionActionTrigger: null as HTMLElement | null,
+  notificationUpdates: new Set<string>(),
   sectionSaving: false,
   sectionAssignments: new Set<string>(),
   sectionOrders: new Map<string, string[]>(),
@@ -3730,6 +3733,17 @@ function createSessionListItem(session: SessionSummary, draggable = false) {
   const timestamp = createSessionTimestamp(session, true, 'session-item-time');
   const recency = document.createElement('span');
   recency.className = 'session-item-recency';
+  if (session.alertsMuted) {
+    const muted = document.createElement('span');
+    muted.className = 'session-notifications-muted';
+    muted.title = 'Notifications muted for everyone';
+    muted.setAttribute('role', 'img');
+    muted.setAttribute('aria-label', muted.title);
+    const bell = graphSVG('svg', {viewBox: '0 0 24 24', 'aria-hidden': 'true'});
+    bell.append(graphSVG('path', {d: 'M3 3l18 18M6.5 6.5A6 6 0 0 0 6 9c0 5-2 6-2 8h13M9 3.8A6 6 0 0 1 18 9c0 2 .3 3.5 1 5M10 20a2.5 2.5 0 0 0 4 0'}));
+    muted.append(bell);
+    recency.append(muted);
+  }
   if (timestamp) recency.append(timestamp);
   if (attentionLabel) {
     const attentionDot = document.createElement('span');
@@ -3784,14 +3798,14 @@ function createSessionListItem(session: SessionSummary, draggable = false) {
   actions.setAttribute('aria-haspopup', 'menu');
   actions.setAttribute('aria-controls', 'session-actions-menu');
   actions.setAttribute('aria-expanded', 'false');
-  actions.dataset.sessionKey = key;
+  actions.dataset.sessionKey = sessionViewKey(session);
   actions.draggable = false;
   actions.addEventListener('click', event => {
     event.stopPropagation();
     toggleSessionActionsMenu(session, actions);
   });
   item.append(actions);
-  if (state.sessionActionKey === key) state.sessionActionTrigger = actions;
+  if (state.sessionActionKey === actions.dataset.sessionKey) state.sessionActionTrigger = actions;
   const link = createPullRequestLink(session.pullRequest, 'session-item-pull-request');
   if (link) {
     item.classList.add('has-pull-request');
@@ -3804,7 +3818,7 @@ function createSessionListItem(session: SessionSummary, draggable = false) {
 }
 
 function sessionActionsTarget() {
-  return state.sessions.find(session => sessionKey(session) === state.sessionActionKey) || null;
+  return state.sessions.find(session => sessionViewKey(session) === state.sessionActionKey) || null;
 }
 
 function sessionActionButtons() {
@@ -3813,7 +3827,7 @@ function sessionActionButtons() {
 
 function restoreSessionActionFocus(session: SessionSummary, fallbackIndex: number) {
   const buttons = sessionActionButtons();
-  const target = buttons.find(button => button.dataset.sessionKey === sessionKey(session));
+  const target = buttons.find(button => button.dataset.sessionKey === sessionViewKey(session));
   const fallback = buttons[Math.min(Math.max(fallbackIndex, 0), buttons.length - 1)];
   (target || fallback || elements.newSessionButton).focus();
 }
@@ -3822,10 +3836,40 @@ async function runSessionMenuAction(event: MouseEvent, action: (session: Session
   const session = sessionActionsTarget();
   if (!session) return;
   const restoreFocus = event.detail === 0;
+  const generation = state.namespaceGeneration;
   const fallbackIndex = sessionActionButtons().indexOf(state.sessionActionTrigger as HTMLButtonElement);
   closeSessionActionsMenu();
   await action(session);
-  if (restoreFocus) restoreSessionActionFocus(session, fallbackIndex);
+  if (restoreFocus && generation === state.namespaceGeneration) restoreSessionActionFocus(session, fallbackIndex);
+}
+
+async function toggleSessionNotifications(session: SessionSummary) {
+  const key = sessionViewKey(session);
+  if (!session.uid || state.notificationUpdates.has(key)) return;
+  const generation = state.namespaceGeneration;
+  state.notificationUpdates.add(key);
+  try {
+    const updated = await api<SessionSummary>(
+      `/api/sessions/${encodeURIComponent(session.namespace)}/${encodeURIComponent(session.name)}/notifications`,
+      {method: 'PATCH', body: JSON.stringify({uid: session.uid, alertsMuted: !session.alertsMuted})},
+    );
+    if (generation !== state.namespaceGeneration) return;
+    const current = state.sessions.find(item => sessionViewKey(item) === key);
+    if (!current) return;
+    state.sessionListGeneration++;
+    current.alertsMuted = updated.alertsMuted;
+    if (state.selected && sessionViewKey(state.selected) === key) state.selected.alertsMuted = updated.alertsMuted;
+    renderSessions();
+    showToast(updated.alertsMuted ? 'Session notifications muted for everyone' : 'Session notifications unmuted for everyone');
+  } catch (error) {
+    if (generation !== state.namespaceGeneration) return;
+    showToast(errorMessage(error));
+    const status = (error as {status?: number}).status;
+    if (status === 404 || status === 409) await loadSessions({quiet: true});
+  } finally {
+    state.notificationUpdates.delete(key);
+    syncSessionActionsMenu();
+  }
 }
 
 function positionSessionActionsMenu(trigger: HTMLElement) {
@@ -3860,6 +3904,8 @@ function sessionLifecycleAction(session?: SessionSummary | null) {
 }
 
 function updateSessionActionsMenu(session: SessionSummary) {
+  elements.sessionNotificationsLabel.textContent = session.alertsMuted ? 'Unmute notifications' : 'Mute notifications';
+  elements.sessionActionNotifications.disabled = !session.uid || state.notificationUpdates.has(sessionViewKey(session));
   const action = sessionLifecycleAction(session);
   elements.sessionActionLifecycle.textContent = action === 'resume' ? 'Resume' : 'Suspend';
   elements.sessionActionReset.disabled = Boolean(session.resetting);
@@ -3868,7 +3914,7 @@ function updateSessionActionsMenu(session: SessionSummary) {
 
 function openSessionActionsMenu(session: SessionSummary, trigger: HTMLElement) {
   closeSessionActionsMenu();
-  state.sessionActionKey = sessionKey(session);
+  state.sessionActionKey = sessionViewKey(session);
   state.sessionActionTrigger = trigger;
   trigger.setAttribute('aria-expanded', 'true');
   updateSessionActionsMenu(session);
@@ -3878,7 +3924,7 @@ function openSessionActionsMenu(session: SessionSummary, trigger: HTMLElement) {
 }
 
 function toggleSessionActionsMenu(session: SessionSummary, trigger: HTMLElement) {
-  if (!elements.sessionActionsMenu.hidden && state.sessionActionKey === sessionKey(session)) {
+  if (!elements.sessionActionsMenu.hidden && state.sessionActionKey === sessionViewKey(session)) {
     closeSessionActionsMenu(true);
     return;
   }
@@ -8206,6 +8252,9 @@ elements.sessionActionRename.addEventListener('click', () => {
 elements.sessionActionSection.addEventListener('click', () => {
   const session = sessionActionsTarget();
   if (session) openSessionSectionEditor(session);
+});
+elements.sessionActionNotifications.addEventListener('click', event => {
+  void runSessionMenuAction(event, toggleSessionNotifications);
 });
 elements.sessionActionLifecycle.addEventListener('click', event => {
   void runSessionMenuAction(event, toggleSessionSuspension);

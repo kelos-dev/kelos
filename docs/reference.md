@@ -987,8 +987,13 @@ This test checks browser display; it does not test server-side Web Push delivery
 Without Web Push, keep the console open: notification delivery stops when the
 page is closed or suspended by the browser.
 
-To mute one worker Session for all users, include this metadata in its Session
-manifest at creation. Only the exact string `"true"` mutes alerts.
+In the Console, open the **…** menu on a Session row and choose
+**Mute notifications** or **Unmute notifications**. This setting applies to
+everyone for that Session. A crossed-out bell beside the timestamp marks
+muted Sessions.
+
+To mute a Session at creation, include this metadata in its manifest.
+Only the exact string `"true"` mutes alerts.
 
 ```yaml
 metadata:
@@ -997,7 +1002,8 @@ metadata:
     kelos.dev/mute-notifications: "true"
 ```
 
-For an existing Session, add the annotation to mute it or remove it to unmute it.
+The Console adds the annotation to mute a Session and removes it to unmute it.
+You can also use `kubectl`.
 
 ```sh
 kubectl annotate session review-worker kelos.dev/mute-notifications=true --overwrite
@@ -1343,6 +1349,7 @@ namespace. Named reads and actions are checked against the exact resource name.
 | Apply Session YAML | `get sessions`, `patch sessions`, and `create sessions` |
 | Mark a result read | `get sessions` and `patch sessions` |
 | Set section or display name | `get sessions` and `patch sessions` |
+| Mute or unmute Session notifications | `get sessions` and `patch sessions` |
 | Delete a Session | `delete sessions` |
 | Reset a Session | `get sessions` and `create sessions/reset` |
 | Suspend a Session | `get sessions` and `create sessions/suspend` |

@@ -97,6 +97,7 @@ class TestNode {
 global.document = {
   activeElement: null,
   createElement: tag => new TestNode(tag),
+  createElementNS: (_, tag) => new TestNode(tag),
 };
 global.window = {
   confirm: () => true,
@@ -105,7 +106,7 @@ global.window = {
   setTimeout,
 };
 
-global.sessionAttentionLabel = () => '';
+global.sessionAttentionLabel = session => session.attention || '';
 
 const application = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
 const index = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
@@ -120,6 +121,7 @@ function applicationSlice(start, end) {
 }
 
 vm.runInThisContext(applicationSlice('function errorMessage', 'function requireElements'), {filename: 'app.js'});
+vm.runInThisContext(applicationSlice('function graphSVG', 'function renderConnectedResources'), {filename: 'app.js'});
 vm.runInThisContext(applicationSlice('function sessionKey', 'function selectedSubsession'), {filename: 'app.js'});
 vm.runInThisContext(applicationSlice('function createSessionListItem', 'function sectionLabel'), {filename: 'app.js'});
 vm.runInThisContext(applicationSlice('async function requestSessionLifecycleAction', 'function createWelcome'), {filename: 'app.js'});
@@ -127,7 +129,13 @@ vm.runInThisContext(applicationSlice('function closeSessionSectionEditor', 'func
 vm.runInThisContext(applicationSlice('async function deleteSession', 'elements.resumeButton.addEventListener'), {filename: 'app.js'});
 
 global.sessionDisplayStatus = () => 'Ready';
-global.createSessionTimestamp = () => null;
+global.createSessionTimestamp = (session, compact, className) => {
+  if (!session.timestamp) return null;
+  const time = new TestNode('time');
+  time.className = className;
+  time.textContent = session.timestamp;
+  return time;
+};
 global.providerLabel = provider => provider;
 global.createPullRequestLink = () => null;
 global.configureSessionDrag = () => {};
@@ -138,16 +146,19 @@ global.selectSession = () => {};
 function resetHarness() {
   global.elements = {
     list: new TestNode('div'),
-    sessionActionsMenu: new TestNode('div', {top: 0, right: 0, bottom: 0, width: 176, height: 160}),
+    sessionActionsMenu: new TestNode('div', {top: 0, right: 0, bottom: 0, width: 204, height: 230}),
     sessionActionRename: new TestNode('button'),
     sessionActionSection: new TestNode('button'),
+    sessionActionNotifications: new TestNode('button'),
+    sessionNotificationsLabel: new TestNode('span'),
     sessionActionLifecycle: new TestNode('button'),
     sessionActionReset: new TestNode('button'),
     sectionForm: new TestNode('form'),
     sectionChoice: new TestNode('select'),
     newSessionButton: new TestNode('button'),
   };
-  elements.sessionActionsMenu.append(elements.sessionActionRename, elements.sessionActionSection, elements.sessionActionLifecycle, elements.sessionActionReset);
+  elements.sessionActionNotifications.append(elements.sessionNotificationsLabel);
+  elements.sessionActionsMenu.append(elements.sessionActionRename, elements.sessionActionSection, elements.sessionActionNotifications, elements.sessionActionLifecycle, elements.sessionActionReset);
   elements.sessionActionsMenu.hidden = true;
   document.activeElement = null;
   global.state = {
@@ -160,6 +171,7 @@ function resetHarness() {
     resumingSession: false,
     sessionActionKey: '',
     sessionActionTrigger: null,
+    notificationUpdates: new Set(),
     sectionAssignments: new Set(),
   };
 }
@@ -181,9 +193,10 @@ async function testEverySessionRowHasActionsMenu() {
   let stopped = false;
   await actions.dispatch('click', {stopPropagation: () => { stopped = true; }});
   assert.equal(stopped, true);
-  assert.equal(state.sessionActionKey, 'default/review');
+  assert.equal(state.sessionActionKey, sessionViewKey(session));
   assert.equal(elements.sessionActionsMenu.hidden, false);
   assert.equal(elements.sessionActionLifecycle.textContent, 'Suspend');
+  assert.equal(elements.sessionActionNotifications.disabled, true);
   assert.equal(actions.attributes.get('aria-expanded'), 'true');
   assert.equal(document.activeElement, elements.sessionActionRename);
 
@@ -234,12 +247,12 @@ async function testSessionRowOpensMainConversation() {
 
 function testOpenMenuSurvivesSessionRefresh() {
   resetHarness();
-  const session = {namespace: 'default', name: 'review', provider: 'codex'};
+  const session = {namespace: 'default', name: 'review', provider: 'codex', uid: 'review-1'};
   state.sessions = [session];
   const firstItem = createSessionListItem(session);
   openSessionActionsMenu(session, firstItem.children[1]);
 
-  const refreshed = {...session, displayName: 'Review CI', resetting: true, idleSuspended: true};
+  const refreshed = {...session, displayName: 'Review CI', resetting: true, idleSuspended: true, alertsMuted: true};
   state.sessions = [refreshed];
   state.sessionActionTrigger = null;
   const refreshedItem = createSessionListItem(refreshed);
@@ -249,8 +262,90 @@ function testOpenMenuSurvivesSessionRefresh() {
   assert.equal(elements.sessionActionsMenu.hidden, false);
   assert.equal(elements.sessionActionsMenu.attributes.get('aria-label'), 'Actions for Review CI');
   assert.equal(elements.sessionActionLifecycle.textContent, 'Resume');
+  assert.equal(elements.sessionNotificationsLabel.textContent, 'Unmute notifications');
   assert.equal(elements.sessionActionReset.disabled, true);
   assert.equal(refreshedActions.attributes.get('aria-expanded'), 'true');
+
+  state.sessions = [{...refreshed, uid: 'review-2'}];
+  syncSessionActionsMenu();
+  assert.equal(elements.sessionActionsMenu.hidden, true);
+}
+
+async function testSessionNotifications() {
+  resetHarness();
+  const selected = {namespace: 'team', name: 'selected', uid: '1'};
+  const worker = {namespace: 'team', name: 'worker', uid: '2', timestamp: '5m', attention: 'Completed · Unread'};
+  state.sessions = [selected, worker];
+  state.selected = selected;
+  global.renderSessions = () => elements.list.replaceChildren(...state.sessions.map(session => createSessionListItem(session)));
+  const requests = [];
+  const toasts = [];
+  global.showToast = message => toasts.push(message);
+  global.api = async (path, options) => {
+    requests.push([path, options.method, JSON.parse(options.body)]);
+    return requests.length === 1 ? {...worker, alertsMuted: true} : {namespace: 'team', name: 'worker', uid: '2'};
+  };
+  renderSessions();
+  const trigger = () => sessionActionButtons()[1];
+  openSessionActionsMenu(worker, trigger());
+  assert.equal(elements.sessionNotificationsLabel.textContent, 'Mute notifications');
+  assert.equal(elements.sessionActionNotifications.disabled, false);
+  await runSessionMenuAction({detail: 0}, toggleSessionNotifications);
+  assert.equal(document.activeElement, trigger());
+  assert.equal(state.selected, selected);
+  assert.equal(selected.alertsMuted, undefined);
+  assert.equal(state.sessionListGeneration, 1);
+  const recency = elements.list.querySelectorAll('.session-item-recency')[1];
+  const [bell, time, dot] = recency.children;
+  assert.equal(bell.className, 'session-notifications-muted');
+  assert.equal(bell.title, 'Notifications muted for everyone');
+  assert.equal(bell.attributes.get('role'), 'img');
+  assert.equal(bell.attributes.get('aria-label'), bell.title);
+  assert.equal(time.textContent, '5m');
+  assert.equal(dot.className, 'session-attention-dot');
+
+  state.selected = {...state.sessions[1]};
+  openSessionActionsMenu(state.sessions[1], trigger());
+  assert.equal(elements.sessionNotificationsLabel.textContent, 'Unmute notifications');
+  await runSessionMenuAction({detail: 1}, toggleSessionNotifications);
+  assert.equal(state.selected.alertsMuted, undefined);
+  assert.equal(elements.list.querySelectorAll('.session-notifications-muted').length, 0);
+  assert.deepEqual(requests, [
+    ['/api/sessions/team/worker/notifications', 'PATCH', {uid: '2', alertsMuted: true}],
+    ['/api/sessions/team/worker/notifications', 'PATCH', {uid: '2', alertsMuted: false}],
+  ]);
+  assert.deepEqual(toasts, ['Session notifications muted for everyone', 'Session notifications unmuted for everyone']);
+}
+
+async function testSessionNotificationErrorsAndStaleResponses() {
+  resetHarness();
+  const worker = {namespace: 'team', name: 'worker', uid: '1'};
+  state.sessions = [worker];
+  const toasts = [];
+  global.showToast = message => toasts.push(message);
+  let refreshes = 0;
+  global.loadSessions = async () => { refreshes++; };
+  global.api = async () => { throw Object.assign(new Error('Session replaced'), {status: 409}); };
+  await toggleSessionNotifications(worker);
+  assert.equal(refreshes, 1);
+  assert.equal(worker.alertsMuted, undefined);
+
+  global.api = async () => ({...worker, alertsMuted: true});
+  const pending = toggleSessionNotifications(worker);
+  openSessionActionsMenu(worker, createSessionListItem(worker).children[1]);
+  assert.equal(elements.sessionActionNotifications.disabled, true);
+  state.sessions = [{...worker, uid: '2'}];
+  await pending;
+  assert.equal(state.sessions[0].alertsMuted, undefined);
+  assert.equal(elements.sessionActionsMenu.hidden, true);
+
+  state.sessions = [worker];
+  const switched = toggleSessionNotifications(worker);
+  state.namespaceGeneration++;
+  await switched;
+  assert.equal(worker.alertsMuted, undefined);
+  assert.equal(state.sessionListGeneration, 0);
+  assert.deepEqual(toasts, ['Session replaced']);
 }
 
 async function testActionsCanTargetAnUnselectedSession() {
@@ -259,7 +354,7 @@ async function testActionsCanTargetAnUnselectedSession() {
   const target = {namespace: 'team-a', name: 'target'};
   state.sessions = [selected, target];
   state.selected = selected;
-  state.sessionActionKey = sessionKey(target);
+  state.sessionActionKey = sessionViewKey(target);
   assert.equal(sessionActionsTarget(), target);
 
   const requests = [];
@@ -303,7 +398,7 @@ async function testLifecycleActionTargetsAnUnselectedSession() {
   state.sessions = [selected, target];
   state.selected = selected;
   state.namespaceGeneration = 4;
-  state.sessionActionKey = sessionKey(target);
+  state.sessionActionKey = sessionViewKey(target);
 
   const requests = [];
   const toasts = [];
@@ -320,7 +415,7 @@ async function testLifecycleActionTargetsAnUnselectedSession() {
   global.showToast = message => { toasts.push(message); };
 
   await runSessionMenuAction({detail: 1}, toggleSessionSuspension);
-  state.sessionActionKey = sessionKey(state.sessions[1]);
+  state.sessionActionKey = sessionViewKey(state.sessions[1]);
   await runSessionMenuAction({detail: 1}, toggleSessionSuspension);
 
   assert.deepEqual(requests, [
@@ -481,7 +576,7 @@ function testSectionActionOpensTouchEditorForTargetSession() {
   const target = {namespace: 'team-a', name: 'target', provider: 'codex'};
   state.sessions = [selected, target];
   state.selected = selected;
-  state.sessionActionKey = sessionKey(target);
+  state.sessionActionKey = sessionViewKey(target);
   state.sessionActionTrigger = new TestNode('button');
   elements.sessionActionsMenu.hidden = false;
   global.selectSession = session => { state.selected = session; };
@@ -503,6 +598,8 @@ function testSectionActionOpensTouchEditorForTargetSession() {
 assert.match(index, /id="session-actions-menu" role="menu"/);
 assert.match(index, /id="session-action-rename"[^>]+role="menuitem"/);
 assert.match(index, /id="session-action-section"[^>]+role="menuitem"/);
+assert.match(index, /id="session-action-notifications"[^>]+role="menuitem" aria-labelledby="session-notifications-label" aria-describedby="session-notifications-scope"/);
+assert.match(index, /id="session-notifications-scope">For everyone in this Session</);
 assert.match(index, /id="session-action-lifecycle"[^>]+role="menuitem"/);
 assert.match(index, /id="session-action-reset"[^>]+role="menuitem"/);
 assert.match(index, /id="session-action-delete"[^>]+role="menuitem"/);
@@ -512,11 +609,14 @@ assert.match(searchStyle, /top:\s*0;/);
 assert.match(styles, /\.session-actions-menu button:focus-visible \{[^}]*outline: 2px solid var\(--accent-2\)/);
 assert.match(application, /sessionActionLifecycle\.addEventListener\('click'/);
 assert.match(application, /sessionActionSection\.addEventListener\('click'/);
+assert.match(application, /sessionActionNotifications\.addEventListener\('click'[^}]+runSessionMenuAction\(event, toggleSessionNotifications\)/);
 assert.match(application, /sessionActionsMenu\.addEventListener\('focusout'/);
 
 testEverySessionRowHasActionsMenu()
   .then(() => testSessionRowOpensMainConversation())
   .then(() => testSessionDragDoesNotCaptureActions())
+  .then(testSessionNotifications)
+  .then(testSessionNotificationErrorsAndStaleResponses)
   .then(() => {
     testOpenMenuSurvivesSessionRefresh();
     return testActionsCanTargetAnUnselectedSession();

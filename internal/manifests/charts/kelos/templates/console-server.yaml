@@ -15,6 +15,9 @@
 {{- end }}
 {{- $auth := .Values.consoleServer.auth }}
 {{- $proxyMode := or (eq $auth.mode "oidc") (eq $auth.mode "github") }}
+{{- if and $proxyMode .Values.consoleServer.messageSendersSecret }}
+{{- fail "consoleServer.messageSendersSecret requires staticToken authentication" }}
+{{- end }}
 {{- $provider := get $auth $auth.mode | default dict }}
 {{- include "kelos.console.validateAuth" . }}
 {{- $secretName := .Values.consoleServer.secretName }}
@@ -78,6 +81,9 @@ spec:
             {{- else }}
             - --bind-address=:8080
             - --token-file=/var/run/secrets/kelos-console/token
+            {{- if .Values.consoleServer.messageSendersSecret }}
+            - --message-senders-file=/var/run/secrets/kelos-message-senders/senders.json
+            {{- end }}
             {{- end }}
             {{- if .Values.consoleServer.webPush.enabled }}
             - --web-push-namespace={{ .Values.consoleServer.webPush.storageNamespace }}
@@ -110,6 +116,11 @@ spec:
                 - ALL
             readOnlyRootFilesystem: true
           volumeMounts:
+            {{- if .Values.consoleServer.messageSendersSecret }}
+            - name: message-senders
+              mountPath: /var/run/secrets/kelos-message-senders
+              readOnly: true
+            {{- end }}
             {{- if .Values.consoleServer.webPush.enabled }}
             - name: web-push-keys
               mountPath: /var/run/secrets/kelos-web-push
@@ -206,6 +217,14 @@ spec:
               memory: 128Mi
         {{- end }}
       volumes:
+        {{- with .Values.consoleServer.messageSendersSecret }}
+        - name: message-senders
+          secret:
+            secretName: {{ . | quote }}
+            items:
+              - key: senders.json
+                path: senders.json
+        {{- end }}
         {{- if .Values.consoleServer.webPush.enabled }}
         - name: web-push-keys
           secret:

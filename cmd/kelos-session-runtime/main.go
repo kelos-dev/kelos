@@ -55,7 +55,7 @@ func main() {
 		return
 	}
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "Usage: kelos-session-runtime <serve|health|client|attachment>")
+		fmt.Fprintln(os.Stderr, "Usage: kelos-session-runtime <serve|health|client|send|attachment>")
 		os.Exit(2)
 	}
 
@@ -66,6 +66,17 @@ func main() {
 		runHealth()
 	case "client":
 		runClient()
+	case "send":
+		var request sessionruntime.ClientRequest
+		if err := json.NewDecoder(os.Stdin).Decode(&request); err != nil {
+			fmt.Fprintf(os.Stderr, "Reading Session message failed: %v\n", err)
+			os.Exit(1)
+		}
+		if err := sessionruntime.SendMessage(envOrDefault("KELOS_SESSION_SOCKET", sessionruntime.DefaultSocketPath), request); err != nil {
+			fmt.Fprintf(os.Stderr, "Sending Session message failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println(request.RequestID)
 	case "attachment":
 		runAttachment()
 	default:

@@ -169,6 +169,7 @@ type ClientRequest struct {
 	HistoryCursor    string              `json:"historyCursor,omitempty"`
 	TurnID           string              `json:"turnId,omitempty"`
 	Text             string              `json:"text,omitempty"`
+	Immediate        bool                `json:"immediate,omitempty"`
 	ExpectedRevision int64               `json:"expectedRevision,omitempty"`
 	AttachmentIDs    []string            `json:"attachmentIds,omitempty"`
 	InputID          string              `json:"inputId,omitempty"`

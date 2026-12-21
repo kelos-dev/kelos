@@ -295,6 +295,7 @@ func TestOIDCEndpointAuthorization(t *testing.T) {
 		{"reset", "POST", "/api/sessions/team-a/chat/reset", "", []authorizationv1.ResourceAttributes{getSession, access("create", "sessions/reset", "team-a", "chat")}},
 		{"suspend", "POST", "/api/sessions/team-a/chat/suspend", "", []authorizationv1.ResourceAttributes{getSession, access("create", "sessions/suspend", "team-a", "chat")}},
 		{"resume", "POST", "/api/sessions/team-a/chat/resume", "", []authorizationv1.ResourceAttributes{getSession, access("create", "sessions/resume", "team-a", "chat")}},
+		{"send", "POST", "/api/sessions/team-a/chat/messages", `{"text":"hello"}`, []authorizationv1.ResourceAttributes{access("create", "sessions/messages", "team-a", "chat")}},
 		{"chat", "GET", "/api/sessions/team-a/chat/connect", "", []authorizationv1.ResourceAttributes{getSession, access("create", "sessions/connect", "team-a", "chat")}},
 		{"workspace image", "GET", "/api/sessions/team-a/chat/workspace-image?path=plot.png", "", []authorizationv1.ResourceAttributes{getSession, access("create", "sessions/connect", "team-a", "chat")}},
 		{"terminal", "GET", "/api/sessions/team-a/chat/exec", "", []authorizationv1.ResourceAttributes{getSession, access("create", "sessions/connect", "team-a", "chat")}},
@@ -458,7 +459,7 @@ func TestOIDCWebSocketsReauthorizeConnections(t *testing.T) {
 				}
 				return socket.WriteJSON(map[string]string{"type": "shell.result", "stdout": "allowed"})
 			}
-			s.terminalExecutor = func(_ *rest.Config, _ string, target *url.URL) (remotecommand.Executor, error) {
+			s.podExecutor = func(_ *rest.Config, _ string, target *url.URL) (remotecommand.Executor, error) {
 				actions.Add(1)
 				if target.Path != "/api/v1/namespaces/team-a/pods/chat-pod/exec" {
 					t.Errorf("terminal target = %s", target.Path)

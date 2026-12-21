@@ -235,7 +235,7 @@ func (p *ClaudeProvider) StartLoop(ctx context.Context, text string) error {
 
 func (p *ClaudeProvider) startMessage(ctx context.Context, input TurnInput, includeShellContext bool) error {
 	p.beginTurn(ctx)
-	err := p.writeMessage(input, includeShellContext, "")
+	err := p.writeMessage(input, includeShellContext, "", "")
 	if err != nil {
 		p.activeMu.Lock()
 		p.active = false
@@ -249,6 +249,14 @@ func (p *ClaudeProvider) startMessage(ctx context.Context, input TurnInput, incl
 }
 
 func (p *ClaudeProvider) steer(_ context.Context, input TurnInput) error {
+	return p.sendFollowUp(input, "next")
+}
+
+func (p *ClaudeProvider) steerNow(_ context.Context, input TurnInput) error {
+	return p.sendFollowUp(input, "now")
+}
+
+func (p *ClaudeProvider) sendFollowUp(input TurnInput, priority string) error {
 	p.activeMu.Lock()
 	if !p.active || p.interrupted {
 		p.activeMu.Unlock()
@@ -257,7 +265,7 @@ func (p *ClaudeProvider) steer(_ context.Context, input TurnInput) error {
 	steerID := string(uuid.NewUUID())
 	p.pendingSteerID = steerID
 	p.activeMu.Unlock()
-	err := p.writeMessage(input, true, steerID)
+	err := p.writeMessage(input, true, steerID, priority)
 	if err != nil {
 		p.activeMu.Lock()
 		if p.pendingSteerID == steerID {
@@ -268,7 +276,7 @@ func (p *ClaudeProvider) steer(_ context.Context, input TurnInput) error {
 	return err
 }
 
-func (p *ClaudeProvider) writeMessage(input TurnInput, includeShellContext bool, steerID string) error {
+func (p *ClaudeProvider) writeMessage(input TurnInput, includeShellContext bool, steerID, priority string) error {
 	p.sessionMu.Lock()
 	sessionID := p.sessionID
 	p.sessionMu.Unlock()
@@ -298,7 +306,7 @@ func (p *ClaudeProvider) writeMessage(input TurnInput, includeShellContext bool,
 	}
 	if steerID != "" {
 		message["uuid"] = steerID
-		message["priority"] = "now"
+		message["priority"] = priority
 	}
 	if err := p.write(message); err != nil {
 		return err

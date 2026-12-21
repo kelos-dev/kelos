@@ -443,6 +443,27 @@ var _ = Describe("Session remote control", func() {
 		Expect(replayed).To(ContainElement(followup.Text))
 		Expect(backgroundTasks).To(HaveValue(Equal(0)))
 
+		By("sending a literal prompt through the Console from the CLI")
+		tokenFile := filepath.Join(GinkgoT().TempDir(), "console-token")
+		Expect(os.WriteFile(tokenFile, []byte(token), 0o600)).To(Succeed())
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		send := exec.CommandContext(ctx, framework.KelosBin(), "session", "send", sessionName, "!echo hello",
+			"-n", f.Namespace, "--console-url", baseURL, "--token-file", tokenFile)
+		output, err := send.CombinedOutput()
+		Expect(err).NotTo(HaveOccurred(), "session send output: %s", output)
+		sent := waitForSessionEvent(connection, func(event sessionruntime.Event) bool {
+			return event.Type == sessionruntime.EventUserMessage
+		})
+		Expect(sent.Text).To(Equal("[Message from console]\n!echo hello"))
+		Expect(sent.SessionCommand).To(BeFalse())
+		Expect(sent.RequestID).NotTo(BeEmpty())
+		Expect(string(output)).To(ContainSubstring("accepted message " + sent.RequestID))
+		waitForSessionEvent(connection, func(event sessionruntime.Event) bool {
+			return event.Type == sessionruntime.EventAssistantDelta && strings.HasSuffix(event.Text, sent.Text)
+		})
+		waitForTurnCompletion(connection, "completed")
+
 		By("deleting the Session and its StatefulSet-backed Pod")
 		Expect(f.KelosClientset.ApiV1alpha2().Sessions(f.Namespace).Delete(context.TODO(), sessionName, metav1.DeleteOptions{})).To(Succeed())
 		waitForPodDeletion(f, f.Namespace, pod.Name)

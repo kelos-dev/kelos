@@ -91,12 +91,14 @@ type Config struct {
 	WatchNamespaces  watchscope.Namespaces
 	SecureCookie     bool
 	WebPush          *WebPushConfig
+	MessageSenders   []MessageSender
 }
 
 // Server serves the Kelos Console and its Kubernetes-backed API.
 type Server struct {
 	authMode         string
 	proxyAuth        *ProxyAuthConfig
+	messageSenders   []MessageSender
 	token            []byte
 	cookieValue      string
 	client           client.Client
@@ -109,7 +111,7 @@ type Server struct {
 	handler          http.Handler
 	upgrader         websocket.Upgrader
 	bridge           func(context.Context, *sessionSocket, string, string, func() error) error
-	terminalExecutor func(*rest.Config, string, *url.URL) (remotecommand.Executor, error)
+	podExecutor      func(*rest.Config, string, *url.URL) (remotecommand.Executor, error)
 	attachments      sessionAttachmentTransfer
 	taskLogStream    func(context.Context, *kelos.Task, int64) (io.ReadCloser, error)
 	webPush          *webPushDelivery
@@ -285,6 +287,9 @@ var consoleResourceDefinitions = []consoleResourceDefinition{
 
 // New validates config and creates the HTTP handler.
 func New(config Config) (*Server, error) {
+	if err := validateMessageSenders(config); err != nil {
+		return nil, err
+	}
 	if err := validateAuth(config); err != nil {
 		return nil, err
 	}
@@ -312,6 +317,7 @@ func New(config Config) (*Server, error) {
 	_, _ = digest.Write([]byte("kelos-console-cookie-v1"))
 	server := &Server{
 		authMode:         config.AuthMode,
+		messageSenders:   config.MessageSenders,
 		token:            []byte(config.Token),
 		cookieValue:      base64.RawURLEncoding.EncodeToString(digest.Sum(nil)),
 		client:           config.Client,
@@ -348,7 +354,7 @@ func New(config Config) (*Server, error) {
 		}
 	}
 	server.bridge = server.bridgeExec
-	server.terminalExecutor = remotecommand.NewSPDYExecutor
+	server.podExecutor = remotecommand.NewSPDYExecutor
 	server.taskLogStream = server.openTaskLogStream
 	server.handler = server.routes()
 	return server, nil
@@ -372,6 +378,7 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("GET /notifications.js", s.requireAuth(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		serveEmbedded(writer, "web/notifications.js", "text/javascript; charset=utf-8")
 	})))
+	mux.Handle("POST /api/sessions/{namespace}/{name}/messages", s.messageHandler())
 	mux.Handle("/api/", s.requireAuth(http.HandlerFunc(s.api)))
 	mux.Handle("/assets/", s.requireAuth(http.HandlerFunc(s.asset)))
 	mux.Handle("/", s.requireAuth(http.HandlerFunc(s.index)))
@@ -1841,6 +1848,19 @@ func (s *Server) readySession(writer http.ResponseWriter, request *http.Request,
 		return nil, false
 	}
 	return &session, true
+}
+
+func (s *Server) runningSession(writer http.ResponseWriter, request *http.Request, namespace, name string) (*kelos.Session, bool) {
+	session, ok := s.readySession(writer, request, namespace, name)
+	if !ok {
+		return nil, false
+	}
+	if session.DeletionTimestamp != nil || session.Annotations[sessionreset.RequestAnnotation] != "" ||
+		(session.Spec.Suspend != nil && *session.Spec.Suspend) {
+		writeError(writer, http.StatusConflict, fmt.Sprintf("Session %q is stopping", name))
+		return nil, false
+	}
+	return session, true
 }
 
 func (s *Server) connectSession(writer http.ResponseWriter, request *http.Request, namespace, name string) {

@@ -28,7 +28,7 @@ import (
 
 func main() {
 	var address string
-	var tokenFile string
+	var tokenFile, messageSendersFile string
 	var defaultNamespace string
 	var watchNamespaces watchscope.Namespaces
 	var secureCookie bool
@@ -38,6 +38,7 @@ func main() {
 	var pushPublicKeyFile, pushPrivateKeyFile string
 	flag.StringVar(&address, "bind-address", ":8080", "HTTP listen address")
 	flag.StringVar(&tokenFile, "token-file", "", "Path to the static authentication token")
+	flag.StringVar(&messageSendersFile, "message-senders-file", "", "Path to a JSON array of send-only Session credentials")
 	flag.StringVar(&authMode, "auth-mode", consoleserver.AuthModeStaticToken, "Authentication mode: staticToken, oidc or github")
 	flag.StringVar(&proxyAuth.ExternalURL, "external-url", "", "HTTPS origin of the Console")
 	flag.StringVar(&proxyAuth.UsernamePrefix, "username-prefix", "", "Prefix for authenticated user identities")
@@ -93,6 +94,18 @@ func main() {
 		DefaultNamespace: defaultNamespace,
 		WatchNamespaces:  watchNamespaces,
 		SecureCookie:     secureCookie,
+	}
+	if messageSendersFile != "" {
+		senders, err := os.ReadFile(messageSendersFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Reading message senders failed: %v\n", err)
+			os.Exit(1)
+		}
+		config.MessageSenders, err = consoleserver.ParseMessageSenders(senders)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Invalid message senders: %v\n", err)
+			os.Exit(1)
+		}
 	}
 	if pushConfig.Namespace != "" || pushConfig.Subject != "" || pushPublicKeyFile != "" || pushPrivateKeyFile != "" {
 		publicKey, publicErr := readToken(pushPublicKeyFile)

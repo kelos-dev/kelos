@@ -39,6 +39,7 @@
     "consoleServer": {
       "type": "object",
       "properties": {
+        "messageSendersSecret": { "type": "string" },
         "auth": {
           "type": "object",
           "additionalProperties": false,

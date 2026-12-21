@@ -431,10 +431,11 @@ If cleanup fails, the stopped subsession is removed from the sidebar and pending
 cleanup is retried when the Session runtime restarts.
 
 Use `kelos session connect NAME` for terminal chat. In an interactive terminal,
-press Enter to send a message, Ctrl+J to insert a newline, and Ctrl+C or Esc to
-interrupt an active turn. Ctrl+C exits the terminal client when no turn is
-active. `/quit` and `/exit` detach the terminal client without interrupting work
-that is still running. The terminal initially loads a bounded page of recent
+press Enter to send a message, Ctrl+Enter or Ctrl+S to send immediately,
+Ctrl+J to insert a newline, and Ctrl+C or Esc to interrupt an active turn.
+Ctrl+C exits the terminal client when no turn is active. `/quit` and `/exit`
+detach the terminal client without interrupting work that is still running.
+The terminal initially loads a bounded page of recent
 transcript items. Use `/history` or Page Up to load the previous page.
 Press Up to recall earlier prompts from the Session, including earlier
 connections, and Down to move forward and restore your unsent draft. In a
@@ -511,9 +512,10 @@ and are removed by Session reset or deletion. Retained messages show attachment
 names, and the web client provides authenticated previews or downloads while
 the Session is ready.
 
-Both terminal and web chat recognize `!COMMAND`, `/goal`, `/loop`, and `/queue MESSAGE` before
-ordinary messages are submitted. The web and interactive terminal composers
-identify shell, goal, and loop commands as you type and show the submit action.
+Both terminal and web chat recognize `!COMMAND`, `/goal`, `/loop`, and
+`/now MESSAGE` before submitting ordinary messages.
+The web and interactive terminal composers identify shell, goal, and loop
+commands as you type and show the submit action.
 The web composer highlights the command prefix and styles shell commands
 separately from goals and loops. It labels the submit button; touch clients use
 this button and reserve Return for a new line. Both composers explain incomplete
@@ -637,15 +639,25 @@ Duration labels are also omitted from turns
 interrupted by runtime recovery. Both clients use the same event stream and
 provider conversation. Both clients can stream agent and tool activity, answer
 user-input requests, and interrupt active work without ending the provider
-conversation. During an active agent turn, sending a message steers the provider.
-Codex can interrupt its current model response. Claude Code receives a user message
-with immediate priority. Copilot adds the message to the running turn or asks
-Kelos to queue it when the turn has ended. For OpenCode, Kelos queues the follow-up, asks OpenCode
-to abort the active turn, then runs the pending message in the same conversation.
-Kelos queues the message if the Codex or Claude Code turn has already ended,
-Claude Code is being interrupted, or Codex reports a non-steerable turn. To save a follow-up for the next turn, send `/queue MESSAGE`. Messages submitted during
-a workspace shell command also use the queue. Queued messages are combined
-into one pending message that runs next. In the web client, use **Edit** to revise its
+conversation.
+
+During an active agent turn, **Enter** (or the web send button) delivers a
+follow-up through the agent's native input mechanism. Claude Code receives it
+with `next` priority so running tools can finish. Codex can interrupt its
+current model response. OpenCode receives the prompt in the same session
+without an abort. Copilot adds it to the running turn. If the turn has ended
+or the provider reports it cannot accept the follow-up, Kelos queues it.
+
+Use **Ctrl+Enter** or `/now MESSAGE` to send a message immediately. Claude Code
+receives it with `now` priority. For Codex, OpenCode, and Copilot, Kelos saves
+the message, interrupts active work, then starts the pending turn. Use
+`/now MESSAGE` if your terminal sends Ctrl+Enter as plain Enter.
+
+Messages sent during a workspace shell command wait until the command
+finishes, even with Ctrl+Enter.
+Kelos combines queued messages into one pending message that runs next.
+This includes immediate messages saved before an interruption.
+In the web client, use **Edit** to revise its
 text before it starts or **Remove** to discard it; existing attachments remain
 on the message when it is edited. In the terminal UI, press **Alt+Up** on an empty
 composer to edit the pending message. Submitting the edit with no text removes
@@ -1197,6 +1209,63 @@ applies one `kelos.dev/v1alpha2` Session manifest in the active namespace. The
 manifest may include labels, annotations, `initialBranch`, `initialPrompt`, the complete
 `WorkerSpec`, and an optional persistent volume claim.
 
+### Sending messages between agents
+
+Agent-to-agent messaging and `kelos session send` require a Console configured
+with `consoleServer.auth.mode: staticToken`. The command sends text to the main
+conversation of a ready Session. For example, an agent with a sender token for
+`team-a/reviewer` can run
+
+```bash
+kelos session send reviewer "Ready for review" -n team-a \
+  --console-url https://console.example.com --token-file /run/secrets/reviewer-token
+```
+
+The default follows **Enter**. Add `--immediate` for **Ctrl+Enter** behavior.
+The equivalent HTTP request is
+
+```http
+POST /api/sessions/team-a/reviewer/messages HTTP/1.1
+Host: console.example.com
+Authorization: Bearer <sender-token>
+Content-Type: application/json
+
+{"text":"Ready for review","immediate":false}
+```
+
+`text` is required. `immediate` defaults to `false`. The Console prefixes the
+text with the authenticated sender, for example `[Message from agent:builder]`.
+Kelos treats shell and slash commands in the message as literal prompt text.
+Grant access only to trusted senders. Their prompts can influence the receiving
+agent's tool use and immediate messages can interrupt its work.
+
+A `202 Accepted` response such as `{"requestId":"…","status":"accepted"}` confirms
+the runtime accepted the message. The agent may still be working. The endpoint
+returns no history or agent output. It does not wake a suspended Session.
+A timeout or lost acknowledgement can leave delivery uncertain. Retrying can
+submit the message twice.
+
+In static-token mode, set `consoleServer.messageSendersSecret` to the name of
+a Secret in the Helm release namespace. Store a nonempty JSON array under
+the key `senders.json`, with one entry per token.
+
+```json
+[{"name":"builder","token":"<unique-random-token>","namespace":"team-a","session":"reviewer"}]
+```
+
+Use a distinct long random token for each destination grant. Mount only the
+corresponding token value in the sending agent. Keep the full list and the
+shared Console token private. Each sender token can only post messages to the
+specified namespace and Session name, including a Session recreated under that
+name. Restart the Console server after rotating the Secret. Use HTTPS when
+sending credentials over the network.
+
+In OIDC and GitHub modes, the endpoint requires a signed-in browser session
+and an `Origin` header matching the configured Console origin. The signed-in
+user needs `create` on `sessions/messages`. A Role can limit this permission
+to specific Session names with `resourceNames`. The endpoint requires no
+`get sessions` or `sessions/connect` permission. These modes reject sender tokens.
+
 ### Console authentication and authorization
 
 The Console chart supports `consoleServer.auth.mode: staticToken` (default),
@@ -1254,6 +1323,7 @@ namespace. Named reads and actions are checked against the exact resource name.
 | Reset a Session | `get sessions` and `create sessions/reset` |
 | Suspend a Session | `get sessions` and `create sessions/suspend` |
 | Resume a Session | `get sessions` and `create sessions/resume` |
+| Send a message | `create sessions/messages` |
 | Chat, terminal connection, or workspace image preview | `get sessions` and `create sessions/connect` |
 | Upload an attachment | `get sessions` and `create sessions/attachments` |
 | Download an attachment | `get sessions` and `get sessions/attachments` |
@@ -2403,6 +2473,7 @@ The `kelos` CLI lets you manage the full lifecycle without writing YAML.
 |---------|-------------|
 | `kelos run` | Create and run a new Task |
 | `kelos run --from taskspawner/<name>` | Run a standalone Task from a TaskSpawner template |
+| `kelos session send NAME MESSAGE --console-url URL --token-file PATH [--immediate]` | [Send a message to a ready Session in static-token mode](#sending-messages-between-agents) |
 | `kelos session connect NAME` | Continue a ready Session through terminal chat, resuming it first when it was suspended by its idle policy |
 | `kelos session reset NAME` | Permanently clear a Session workspace and start a fresh conversation |
 | `kelos create workspace` | Create a Workspace resource |

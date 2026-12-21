@@ -2,6 +2,7 @@ package sessionruntime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -49,4 +50,30 @@ func RunJSONClient(ctx context.Context, socketPath string) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+const messageSendTimeout = 30 * time.Second
+
+// SendMessage waits for the resident runtime to accept a single literal prompt.
+func SendMessage(socketPath string, request ClientRequest) error {
+	conn, err := net.DialTimeout("unix", socketPath, time.Second)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(messageSendTimeout)); err != nil {
+		return err
+	}
+	request.Type = "message.send"
+	if err := json.NewEncoder(conn).Encode(request); err != nil {
+		return err
+	}
+	var receipt Event
+	if err := json.NewDecoder(conn).Decode(&receipt); err != nil {
+		return err
+	}
+	if receipt.Type != EventRequestAccepted || receipt.RequestID != request.RequestID {
+		return errors.New("Session did not acknowledge the message")
+	}
+	return nil
 }

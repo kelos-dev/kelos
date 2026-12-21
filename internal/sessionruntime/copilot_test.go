@@ -41,6 +41,7 @@ lines.on('line', line => {
     assert.equal(params.sessionId, sessionId);
     promptID = id;
     if (params.prompt[0].text === 'wait') return;
+    if (params.prompt[0].text === 'resume') return send({id, result:{stopReason:'end_turn'}});
     if (params.prompt[0].text === 'fail') return send({id, error:{code:-1, message:'prompt failed'}});
     assert.match(params.prompt[0].text, /<user_shell_command>.*pwd.*\/workspace/s);
     assert.match(params.prompt[1].text, /inspect.*\/files\/info.txt/s);
@@ -173,6 +174,38 @@ func TestCopilotSteeringAndInterrupt(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("missing failure event")
 	}
+}
+
+func TestCopilotSessionFollowUps(t *testing.T) {
+	p := startTestCopilot(t, copilotTestConfig(t), nil)
+	journal := NewJournal()
+	defer journal.Close()
+	server := NewServer(Config{AgentType: "copilot"}, journal, p)
+	server.readWorkspaceDiff = func(context.Context, string) string { return "" }
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); server.runTurns(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	if err := server.submitClientMessage(ctx, ClientRequest{Text: "wait"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForSessionEvent(t, journal, func(e Event) bool { return e.Type == EventTurnStarted })
+	if err := server.submitClientMessage(ctx, ClientRequest{Text: "redirect"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForSessionEvent(t, journal, func(e Event) bool {
+		return e.Type == EventUserSteer && e.TurnID == "turn-1" && e.Text == "redirect"
+	})
+	if err := server.submitClientMessage(ctx, ClientRequest{Text: "resume", Immediate: true}); err != nil {
+		t.Fatal(err)
+	}
+	waitForSessionEvent(t, journal, func(e Event) bool {
+		return e.Type == EventTurnCompleted && e.TurnID == "turn-1" && e.Status == "interrupted"
+	})
+	waitForSessionEvent(t, journal, func(e Event) bool {
+		return e.Type == EventTurnCompleted && e.TurnID == "turn-2" && e.Status == "completed"
+	})
 }
 
 func TestCopilotRejectsMissingConversation(t *testing.T) {

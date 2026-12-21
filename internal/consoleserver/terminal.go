@@ -15,20 +15,14 @@ import (
 	executil "k8s.io/utils/exec"
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
-	"github.com/kelos-dev/kelos/internal/sessionreset"
 )
 
 func (s *Server) execSession(writer http.ResponseWriter, request *http.Request, namespace, name string) {
 	if !s.requireAccess(writer, request, access("get", "sessions", namespace, name), access("create", "sessions/connect", namespace, name)) {
 		return
 	}
-	session, ok := s.readySession(writer, request, namespace, name)
+	session, ok := s.runningSession(writer, request, namespace, name)
 	if !ok {
-		return
-	}
-	if session.DeletionTimestamp != nil || session.Annotations[sessionreset.RequestAnnotation] != "" ||
-		(session.Spec.Suspend != nil && *session.Spec.Suspend) {
-		writeError(writer, http.StatusConflict, fmt.Sprintf("Session %q is stopping", name))
 		return
 	}
 	execRequest := s.clientset.CoreV1().RESTClient().Post().
@@ -40,7 +34,7 @@ func (s *Server) execSession(writer http.ResponseWriter, request *http.Request, 
 		Stdout:    true,
 		TTY:       true,
 	}, clientgoscheme.ParameterCodec)
-	executor, err := s.terminalExecutor(s.restConfig, http.MethodPost, execRequest.URL())
+	executor, err := s.podExecutor(s.restConfig, http.MethodPost, execRequest.URL())
 	if err != nil {
 		writeError(writer, http.StatusBadGateway, fmt.Sprintf("opening terminal for Session %q: %v", name, err))
 		return

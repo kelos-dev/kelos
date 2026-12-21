@@ -1744,7 +1744,7 @@ func TestSessionComposerKeepsDraftsPerSession(t *testing.T) {
 		"draft clear key":         `state.promptDrafts.delete(conversationDraftKey(session))`,
 		"Session selection save":  "function selectSession(session, resumeIdle = false, { updateLocation = true, subsessionID } = {}) {\n        savePromptDraft(state.selected);",
 		"Session draft restore":   `state.promptDrafts.get(conversationDraftKey(session))`,
-		"prompt submission clear": "state.socket.send(JSON.stringify({ type: 'message', text, attachmentIds: attachments.map(attachment => attachment.id) }));\n            clearPromptDraft(session);",
+		"prompt submission clear": "state.socket.send(JSON.stringify({ type: 'message', text, immediate: immediate || undefined, attachmentIds: attachments.map(attachment => attachment.id) }));\n            clearPromptDraft(session);",
 		"Session deletion clear":  "{ method: 'DELETE' });\n            discardSessionView(session);\n            clearPromptDraft(session);\n            clearAttachmentDraft(session);",
 		"composer input save":     "elements.input.addEventListener('input', () => {\n        savePromptDraft(state.selected);",
 	} {
@@ -1783,7 +1783,7 @@ func TestSessionComposerAllowsMultilinePromptsOnTouchDevices(t *testing.T) {
 		"touch composer hint":     "`Tap ${actionSymbol} to ${action} · Return for a new line · !COMMAND · /goal · /loop`",
 		"desktop composer hint":   "`Enter to ${action} · Shift+Enter for a new line · !COMMAND · /goal · /loop`",
 		"disabled interrupt hint": "`Click ${actionSymbol} to interrupt`",
-		"desktop-only Enter send": `!event.isComposing && !usesTouchComposer()`,
+		"desktop-only Enter send": `!event.isComposing && (event.ctrlKey || !usesTouchComposer())`,
 	} {
 		if !strings.Contains(javascript, expected) {
 			t.Errorf("Session composer is missing %s: %s", description, expected)

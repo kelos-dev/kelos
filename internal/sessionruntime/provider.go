@@ -47,6 +47,22 @@ type steeringProvider interface {
 	steer(context.Context, TurnInput) error
 }
 
+type immediateSteeringProvider interface {
+	steerNow(context.Context, TurnInput) error
+}
+
+// A nil handler tells the server to save the message and interrupt the turn.
+func followUpHandler(provider Provider, immediate bool) func(context.Context, TurnInput) error {
+	if immediate {
+		if p, ok := provider.(immediateSteeringProvider); ok {
+			return p.steerNow
+		}
+	} else if p, ok := provider.(steeringProvider); ok {
+		return p.steer
+	}
+	return nil
+}
+
 type conversationDeletionProvider interface {
 	deleteConversation(context.Context) error
 }

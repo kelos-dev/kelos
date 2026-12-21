@@ -1095,6 +1095,33 @@ function testComposerInterruptsWhileInputIsDisabled() {
   assert.equal(elements.send.disabled, true);
 }
 
+async function testComposerMessageKeys() {
+  resetHarness();
+  state.selected = {namespace: 'default', name: 'one', uid: 'uid-one', provider: 'opencode'};
+  state.activeTurn = true;
+  const sent = [];
+  state.socket = {readyState: WebSocket.OPEN, send: raw => sent.push(JSON.parse(raw))};
+  elements.composer.requestSubmit = () => submitComposer();
+  vm.runInThisContext(applicationSlice("elements.input.addEventListener('keydown'", "elements.input.addEventListener('input'"), {filename: 'app.js'});
+  const keydown = elements.input.listeners.get('keydown');
+  for (const ctrlKey of [false, true]) {
+    elements.input.value = 'adjust';
+    let prevented = false;
+    const event = {key: 'Enter', ctrlKey, preventDefault() { prevented = true; }};
+    keydown({...event, shiftKey: true});
+    keydown({...event, isComposing: true});
+    assert.equal(prevented, false);
+    keydown(event);
+    assert.equal(prevented, true);
+    await Promise.resolve();
+    assert.equal(elements.input.value, '');
+  }
+  assert.deepEqual(sent, [
+    {type: 'message', text: 'adjust', attachmentIds: []},
+    {type: 'message', text: 'adjust', immediate: true, attachmentIds: []},
+  ]);
+}
+
 function testComposerLabelsPendingSubmission() {
   resetHarness();
   state.socket = {readyState: WebSocket.OPEN};
@@ -1104,11 +1131,11 @@ function testComposerLabelsPendingSubmission() {
 
   updateComposerAction();
 
-  assert.equal(elements.composerHint.textContent, 'Enter to send follow-up · Shift+Enter for a new line · !COMMAND · /goal · /loop');
+  assert.equal(elements.composerHint.textContent, 'Enter to send follow-up · Ctrl+Enter to send now · Shift+Enter for a new line');
 
-  elements.input.value = '/queue run tests';
+  elements.input.value = '/now run tests';
   updateComposerAction();
-  assert.equal(elements.composerHint.textContent, 'Enter to queue · Shift+Enter for a new line · !COMMAND · /goal · /loop');
+  assert.equal(elements.composerHint.textContent, 'Enter to send now · Shift+Enter for a new line · !COMMAND · /goal · /loop');
 
   elements.input.value = '/goal pause';
   updateComposerAction();
@@ -2667,6 +2694,7 @@ testReadySessionDisconnectsWhenItBecomesPending()
   .then(testSuspendSessionHidesBackgroundProgress)
   .then(testPromptSuggestion)
   .then(testComposerIgnoresReentrantSubmission)
+  .then(testComposerMessageKeys)
   .then(testComposerCommandSubmission)
   .then(testClaudeGoalCommandSubmission)
   .then(testNativeLoopCommandSubmission)

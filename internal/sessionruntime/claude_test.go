@@ -80,7 +80,7 @@ func TestClaudeNativeLoopRunsAndQueuesCommands(t *testing.T) {
 			t.Fatalf("Native input %q was not submitted", text)
 		}
 	}
-	if err := server.submitClientMessage(ctx, "/loop 5m Check CI", "create"); err != nil {
+	if err := server.submitClientMessage(ctx, ClientRequest{Text: "/loop 5m Check CI", RequestID: "create"}); err != nil {
 		t.Fatal(err)
 	}
 	readInput("/loop 5m Check CI")
@@ -90,7 +90,7 @@ func TestClaudeNativeLoopRunsAndQueuesCommands(t *testing.T) {
 
 	write(`{"type":"assistant","message":{"content":[{"type":"text","text":"Checking CI on schedule"}]}}`)
 	waitForSessionEvent(t, journal, func(event Event) bool { return event.Type == EventAssistantMessage && event.TurnID == "turn-2" })
-	if err := server.submitClientMessage(ctx, "/loop 15m Review updates", "queued"); err != nil {
+	if err := server.submitClientMessage(ctx, ClientRequest{Text: "/loop 15m Review updates", RequestID: "queued"}); err != nil {
 		t.Fatal(err)
 	}
 	assertClaudeCommandQueued(t, stdin, journal, "turn-3")
@@ -111,7 +111,7 @@ func TestSessionRejectsUnsupportedNativeLoop(t *testing.T) {
 			journal := NewJournal()
 			defer journal.Close()
 			server := NewServer(Config{AgentType: agent}, journal, &fakeProvider{})
-			err := server.submitClientMessage(t.Context(), "/loop 5m Check CI", "loop")
+			err := server.submitClientMessage(t.Context(), ClientRequest{Text: "/loop 5m Check CI", RequestID: "loop"})
 			if err == nil || err.Error() != "/loop is not available in this Session" {
 				t.Fatalf("Submitting unsupported loop = %v", err)
 			}
@@ -223,7 +223,7 @@ func TestClaudeNativeGoalStreamsAndQueuesControls(t *testing.T) {
 		server.runTurns(ctx)
 	}()
 	defer func() { cancel(); <-done; _ = writer.Close(); <-provider.done }()
-	if err := server.submitClientMessage(ctx, "/goal All tests pass", "create"); err != nil {
+	if err := server.submitClientMessage(ctx, ClientRequest{Text: "/goal All tests pass", RequestID: "create"}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -241,7 +241,7 @@ func TestClaudeNativeGoalStreamsAndQueuesControls(t *testing.T) {
 		}
 	}
 	waitForSessionEvent(t, journal, func(event Event) bool { return event.Type == EventAssistantMessage && event.Text == "Second attempt" })
-	if err := server.submitClientMessage(ctx, "/goal clear", "clear"); err != nil {
+	if err := server.submitClientMessage(ctx, ClientRequest{Text: "/goal clear", RequestID: "clear"}); err != nil {
 		t.Fatal(err)
 	}
 	assertClaudeCommandQueued(t, stdin, journal, "turn-2")

@@ -436,6 +436,11 @@ restrict access to the endpoint at the network or proxy layer. The Console does
 not provide separate user identities or per-user authorization in static-token
 mode. Use OIDC or GitHub mode for shared team access.
 
+To let another agent send messages to a specific Session, set
+`consoleServer.messageSendersSecret` to a separate Secret containing
+`senders.json`. See [Sending messages between agents](../../../../docs/reference.md#sending-messages-between-agents)
+for the credential format and CLI example.
+
 ### Console OIDC authentication
 
 OIDC mode adds an OAuth2 Proxy sidecar and authorizes Console operations with

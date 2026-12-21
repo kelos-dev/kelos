@@ -434,19 +434,7 @@ func (p *OpenCodeProvider) StartTurn(ctx context.Context, input TurnInput) error
 	ready := make(chan struct{})
 	p.beginTurn(ctx, ready)
 
-	parts := []map[string]string{{"type": "text", "text": attachmentPrompt(input)}}
-	for _, attachment := range input.Attachments {
-		parts = append(parts, map[string]string{
-			"type":     "file",
-			"mime":     attachment.MediaType,
-			"filename": attachment.Name,
-			"url":      (&url.URL{Scheme: "file", Path: attachment.Path}).String(),
-		})
-	}
-	request := map[string]any{
-		"parts": parts,
-	}
-	if err := p.client.doJSON(ctx, http.MethodPost, "/session/"+url.PathEscape(p.currentSessionID())+"/prompt_async", true, request, nil); err != nil {
+	if err := p.sendPrompt(ctx, input); err != nil {
 		p.activeMu.Lock()
 		if p.activeReady == ready {
 			p.activeReady = nil
@@ -463,6 +451,32 @@ func (p *OpenCodeProvider) StartTurn(ctx context.Context, input TurnInput) error
 	p.activeMu.Unlock()
 
 	return nil
+}
+
+func (p *OpenCodeProvider) steer(ctx context.Context, input TurnInput) error {
+	p.activeMu.Lock()
+	active := p.activeReady != nil && !p.interrupted
+	p.activeMu.Unlock()
+	if !active {
+		return ErrNoActiveTurn
+	}
+	return p.sendPrompt(ctx, input)
+}
+
+func (p *OpenCodeProvider) sendPrompt(ctx context.Context, input TurnInput) error {
+	parts := []map[string]string{{"type": "text", "text": attachmentPrompt(input)}}
+	for _, attachment := range input.Attachments {
+		parts = append(parts, map[string]string{
+			"type":     "file",
+			"mime":     attachment.MediaType,
+			"filename": attachment.Name,
+			"url":      (&url.URL{Scheme: "file", Path: attachment.Path}).String(),
+		})
+	}
+	request := map[string]any{
+		"parts": parts,
+	}
+	return p.client.doJSON(ctx, http.MethodPost, "/session/"+url.PathEscape(p.currentSessionID())+"/prompt_async", true, request, nil)
 }
 
 // StartGoal invokes the goal command registered with the OpenCode server.

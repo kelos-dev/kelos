@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -189,6 +190,25 @@ type sessionTUIModel struct {
 	pendingAttachments []sessionruntime.Attachment
 }
 
+// Bubble Tea v1 does not decode Ctrl+Enter. Map CSI u and xterm
+// modifyOtherKeys to Ctrl+S while keeping the file descriptor for raw mode.
+type sessionKeyboard struct{ *os.File }
+
+func (k sessionKeyboard) Read(buf []byte) (int, error) {
+	n, err := k.File.Read(buf)
+	for _, sequence := range []string{"\x1b[13;5u", "\x1b[27;5;13~"} {
+		for {
+			i := bytes.Index(buf[:n], []byte(sequence))
+			if i < 0 {
+				break
+			}
+			buf[i] = byte(tea.KeyCtrlS)
+			n = i + 1 + copy(buf[i+1:], buf[i+len(sequence):n])
+		}
+	}
+	return n, err
+}
+
 func runSessionTUI(ctx context.Context, input io.Reader, output io.Writer, events *json.Decoder, requests *json.Encoder, color bool) error {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
@@ -207,6 +227,11 @@ func runSessionTUI(ctx context.Context, input io.Reader, output io.Writer, event
 	var defaultColors *sessionTUIDefaultColors
 	if color {
 		defaultColors = probeSessionTUIDefaultColors(input, output)
+	}
+	if file, ok := input.(*os.File); ok {
+		input = sessionKeyboard{file}
+		fmt.Fprint(output, ansi.SetModifyOtherKeys1)
+		defer fmt.Fprint(output, ansi.ResetModifyOtherKeys)
 	}
 	model := newSessionTUIModel(events, requests, output, color, defaultColors, waitForTermination)
 	program := tea.NewProgram(
@@ -408,9 +433,9 @@ func (m *sessionTUIModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.interruptTurn()
 			}
 			return m, m.quit()
-		case tea.KeyEnter:
+		case tea.KeyEnter, tea.KeyCtrlS:
 			if m.ready {
-				return m, m.submitInput()
+				return m, m.submitInput(message.Type == tea.KeyCtrlS)
 			}
 			return m, nil
 		case tea.KeyPgUp:
@@ -477,7 +502,7 @@ func (m *sessionTUIModel) readEvent() tea.Cmd {
 	}
 }
 
-func (m *sessionTUIModel) submitInput() tea.Cmd {
+func (m *sessionTUIModel) submitInput(immediate bool) tea.Cmd {
 	m.promptRequestID = ""
 	line := m.input.Value()
 	if m.composerCommandError() != "" {
@@ -528,6 +553,7 @@ func (m *sessionTUIModel) submitInput() tea.Cmd {
 		return m.attachFile(request.Text)
 	}
 	if request.Type == "message" {
+		request.Immediate = immediate
 		request.AttachmentIDs = sessionAttachmentIDs(m.pendingAttachments)
 	}
 	if err := m.requests.Encode(request); err != nil {
@@ -674,7 +700,7 @@ func (m *sessionTUIModel) applyEvent(event sessionruntime.Event) sessionTUIComma
 		// A terminal-height transcript in both the managed view and native scrollback
 		// makes Bubble Tea move the smaller footer to the top when the copy is removed.
 		m.hideNextHistory = !m.ready
-		m.appendBlock(sessionTUIBlockNotice, "Connected. Use /queue MESSAGE to send a follow-up after the active turn. Enter sends, Ctrl+J inserts a newline, Up/Down browses prompts, Ctrl+C or Esc interrupts active work, Page Up loads earlier history, and dragging a file attaches it (or use /attach PATH). Press Alt+Up on an empty composer to edit pending work. Use !COMMAND, /goal, /loop, /answer INPUT QUESTION VALUE, or /quit.")
+		m.appendBlock(sessionTUIBlockNotice, "Connected. Enter sends, Ctrl+Enter or /now MESSAGE sends immediately, Ctrl+J inserts a newline, Up/Down browses prompts, Ctrl+C or Esc interrupts active work, Page Up loads earlier history, and dragging a file attaches it (or use /attach PATH). Press Alt+Up on an empty composer to edit pending work. Use !COMMAND, /goal, /loop, /answer INPUT QUESTION VALUE, or /quit.")
 		m.ready = true
 		m.connectionStatus = ""
 		commands.ui = tea.Batch(m.input.Focus(), m.scheduleProgress())
@@ -1594,8 +1620,8 @@ func (m *sessionTUIModel) composerHint() string {
 	text := strings.TrimSpace(m.input.Value())
 	fields := strings.Fields(text)
 	label, action, detail := "Message", "send", ""
-	if len(fields) > 0 && fields[0] == "/queue" {
-		action = "queue"
+	if len(fields) > 0 && fields[0] == "/now" {
+		action = "send now"
 	} else if m.turnActive {
 		action = "send follow-up"
 	} else if m.pendingTurnID != "" {
@@ -1682,6 +1708,9 @@ func (m *sessionTUIModel) composerHint() string {
 		return label + " · " + reason
 	}
 	hint := label + " · Enter to " + action
+	if action == "send follow-up" {
+		hint += " · Ctrl+Enter to send now"
+	}
 	if detail != "" {
 		hint += " · " + detail
 	}

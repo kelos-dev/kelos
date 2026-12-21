@@ -187,8 +187,8 @@ func TestSessionTUIComposerIdentifiesCommands(t *testing.T) {
 		want     string
 	}{
 		{text: "Explain this code", want: "Message · Enter to send"},
-		{text: "Explain this code", active: true, want: "Message · Enter to send follow-up"},
-		{text: "/queue Explain this code", active: true, want: "Message · Enter to queue"},
+		{text: "Explain this code", active: true, want: "Message · Enter to send follow-up · Ctrl+Enter to send now"},
+		{text: "/now Explain this code", active: true, want: "Message · Enter to send now"},
 		{text: "/review", want: "Message · Enter to send"},
 		{text: "/goals", want: "Message · Enter to send"},
 		{text: "/goalkeeper", want: "Message · Enter to send"},
@@ -302,6 +302,47 @@ func TestSessionTUIComposerHighlightsCommands(t *testing.T) {
 	}
 }
 
+func TestSessionTUIMessageKeys(t *testing.T) {
+	for _, test := range []struct {
+		sequence  string
+		immediate bool
+	}{
+		{"\r", false},
+		{"\x1b[13;5u", true},
+		{"\x1b[27;5;13~", true},
+	} {
+		t.Run(fmt.Sprintf("%q", test.sequence), func(t *testing.T) {
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			defer writer.Close()
+			if _, err := writer.WriteString(test.sequence); err != nil {
+				t.Fatal(err)
+			}
+			var buf [32]byte
+			n, err := (sessionKeyboard{reader}).Read(buf[:])
+			if err != nil || n != 1 {
+				t.Fatalf("keyboard read = %q, %v", buf[:n], err)
+			}
+			model, requests := newSessionTUITestModel()
+			model.ready = true
+			model.turnActive = true
+			model.input.SetValue("adjust")
+			model.pendingAttachments = []sessionruntime.Attachment{{ID: "image"}}
+			model.Update(tea.KeyMsg{Type: tea.KeyType(buf[0])})
+			var request sessionruntime.ClientRequest
+			if err := json.NewDecoder(requests).Decode(&request); err != nil {
+				t.Fatal(err)
+			}
+			if request.Type != "message" || request.Immediate != test.immediate || request.Text != "adjust" || !reflect.DeepEqual(request.AttachmentIDs, []string{"image"}) {
+				t.Fatalf("request = %#v", request)
+			}
+		})
+	}
+}
+
 func TestSessionTUICommandSubmission(t *testing.T) {
 	for _, test := range []struct {
 		text        string
@@ -341,7 +382,7 @@ func TestSessionTUICommandSubmission(t *testing.T) {
 				}
 			}
 			attachmentCount := len(model.pendingAttachments)
-			model.submitInput()
+			model.submitInput(false)
 			if test.blocked {
 				if requests.Len() != 0 || model.input.Value() != test.text || len(model.pendingAttachments) != attachmentCount {
 					t.Fatalf("blocked submission changed draft or sent request: %s", requests)
@@ -367,7 +408,7 @@ func TestSessionTUIWhitespaceQuitCommands(t *testing.T) {
 	for _, text := range []string{" /quit ", "\n/exit\t"} {
 		model, requests := newSessionTUITestModel()
 		model.input.SetValue(text)
-		if cmd := model.submitInput(); cmd == nil || !model.quitRequested || requests.Len() != 0 {
+		if cmd := model.submitInput(false); cmd == nil || !model.quitRequested || requests.Len() != 0 {
 			t.Fatalf("%q did not disconnect without sending a request", text)
 		}
 	}
@@ -1041,7 +1082,7 @@ func TestSessionTUILoadsAndPrependsOlderHistoryPage(t *testing.T) {
 	model.applyEvent(sessionruntime.Event{Type: sessionruntime.EventHistoryEnd})
 
 	model.input.SetValue("/history")
-	model.submitInput()
+	model.submitInput(false)
 	var request sessionruntime.ClientRequest
 	if err := json.NewDecoder(requests).Decode(&request); err != nil {
 		t.Fatal(err)
@@ -1579,7 +1620,7 @@ func TestSessionTUISubmittedTextRendersFromUserEventOnce(t *testing.T) {
 	model.ready = true
 	model.input.SetValue("hello")
 
-	if cmd := model.submitInput(); cmd != nil {
+	if cmd := model.submitInput(false); cmd != nil {
 		t.Fatal("submitInput() returned a command for a regular message")
 	}
 	var request sessionruntime.ClientRequest
@@ -1635,7 +1676,7 @@ func TestSessionTUIEditsPendingMessageWithAltUp(t *testing.T) {
 	}
 
 	model.input.SetValue("revised\nmessage")
-	if cmd := model.submitInput(); cmd != nil {
+	if cmd := model.submitInput(false); cmd != nil {
 		t.Fatal("submitInput() returned a command")
 	}
 	var request sessionruntime.ClientRequest
@@ -1653,7 +1694,7 @@ func TestSessionTUIRemovesPendingMessageWithEmptyEdit(t *testing.T) {
 	model.applyEvent(sessionruntime.Event{Type: sessionruntime.EventUserMessage, TurnID: "turn-2", Text: "remove this", Revision: 3})
 	model.Update(tea.KeyMsg{Type: tea.KeyUp, Alt: true})
 	model.input.Reset()
-	if cmd := model.submitInput(); cmd != nil {
+	if cmd := model.submitInput(false); cmd != nil {
 		t.Fatal("submitInput() returned a command")
 	}
 	var request sessionruntime.ClientRequest
@@ -1692,7 +1733,7 @@ func TestSessionTUIDroppedFileIsAttachedToNextMessage(t *testing.T) {
 		t.Fatalf("composer = %q", stripSessionTUIANSI(model.composerView()))
 	}
 	model.input.SetValue("review this")
-	if cmd := model.submitInput(); cmd != nil {
+	if cmd := model.submitInput(false); cmd != nil {
 		t.Fatal("submitInput() returned a command")
 	}
 	var message sessionruntime.ClientRequest
@@ -1892,7 +1933,7 @@ func TestSessionTUIInputHistoryDoesNotRetainAnswers(t *testing.T) {
 	model.ready = true
 	model.connectionStatus = ""
 	model.input.SetValue("/answer input-1 question-1 secret")
-	if cmd := model.submitInput(); cmd != nil {
+	if cmd := model.submitInput(false); cmd != nil {
 		t.Fatal("submitInput() returned a command")
 	}
 	var request sessionruntime.ClientRequest

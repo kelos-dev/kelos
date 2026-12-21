@@ -65,7 +65,7 @@ func TestCodexDiscoversAndInvokesNativeLoopSkill(t *testing.T) {
 			journal := NewJournal()
 			defer journal.Close()
 			server := NewServer(Config{AgentType: "codex"}, journal, provider)
-			err := server.submitClientMessage(t.Context(), "/loop 5m Check CI", "loop")
+			err := server.submitClientMessage(t.Context(), ClientRequest{Text: "/loop 5m Check CI", RequestID: "loop"})
 			if !enabled {
 				if err == nil || len(server.turns) != 0 {
 					t.Fatalf("Disabled loop was accepted: %v", err)
@@ -136,7 +136,7 @@ func TestOpenCodeNativeGoalAndLoopCommands(t *testing.T) {
 		{"/goal clear", "goal", "clear"},
 		{"/loop check CI every 2 hours", "loop", "check CI every 2 hours"},
 	} {
-		if err := server.submitClientMessage(ctx, test.text, "native-command"); err != nil {
+		if err := server.submitClientMessage(ctx, ClientRequest{Text: test.text, RequestID: "native-command"}); err != nil {
 			t.Fatal(err)
 		}
 		request := receiveOpenCodePrompt(t, fake.commandRequests)
@@ -161,7 +161,7 @@ func TestOpenCodeMissingNativeCommands(t *testing.T) {
 	defer journal.Close()
 	server := NewServer(Config{AgentType: "opencode"}, journal, provider)
 	for _, text := range []string{"/goal edit", "/loop Check CI"} {
-		if err := server.submitClientMessage(t.Context(), text, "unsupported"); err == nil {
+		if err := server.submitClientMessage(t.Context(), ClientRequest{Text: text, RequestID: "unsupported"}); err == nil {
 			t.Fatalf("Missing native command %q was accepted", text)
 		}
 	}

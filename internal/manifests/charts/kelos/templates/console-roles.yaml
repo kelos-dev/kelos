@@ -30,7 +30,7 @@ rules:
     resources: [sessions]
     verbs: [create, patch, delete]
   - apiGroups: [kelos.dev]
-    resources: [sessions/connect, sessions/reset, sessions/suspend, sessions/resume]
+    resources: [sessions/connect, sessions/messages, sessions/reset, sessions/suspend, sessions/resume]
     verbs: [create]
   - apiGroups: [kelos.dev]
     resources: [sessions/attachments]

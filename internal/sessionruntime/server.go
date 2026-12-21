@@ -1076,10 +1076,12 @@ func workspaceDiff(ctx context.Context, workingDir string) string {
 }
 
 func (s *Server) submitMessage(text, requestID string, attachmentIDs ...string) error {
-	return s.submitParsedMessage(context.Background(), nil, text, requestID, sessionCommand{kind: sessionCommandMessage, text: text}, attachmentIDs...)
+	request := ClientRequest{Text: text, RequestID: requestID, AttachmentIDs: attachmentIDs}
+	return s.submitParsedMessage(context.Background(), nil, request, sessionCommand{kind: sessionCommandMessage, text: text})
 }
 
-func (s *Server) submitParsedMessage(ctx context.Context, target *sessionTurn, text, requestID string, command sessionCommand, attachmentIDs ...string) error {
+func (s *Server) submitParsedMessage(ctx context.Context, target *sessionTurn, request ClientRequest, command sessionCommand) error {
+	text, requestID, attachmentIDs := request.Text, request.RequestID, request.AttachmentIDs
 	if strings.TrimSpace(text) == "" && len(attachmentIDs) == 0 {
 		return errors.New("message must not be empty")
 	}
@@ -1121,13 +1123,13 @@ func (s *Server) submitParsedMessage(ctx context.Context, target *sessionTurn, t
 	// Serialize native submissions with explicit stops and the start of the next queued turn.
 	s.interruptMu.Lock()
 	defer s.interruptMu.Unlock()
-	provider, nativeSteer := s.provider.(steeringProvider)
+	steer := followUpHandler(s.provider, request.Immediate)
 	var active bool
 	err = s.withMessageAdmission(func() error {
 		s.activeMu.Lock()
 		active = s.activeTurn == target.sink.turnID
 		s.activeMu.Unlock()
-		if !active || !nativeSteer {
+		if !active || steer == nil {
 			return queue()
 		}
 		// Keep drains pending while the provider acknowledges delivery.
@@ -1137,7 +1139,7 @@ func (s *Server) submitParsedMessage(ctx context.Context, target *sessionTurn, t
 	if err != nil || !active {
 		return err
 	}
-	if !nativeSteer {
+	if steer == nil {
 		// The queued prompt survives a restart if the provider cannot stop gracefully.
 		if err := s.interruptTurnLocked(ctx, requestID, target.sink.turnID); err != nil {
 			return fmt.Errorf("follow-up queued, but interrupting Session turn %q failed: %w", target.sink.turnID, err)
@@ -1147,7 +1149,7 @@ func (s *Server) submitParsedMessage(ctx context.Context, target *sessionTurn, t
 	defer s.finishTurn()
 	steerCtx, cancel := context.WithTimeout(ctx, s.interruptTimeout)
 	defer cancel()
-	err = provider.steer(steerCtx, TurnInput{Text: text, Attachments: resolvedAttachments})
+	err = steer(steerCtx, TurnInput{Text: text, Attachments: resolvedAttachments})
 	if errors.Is(err, ErrNoActiveTurn) {
 		// This message already passed drain admission while its target was active.
 		s.submitMu.Lock()
@@ -1234,15 +1236,13 @@ func (s *Server) enqueueMessage(text, requestID string, command sessionCommand, 
 	}
 }
 
-func (s *Server) submitClientMessage(ctx context.Context, text, requestID string, attachmentIDs ...string) error {
-	if trimmed := strings.TrimSpace(text); hasCommandPrefix(trimmed, "/queue") {
-		return s.submitMessage(strings.TrimSpace(strings.TrimPrefix(trimmed, "/queue")), requestID, attachmentIDs...)
-	}
-	command, err := parseSessionCommand(text, s.config.AgentType)
+func (s *Server) submitClientMessage(ctx context.Context, request ClientRequest) error {
+	trimmed := strings.TrimSpace(request.Text)
+	command, err := parseSessionCommand(request.Text, s.config.AgentType)
 	if err != nil {
 		return err
 	}
-	if command.kind != sessionCommandMessage && len(attachmentIDs) > 0 {
+	if command.kind != sessionCommandMessage && len(request.AttachmentIDs) > 0 {
 		return errors.New("Session commands do not accept attachments")
 	}
 	if command.kind == sessionCommandLoop {
@@ -1262,12 +1262,21 @@ func (s *Server) submitClientMessage(ctx context.Context, text, requestID string
 		s.activeMu.Unlock()
 		provider, controlsGoal := s.provider.(goalControlProvider)
 		if turnID != "" && activeKind == sessionCommandGoal && controlsGoal {
-			if err := s.journal.Append(Event{Type: EventUserMessage, RequestID: requestID, Text: text, SessionCommand: true}); err != nil {
+			if err := s.journal.Append(Event{Type: EventUserMessage, RequestID: request.RequestID, Text: request.Text, SessionCommand: true}); err != nil {
 				return fmt.Errorf("recording Session goal command: %w", err)
 			}
 			return provider.ControlGoal(ctx, command.goal, &turnSink{server: s})
 		}
 	}
+	if hasCommandPrefix(trimmed, "/now") {
+		request.Text = strings.TrimSpace(strings.TrimPrefix(trimmed, "/now"))
+		request.Immediate = true
+		command.text = request.Text
+	}
+	return s.submitConversationInput(ctx, request, command)
+}
+
+func (s *Server) submitConversationInput(ctx context.Context, request ClientRequest, command sessionCommand) error {
 	var target *sessionTurn
 	if s.provider != nil && command.kind == sessionCommandMessage {
 		s.events.mu.Lock()
@@ -1276,7 +1285,7 @@ func (s *Server) submitClientMessage(ctx context.Context, text, requestID string
 		}
 		s.events.mu.Unlock()
 	}
-	return s.submitParsedMessage(ctx, target, text, requestID, command, attachmentIDs...)
+	return s.submitParsedMessage(ctx, target, request, command)
 }
 
 func mergePendingMessageText(current, addition string) string {
@@ -1732,6 +1741,20 @@ func (s *Server) handleConnection(ctx context.Context, connection net.Conn) {
 		}
 		return
 	}
+	// Senders receive only their receipt, without subscribing to history or live events.
+	if first.Type == "message.send" {
+		ctx, cancel := context.WithTimeout(ctx, messageSendTimeout)
+		defer cancel()
+		result := Event{Type: EventError, RequestID: first.RequestID}
+		if first.RequestID != "" && first.SubsessionID == "" && len(first.AttachmentIDs) == 0 {
+			command := sessionCommand{kind: sessionCommandMessage, text: first.Text}
+			if err := s.submitConversationInput(ctx, first, command); err == nil {
+				result.Type = EventRequestAccepted
+			}
+		}
+		_ = json.NewEncoder(connection).Encode(result)
+		return
+	}
 	if first.SubsessionID != "" && first.Type != "subsession.delete" {
 		var err error
 		var child *subsessionRuntime
@@ -2003,7 +2026,7 @@ func (s *Server) handleClient(ctx context.Context, connection net.Conn, decoder 
 			writeMu.Unlock()
 		case "message":
 			subscribe(0, "", false, 0, 0)
-			if err := s.submitClientMessage(ctx, request.Text, request.RequestID, request.AttachmentIDs...); err != nil {
+			if err := s.submitClientMessage(ctx, request); err != nil {
 				out <- Event{Type: EventError, RequestID: request.RequestID, Text: err.Error(), Status: "rejected"}
 			}
 		case "message.edit":

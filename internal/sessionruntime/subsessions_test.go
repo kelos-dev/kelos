@@ -104,7 +104,7 @@ func TestSubsessionSharesWorkspaceWithIndependentContext(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if err := server.submitClientMessage(t.Context(), "!printf shared > result.txt", "shell-request"); err != nil {
+	if err := server.submitClientMessage(t.Context(), ClientRequest{Text: "!printf shared > result.txt", RequestID: "shell-request"}); err != nil {
 		t.Fatal(err)
 	}
 	for {

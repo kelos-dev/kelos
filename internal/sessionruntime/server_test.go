@@ -598,7 +598,7 @@ func TestServerInterruptsShellCommandWithoutStoppingProvider(t *testing.T) {
 	}()
 
 	pidPath := filepath.Join(workingDir, "shell-pid")
-	if err := server.submitClientMessage(t.Context(), "!printf '%d\\n' $$ > shell-pid; while :; do sleep 60; done", "request-shell"); err != nil {
+	if err := server.submitClientMessage(t.Context(), ClientRequest{Text: "!printf '%d\\n' $$ > shell-pid; while :; do sleep 60; done", RequestID: "request-shell"}); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(time.Second)
@@ -771,7 +771,7 @@ func TestSubmitClientMessageControlsActiveGoal(t *testing.T) {
 		close(runDone)
 	}()
 
-	if err := server.submitClientMessage(t.Context(), "/goal improve coverage", "request-goal"); err != nil {
+	if err := server.submitClientMessage(t.Context(), ClientRequest{Text: "/goal improve coverage", RequestID: "request-goal"}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -779,7 +779,7 @@ func TestSubmitClientMessageControlsActiveGoal(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("goal did not start")
 	}
-	if err := server.submitClientMessage(t.Context(), "/goal pause", "request-pause"); err != nil {
+	if err := server.submitClientMessage(t.Context(), ClientRequest{Text: "/goal pause", RequestID: "request-pause"}); err != nil {
 		t.Fatalf("submitClientMessage() error = %v", err)
 	}
 	started := <-provider.goalCommands
@@ -853,7 +853,7 @@ func TestSubmitClientMessageQueuesGoalCommandDuringOrdinaryTurn(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if err := server.submitClientMessage(t.Context(), "/goal improve coverage", "request-goal"); err != nil {
+	if err := server.submitClientMessage(t.Context(), ClientRequest{Text: "/goal improve coverage", RequestID: "request-goal"}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -886,7 +886,7 @@ func TestSubmitMessageRejectsGoalForOtherProviders(t *testing.T) {
 	t.Cleanup(journal.Close)
 	server := NewServer(Config{}, journal, &fakeProvider{})
 
-	err := server.submitClientMessage(t.Context(), "/goal improve coverage", "request-goal")
+	err := server.submitClientMessage(t.Context(), ClientRequest{Text: "/goal improve coverage", RequestID: "request-goal"})
 	if err == nil || !strings.Contains(err.Error(), "/goal is not available in this Session") {
 		t.Fatalf("submitMessage() error = %v", err)
 	}
@@ -909,10 +909,10 @@ func TestSubmitMessageDoesNotMergeCommandsWithPendingMessages(t *testing.T) {
 			journal := NewJournal()
 			t.Cleanup(journal.Close)
 			server := NewServer(Config{}, journal, &fakeProvider{})
-			if err := server.submitClientMessage(t.Context(), test.first, "request-first"); err != nil {
+			if err := server.submitClientMessage(t.Context(), ClientRequest{Text: test.first, RequestID: "request-first"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := server.submitClientMessage(t.Context(), test.second, "request-second"); err == nil || !strings.Contains(err.Error(), "pending") {
+			if err := server.submitClientMessage(t.Context(), ClientRequest{Text: test.second, RequestID: "request-second"}); err == nil || !strings.Contains(err.Error(), "pending") {
 				t.Fatalf("second submit error = %v", err)
 			}
 			if events := journal.Snapshot(); len(events) != 1 || events[0].Text != test.first {

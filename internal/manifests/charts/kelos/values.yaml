@@ -79,6 +79,8 @@ consoleServer:
   replicas: 1
   secretName: ""
   tokenKey: token
+  # Optional Secret with senders.json for send-only Session access in staticToken mode.
+  messageSendersSecret: ""
   auth:
     mode: staticToken
     oidc: {}

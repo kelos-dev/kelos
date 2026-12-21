@@ -5177,7 +5177,7 @@ function updateComposerAction() {
   let action = 'send';
   if (interrupt) action = 'interrupt';
   else if (command.kind !== 'message') action = command.action.toLowerCase();
-  else if (/^\/queue(?:\s|$)/u.test(elements.input.value.trimStart())) action = 'queue';
+  else if (/^\/now(?:\s|$)/u.test(elements.input.value.trimStart())) action = 'send now';
   else if (state.activeTurn) action = 'send follow-up';
   else if (state.pendingMessage) action = 'add to pending';
   const actionSymbol = interrupt ? '■' : '↑';
@@ -5193,7 +5193,9 @@ function updateComposerAction() {
       : `Tap ${actionSymbol} to ${action} · Return for a new line · !COMMAND · /goal · /loop`)
     : (interrupt && elements.input.disabled
       ? `Click ${actionSymbol} to interrupt`
-      : `Enter to ${action} · Shift+Enter for a new line · !COMMAND · /goal · /loop`);
+      : action === 'send follow-up'
+        ? 'Enter to send follow-up · Ctrl+Enter to send now · Shift+Enter for a new line'
+        : `Enter to ${action} · Shift+Enter for a new line · !COMMAND · /goal · /loop`);
 }
 
 function closeSocket() {
@@ -7704,7 +7706,7 @@ async function uploadAttachment(session: SessionSummary, file: File): Promise<At
   return response.json() as Promise<Attachment>;
 }
 
-async function submitComposer() {
+async function submitComposer(immediate = false) {
   if (state.sendingMessage) return;
   const text = elements.input.value.trim();
   if (!state.socket || state.socket.readyState !== WebSocket.OPEN) return;
@@ -7726,7 +7728,7 @@ async function submitComposer() {
     if (!state.selected || conversationViewKey(state.selected) !== conversation || !state.socket || state.socket.readyState !== WebSocket.OPEN) {
       throw new Error('Session disconnected before the message could be sent');
     }
-    state.socket.send(JSON.stringify({type: 'message', text, attachmentIds: attachments.map(attachment => attachment.id)}));
+    state.socket.send(JSON.stringify({type: 'message', text, immediate: immediate || undefined, attachmentIds: attachments.map(attachment => attachment.id)}));
     clearPromptDraft(session);
     state.promptSuggestion = '';
     state.attachmentDrafts.delete(conversationDraftKey(session));
@@ -7781,9 +7783,10 @@ elements.input.addEventListener('keydown', event => {
     acceptPromptSuggestion();
     return;
   }
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !usesTouchComposer()) {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && (event.ctrlKey || !usesTouchComposer())) {
     event.preventDefault();
-    elements.composer.requestSubmit();
+    if (event.ctrlKey) void submitComposer(true);
+    else elements.composer.requestSubmit();
   }
 });
 elements.input.addEventListener('input', () => {

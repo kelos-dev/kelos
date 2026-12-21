@@ -81,7 +81,7 @@ func TestSessionTerminalStreamsInputOutputAndResize(t *testing.T) {
 	s := terminalTestServer(t, terminalTestSession())
 	input := "echo héllo\t\r\x03"
 	output := []byte("\x1b[32mhéllo\x1b[0m\r\n")
-	s.terminalExecutor = func(config *rest.Config, method string, target *url.URL) (remotecommand.Executor, error) {
+	s.podExecutor = func(config *rest.Config, method string, target *url.URL) (remotecommand.Executor, error) {
 		if config != s.restConfig || method != http.MethodPost || target.Path != "/api/v1/namespaces/team-a/pods/chat-pod/exec" {
 			t.Errorf("exec target = %s %s", method, target)
 		}
@@ -170,7 +170,7 @@ func TestSessionTerminalRejectsUnavailableSessions(t *testing.T) {
 
 func TestSessionTerminalRequiresAuthenticationAndSameOrigin(t *testing.T) {
 	s := terminalTestServer(t, terminalTestSession())
-	s.terminalExecutor = func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
+	s.podExecutor = func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
 		return terminalTestExecutor{stream: func(context.Context, remotecommand.StreamOptions) error {
 			t.Error("unauthorized terminal must not start")
 			return nil
@@ -212,7 +212,7 @@ func TestSessionTerminalReportsHTTPFailures(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := terminalTestServer(t, test.session)
-			s.terminalExecutor = func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
+			s.podExecutor = func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
 				return nil, errors.New("Kubernetes transport is unavailable")
 			}
 			request := httptest.NewRequest(http.MethodGet, "/api/sessions/team-a/chat/exec", nil)
@@ -230,7 +230,7 @@ func TestSessionTerminalDisconnectCancelsExec(t *testing.T) {
 	s := terminalTestServer(t, terminalTestSession())
 	started := make(chan struct{})
 	stopped := make(chan struct{})
-	s.terminalExecutor = func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
+	s.podExecutor = func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
 		return terminalTestExecutor{stream: func(ctx context.Context, options remotecommand.StreamOptions) error {
 			close(started)
 			for {
@@ -281,7 +281,7 @@ func TestSessionTerminalDisconnectCancelsExec(t *testing.T) {
 func TestSessionTerminalStopsWhenInputBufferIsFull(t *testing.T) {
 	s := terminalTestServer(t, terminalTestSession())
 	stopped := make(chan struct{})
-	s.terminalExecutor = func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
+	s.podExecutor = func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
 		return terminalTestExecutor{stream: func(ctx context.Context, options remotecommand.StreamOptions) error {
 			<-ctx.Done()
 			close(stopped)
@@ -310,7 +310,7 @@ func TestSessionTerminalStopsWhenInputBufferIsFull(t *testing.T) {
 
 func TestSessionTerminalReportsNonzeroShellExit(t *testing.T) {
 	s := terminalTestServer(t, terminalTestSession())
-	s.terminalExecutor = func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
+	s.podExecutor = func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
 		return terminalTestExecutor{stream: func(context.Context, remotecommand.StreamOptions) error {
 			return executil.CodeExitError{Code: 1, Err: errors.New("command terminated with exit code 1")}
 		}}, nil
@@ -361,7 +361,7 @@ func TestTerminalInputPreservesChunksAndStopsOnCancellation(t *testing.T) {
 
 func TestSessionTerminalReportsStreamFailure(t *testing.T) {
 	s := terminalTestServer(t, terminalTestSession())
-	s.terminalExecutor = func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
+	s.podExecutor = func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
 		return terminalTestExecutor{stream: func(context.Context, remotecommand.StreamOptions) error {
 			return errors.New("pod is unavailable")
 		}}, nil
@@ -380,7 +380,7 @@ func TestSessionTerminalRejectsInvalidResize(t *testing.T) {
 	for _, message := range []string{`{"type":"resize","cols":0,"rows":24}`, `{"type":"resize","cols":65536,"rows":24}`, `{"type":"input"}`, `invalid`} {
 		t.Run(message, func(t *testing.T) {
 			s := terminalTestServer(t, terminalTestSession())
-			s.terminalExecutor = func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
+			s.podExecutor = func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
 				return terminalTestExecutor{stream: func(ctx context.Context, options remotecommand.StreamOptions) error {
 					<-ctx.Done()
 					return ctx.Err()
@@ -421,7 +421,7 @@ func TestSessionTerminalShellCompletion(t *testing.T) {
 	}
 	s := terminalTestServer(t, terminalTestSession())
 	var command []string
-	s.terminalExecutor = func(_ *rest.Config, _ string, target *url.URL) (remotecommand.Executor, error) {
+	s.podExecutor = func(_ *rest.Config, _ string, target *url.URL) (remotecommand.Executor, error) {
 		command = target.Query()["command"]
 		return nil, errors.New("capture shell command")
 	}

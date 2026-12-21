@@ -27,10 +27,11 @@ type StreamEvent struct {
 
 // MessagePayload is the message field within assistant events.
 type MessagePayload struct {
+	ID      string         `json:"id,omitempty"`
 	Content []ContentBlock `json:"content,omitempty"`
 }
 
-// ContentBlock represents a single content block (text or tool_use).
+// ContentBlock represents a single block in an assistant message.
 type ContentBlock struct {
 	Type  string          `json:"type"`
 	Text  string          `json:"text,omitempty"`
@@ -46,6 +47,16 @@ func ParseAndFormatLogs(r io.Reader, stdout, stderr io.Writer) error {
 	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
 
 	turnCount := 0
+	var lastMessageID string
+	headerPrinted := false
+	ensureTurnHeader := func() {
+		if headerPrinted {
+			return
+		}
+		turnCount++
+		fmt.Fprintf(stderr, "\n--- Turn %d ---\n", turnCount)
+		headerPrinted = true
+	}
 
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -65,21 +76,29 @@ func ParseAndFormatLogs(r io.Reader, stdout, stderr io.Writer) error {
 				fmt.Fprintf(stderr, "[init] model=%s\n", event.Model)
 			}
 		case "assistant":
-			turnCount++
-			fmt.Fprintf(stderr, "\n--- Turn %d ---\n", turnCount)
-			if event.Message != nil {
-				for _, block := range event.Message.Content {
-					switch block.Type {
-					case "text":
-						if block.Text != "" {
-							fmt.Fprintf(stdout, "%s\n", block.Text)
-						}
-					case "tool_use":
-						if summary := toolInputSummary(block.Name, block.Input); summary != "" {
-							fmt.Fprintf(stderr, "[tool] %s: %s\n", block.Name, summary)
-						} else {
-							fmt.Fprintf(stderr, "[tool] %s\n", block.Name)
-						}
+			msg := event.Message
+			if msg == nil {
+				lastMessageID = ""
+				continue
+			}
+			// Claude Code can emit each block of one response in a separate event.
+			if msg.ID == "" || msg.ID != lastMessageID {
+				lastMessageID = msg.ID
+				headerPrinted = false
+			}
+			for _, block := range msg.Content {
+				switch block.Type {
+				case "text":
+					if block.Text != "" {
+						ensureTurnHeader()
+						fmt.Fprintf(stdout, "%s\n", block.Text)
+					}
+				case "tool_use", "server_tool_use":
+					ensureTurnHeader()
+					if summary := toolInputSummary(block.Name, block.Input); summary != "" {
+						fmt.Fprintf(stderr, "[tool] %s: %s\n", block.Name, summary)
+					} else {
+						fmt.Fprintf(stderr, "[tool] %s\n", block.Name)
 					}
 				}
 			}

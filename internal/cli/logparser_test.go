@@ -45,6 +45,40 @@ func TestParseAndFormatLogs(t *testing.T) {
 			wantStderr: "\n--- Turn 1 ---\n[tool] Edit: /src/main.go\n",
 		},
 		{
+			name: "one turn per visible assistant response",
+			input: strings.Join([]string{
+				`{"type":"assistant","message":{"id":"msg_A","content":[{"type":"thinking","thinking":"","signature":"abc"}]}}`,
+				`{"type":"assistant","message":{"id":"msg_A","content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}`,
+				`{"type":"assistant","message":{"id":"msg_A","content":[{"type":"tool_use","name":"Read","input":{"file_path":"main.go"}}]}}`,
+				`{"type":"assistant","message":{"id":"msg_B","content":[{"type":"thinking","thinking":"","signature":"def"}]}}`,
+				`{"type":"assistant","message":{"id":"msg_C","content":[{"type":"text","text":"Done."}]}}`,
+				`{"type":"result","subtype":"success","num_turns":3,"total_cost_usd":0.05}`,
+			}, "\n"),
+			wantStdout: "Done.\n",
+			wantStderr: "\n--- Turn 1 ---\n[tool] Bash: ls\n[tool] Read: main.go\n\n--- Turn 2 ---\n\n[result] completed (3 turns, $0.0500)\n",
+		},
+		{
+			name: "server tool call and text share a turn",
+			input: strings.Join([]string{
+				`{"type":"assistant","message":{"id":"msg_A","content":[{"type":"server_tool_use","name":"web_search","input":{"query":"kelos"}}]}}`,
+				`{"type":"assistant","message":{"id":"msg_A","content":[{"type":"web_search_tool_result","content":[]}]}}`,
+				`{"type":"assistant","message":{"id":"msg_A","content":[{"type":"text","text":"Found it."}]}}`,
+			}, "\n"),
+			wantStdout: "Found it.\n",
+			wantStderr: "\n--- Turn 1 ---\n[tool] web_search\n",
+		},
+		{
+			name: "assistant events without IDs start separate turns only for visible content",
+			input: strings.Join([]string{
+				`{"type":"assistant"}`,
+				`{"type":"assistant","message":{"content":[{"type":"text","text":""}]}}`,
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"First"}]}}`,
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"Second"}]}}`,
+			}, "\n"),
+			wantStdout: "First\nSecond\n",
+			wantStderr: "\n--- Turn 1 ---\n\n--- Turn 2 ---\n",
+		},
+		{
 			name:       "bash tool shows command",
 			input:      `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"go test ./..."}}]}}`,
 			wantStdout: "",

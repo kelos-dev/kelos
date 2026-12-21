@@ -2465,6 +2465,7 @@ The `kelos` CLI lets you manage the full lifecycle without writing YAML.
 | `kelos uninstall` | Uninstall Kelos from the cluster |
 | `kelos init` | Initialize `~/.kelos/config.yaml` |
 | `kelos version` | Print version information |
+| `kelos mcp` | [Serve read-only Session and Task status tools over stdio](#kelos-mcp) |
 | `kelos completion <shell>` | Generate a shell completion script for `bash`, `zsh`, `fish`, or `powershell` |
 
 ### Resource Management
@@ -2485,6 +2486,52 @@ The `kelos` CLI lets you manage the full lifecycle without writing YAML.
 | `kelos resume taskspawner <name>` | Resume a paused TaskSpawner |
 
 `kelos logs <task-name> -f` waits while the task Pod is unscheduled, Pending, or initializing its target container, then streams logs once the container is available. If Kubernetes closes an empty agent log stream while the Task is still active, the command reconnects instead of reporting completion. Failed Tasks and non-transient container startup failures return an error instead of retrying indefinitely.
+
+### `kelos mcp`
+
+Configure a local Model Context Protocol (MCP) client to launch `kelos` over
+stdio. For example, to read status in the `team` namespace, use this server
+entry in a client that supports `mcpServers`.
+
+```json
+{
+  "mcpServers": {
+    "kelos": {
+      "command": "kelos",
+      "args": ["mcp", "--namespace", "team"]
+    }
+  }
+}
+```
+
+The server uses the CLI's Kubernetes configuration and resolves one namespace
+at startup. Omit `--namespace` to use the Kelos configuration or the Kubernetes
+client's namespace. Tool calls cannot override the namespace. The Kubernetes
+identity needs `get` and `list` on `sessions.kelos.dev` and `get` on
+`tasks.kelos.dev` in that namespace.
+
+| Tool | Arguments | Example `structuredContent` |
+|------|-----------|-----------------------------|
+| `list_sessions` | `{}` | `{"sessions":[{"name":"office","phase":"Ready"}]}` |
+| `get_session` | `{"name":"office"}` | `{"name":"office","phase":"Ready"}` |
+| `get_task` | `{"name":"audit"}` | `{"name":"audit","phase":"Running"}` |
+
+Successful calls also return the same JSON as text. An empty list returns
+`{"sessions":[]}`. If a Session or Task has no reported phase, all three
+tools return `"Unknown"` for its phase. The tools expose only names and phases
+and cannot modify resources or send messages.
+
+Kubernetes errors can contain private details, so the tools omit raw errors
+from results and stderr, which MCP clients may log. To diagnose
+`access denied` or `Kubernetes request failed`, repeat the failing request
+with `kubectl` using the same credentials, context, and namespace as `kelos mcp`.
+For the examples above, run the corresponding command.
+
+```sh
+kubectl get sessions.kelos.dev -n team -o name
+kubectl get sessions.kelos.dev office -n team -o name
+kubectl get tasks.kelos.dev audit -n team -o name
+```
 
 ### `kelos install` Flags
 

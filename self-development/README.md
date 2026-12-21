@@ -66,9 +66,11 @@ the Kelos namespace (`default`). If you change namespaces, set `KELOS_NAMESPACE`
 in Aloop dev and adjust the Service hostname in [agora-session.yaml](agora-session.yaml)
 for your Aloop namespace.
 
-The [Session Workspaces](session-workspaces.yaml) use Go to install a pinned
-Agora CLI on the Session volume. Setup reuses the binary when its version
-matches the pin, so resuming a Session can skip the download. At startup,
+Each time a Session starts, its [Workspace](session-workspaces.yaml) uses Go
+to resolve `github.com/kelos-dev/agora@main` to a module version. Setup reuses
+the Agora CLI on the Session volume if it matches that version. Otherwise,
+it installs the resolved version. Setup fails if Go cannot resolve or install it.
+
 `agora mcp` reads the mounted enrollment token and registers a mailbox on first
 use. The token lets trusted workers create mailboxes. Each Session keeps its
 own private credential in `/workspace/.kelos/session/agora` on its volume.
@@ -472,8 +474,9 @@ below so GitHub operations use the Kelos bot identity.
 
 Sessions use dedicated Workspaces so they can authenticate with a personal
 token without changing Task credentials. Each [Session Workspace](session-workspaces.yaml)
-references the `personal-github-token` Secret and installs the pinned Agora CLI
-with `setupCommand`. After creating the Secrets below, apply both manifests.
+references the `personal-github-token` Secret and uses `setupCommand` to
+[update the Agora CLI](#agora-mailboxes). After creating the Secrets below,
+apply both manifests.
 
 ```bash
 kubectl apply -f self-development/workspaces.yaml

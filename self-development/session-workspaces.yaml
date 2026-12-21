@@ -10,7 +10,7 @@ spec:
     - -ec
     - |
       export GOBIN=/workspace/.kelos/session/bin
-      version=v0.0.0-20261217154237-b90bf38a6892
+      version=v0.0.0-20261221122918-8f5f0234dcee
       if [ ! -x "$GOBIN/agora" ] || ! go version -m "$GOBIN/agora" | grep -Fq "$version"; then
         go install "github.com/kelos-dev/agora/cmd/agora@$version"
       fi
@@ -29,7 +29,7 @@ spec:
     - -ec
     - |
       export GOBIN=/workspace/.kelos/session/bin
-      version=v0.0.0-20261217154237-b90bf38a6892
+      version=v0.0.0-20261221122918-8f5f0234dcee
       if [ ! -x "$GOBIN/agora" ] || ! go version -m "$GOBIN/agora" | grep -Fq "$version"; then
         go install "github.com/kelos-dev/agora/cmd/agora@$version"
       fi
@@ -48,7 +48,7 @@ spec:
     - -ec
     - |
       export GOBIN=/workspace/.kelos/session/bin
-      version=v0.0.0-20261217154237-b90bf38a6892
+      version=v0.0.0-20261221122918-8f5f0234dcee
       if [ ! -x "$GOBIN/agora" ] || ! go version -m "$GOBIN/agora" | grep -Fq "$version"; then
         go install "github.com/kelos-dev/agora/cmd/agora@$version"
       fi
@@ -67,7 +67,7 @@ spec:
     - -ec
     - |
       export GOBIN=/workspace/.kelos/session/bin
-      version=v0.0.0-20261217154237-b90bf38a6892
+      version=v0.0.0-20261221122918-8f5f0234dcee
       if [ ! -x "$GOBIN/agora" ] || ! go version -m "$GOBIN/agora" | grep -Fq "$version"; then
         go install "github.com/kelos-dev/agora/cmd/agora@$version"
       fi
@@ -86,7 +86,7 @@ spec:
     - -ec
     - |
       export GOBIN=/workspace/.kelos/session/bin
-      version=v0.0.0-20261217154237-b90bf38a6892
+      version=v0.0.0-20261221122918-8f5f0234dcee
       if [ ! -x "$GOBIN/agora" ] || ! go version -m "$GOBIN/agora" | grep -Fq "$version"; then
         go install "github.com/kelos-dev/agora/cmd/agora@$version"
       fi

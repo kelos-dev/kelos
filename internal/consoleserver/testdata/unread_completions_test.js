@@ -107,6 +107,7 @@ function showResult(h, session, id = session.lastNotification.id) {
   for (const [type, label] of [
     ['TurnCompleted', 'Completed · Unread'], ['TurnFailed', 'Failed · Unread'], ['InputRequested', 'Input requested'],
   ]) {
+    assert.equal(h.sessionAttentionLabel(completion(type, type, {alertsMuted: true})), label);
     const row = h.createSessionListItem(completion(type, type));
     assert.equal(row.classList.contains('needs-attention'), true);
     assert.equal(row.querySelectorAll('.session-attention-label')[0].textContent, label);

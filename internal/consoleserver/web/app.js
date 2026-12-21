@@ -673,14 +673,24 @@
             if (!notification || seen.has(notification.id))
                 continue;
             seen.add(notification.id);
-            if (initial || usingPush || !browserAlertsAvailable() || viewingSession(session))
+            if (initial || session.alertsMuted || usingPush || !browserAlertsAvailable() || viewingSession(session))
                 continue;
             const generation = state.namespaceGeneration;
             queueBrowserNotification(async () => {
                 const registration = await notificationRegistration();
                 await navigator.locks.request(`kelos-session-${key}`, async () => {
+                    const storageKey = `kelos-console-notification-${key}`;
+                    try {
+                        if (window.localStorage.getItem(storageKey) === notification.id)
+                            return;
+                    }
+                    catch (_) { }
+                    const tag = `kelos-session-${key}`;
+                    const displayed = await registration.getNotifications({ tag });
+                    if (displayed.some(item => item.data?.id === notification.id))
+                        return;
                     const latest = state.sessions.find(item => sessionViewKey(item) === key);
-                    if (generation !== state.namespaceGeneration || !browserAlertsAvailable() || !latest
+                    if (generation !== state.namespaceGeneration || !browserAlertsAvailable() || !latest || latest.alertsMuted
                         || latest.lastNotification?.id !== notification.id || viewingSession(latest))
                         return;
                     const descriptions = {
@@ -693,20 +703,11 @@
                         return;
                     const options = {
                         body: `${latest.namespace} · ${description[1]}`,
-                        tag: `kelos-session-${key}`,
+                        tag,
                         renotify: true,
                         timestamp: Date.parse(notification.eventTime),
                         data: { id: notification.id, session: { name: latest.name, namespace: latest.namespace, uid: latest.uid } },
                     };
-                    const storageKey = `kelos-console-notification-${key}`;
-                    try {
-                        if (window.localStorage.getItem(storageKey) === notification.id)
-                            return;
-                    }
-                    catch (_) { }
-                    const displayed = await registration.getNotifications({ tag: options.tag });
-                    if (displayed.some(item => item.data?.id === notification.id))
-                        return;
                     await registration.showNotification(`${description[0]} · ${sessionDisplayName(latest)}`, options);
                     try {
                         window.localStorage.setItem(storageKey, notification.id);

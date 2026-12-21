@@ -164,6 +164,57 @@ func TestWebPushDeliveryWithoutBrowser(t *testing.T) {
 	}
 }
 
+func TestWebPushSessionMute(t *testing.T) {
+	s := testServer(t)
+	enableTestWebPush(t, s)
+	saveTestPushSubscription(t, s)
+	var titles []string
+	s.webPush.send = func(_ context.Context, payload []byte, _ *webpush.Subscription, _ *webpush.Options) (*http.Response, error) {
+		var message struct{ Title string }
+		if err := json.Unmarshal(payload, &message); err != nil {
+			t.Fatal(err)
+		}
+		titles = append(titles, message.Title)
+		return &http.Response{StatusCode: http.StatusCreated, Body: http.NoBody}, nil
+	}
+	deliver := func() {
+		t.Helper()
+		if err := s.deliverWebPushOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	worker := &kelos.Session{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "worker", Namespace: "team", UID: "worker-id",
+			Annotations: map[string]string{sessionMuteAnnotation: "true"},
+		},
+	}
+	if err := s.client.Create(t.Context(), worker); err != nil {
+		t.Fatal(err)
+	}
+	setPushSession(t, s, "peer", "team", "peer-id", "done", kelos.SessionNotificationTypeTurnCompleted)
+	for _, kind := range []kelos.SessionNotificationType{kelos.SessionNotificationTypeInputRequested, kelos.SessionNotificationTypeTurnCompleted, kelos.SessionNotificationTypeTurnFailed} {
+		setPushSession(t, s, "worker", "team", "worker-id", string(kind), kind)
+		deliver()
+	}
+	if err := s.client.Get(t.Context(), client.ObjectKeyFromObject(worker), worker); err != nil {
+		t.Fatal(err)
+	}
+	delete(worker.Annotations, sessionMuteAnnotation)
+	if err := s.client.Update(t.Context(), worker); err != nil {
+		t.Fatal(err)
+	}
+	deliver()
+	if len(titles) != 1 || titles[0] != "Work completed · peer" {
+		t.Fatalf("deliveries through unmute = %v", titles)
+	}
+	setPushSession(t, s, "worker", "team", "worker-id", "next", kelos.SessionNotificationTypeInputRequested)
+	deliver()
+	if len(titles) != 2 || titles[1] != "Input needed · worker" {
+		t.Fatalf("deliveries after unmute = %v", titles)
+	}
+}
+
 func TestWebPushRetriesAndRemovesRejectedEndpoints(t *testing.T) {
 	for _, failure := range []string{"network", "408", "429", "500", "401", "403", "404", "410"} {
 		t.Run(failure, func(t *testing.T) {

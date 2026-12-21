@@ -270,6 +270,36 @@ async function testDeliveryAcrossTabs() {
   }
 }
 
+async function testSessionMute() {
+  const h = harness();
+  const other = {...h.session, name: 'other', uid: 'session-2', displayName: 'Other work'};
+  await h.refresh([h.session, other]);
+  for (const type of ['InputRequested', 'TurnCompleted', 'TurnFailed']) {
+    const worker = {...h.session, lastNotification: event(type, type)};
+    const peer = {...other, lastNotification: event(type, type)};
+    await h.refresh([{...worker, alertsMuted: true}, peer]);
+    assert.equal(h.notifications.at(-1).data.session.uid, other.uid);
+    await h.refresh([worker, peer]);
+  }
+  assert.deepEqual(h.notifications.map(item => item.title), [
+    'Input needed · Other work', 'Work completed · Other work', 'Work failed · Other work',
+  ]);
+  await h.refresh([{...h.session, lastNotification: event('next')}, other]);
+  assert.equal(h.notifications.at(-1).title, 'Work completed · Fix tests');
+}
+
+async function testMuteDuringDelivery() {
+  const h = harness();
+  await h.refresh([h.session]);
+  const worker = {...h.session, lastNotification: event(1)};
+  h.registration.getNotifications = async ({tag} = {}) => {
+    if (tag) h.context.state.sessions = [{...worker, alertsMuted: true}];
+    return [];
+  };
+  await h.refresh([worker]);
+  assert.equal(h.notifications.length, 0, 'Muting must cancel queued delivery');
+}
+
 async function testSuppressionAndNamespaceChanges() {
   for (const setup of [
     c => { c.state.browserAlertsEnabled = false; },
@@ -621,6 +651,8 @@ async function testWorkerClicks() {
   await testPermissionAndStorageFailures();
   await testNamespaceEventsAndReconnects();
   await testDeliveryAcrossTabs();
+  await testSessionMute();
+  await testMuteDuringDelivery();
   await testSuppressionAndNamespaceChanges();
   await testStaleResponsesAndRemovedSessions();
   await testFailuresCanBeRetried();

@@ -58,6 +58,7 @@ const (
 	sessionApplyManager          = "kelos-console-server"
 	sessionDisplayNameAnnotation = "kelos.dev/session-display-name"
 	sessionSectionAnnotation     = "kelos.dev/session-section"
+	sessionMuteAnnotation        = "kelos.dev/mute-notifications"
 	maxSessionDisplayNameLength  = 64
 	maxSessionSectionLength      = 64
 	requestBodyLimit             = 1024 * 1024
@@ -154,6 +155,7 @@ type sessionSummary struct {
 	CreatedAt          *metav1.Time               `json:"createdAt,omitempty"`
 	LastActivityAt     *metav1.Time               `json:"lastActivityAt,omitempty"`
 	LastNotification   *kelos.SessionNotification `json:"lastNotification,omitempty"`
+	AlertsMuted        bool                       `json:"alertsMuted,omitempty"`
 	ReadNotificationID string                     `json:"readNotificationId,omitempty"`
 	Message            string                     `json:"message,omitempty"`
 	Branch             string                     `json:"branch,omitempty"`
@@ -1683,6 +1685,7 @@ func summarize(session *kelos.Session) sessionSummary {
 		Phase:            session.Status.Phase,
 		LastActivityAt:   session.Status.LastActivityTime,
 		LastNotification: session.Status.LastNotification,
+		AlertsMuted:      session.Annotations[sessionMuteAnnotation] == "true",
 		Message:          session.Status.Message,
 		Branch:           session.Status.Branch,
 		PullRequest:      session.Status.PullRequest,

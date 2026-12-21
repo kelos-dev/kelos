@@ -1760,6 +1760,7 @@ func TestSelfDevelopmentSessionMCP(t *testing.T) {
 		"exec /workspace/.kelos/session/bin/agora mcp",
 		"--server http://aloop-agora.aloop.svc",
 		"--state-dir /workspace/.kelos/session/agora",
+		"--on-message kelos",
 	} {
 		if !strings.Contains(server.Args[1], part) {
 			t.Errorf("Agora MCP command missing %q", part)

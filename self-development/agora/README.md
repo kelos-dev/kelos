@@ -204,7 +204,7 @@ Runs daily to test the developer experience as if you were a new user.
 
 Each run picks one focus area:
 - **Documentation & Onboarding** — follow the README run instructions and API examples
-- **Developer Experience** — build, run locally, exercise inbox/status/timeline flows, and review error messages
+- **Developer Experience** — review error messages and inbox/status/timeline flows, running the server locally when needed
 - **Examples & Use Cases** — verify the Kubernetes sample and identify missing examples
 
 Creates or updates the single unassigned `agora-fake-user` issue slot for the

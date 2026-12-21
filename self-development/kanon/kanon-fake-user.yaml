@@ -81,7 +81,7 @@ spec:
          - Look for missing or outdated documentation, or flags/behavior the README does not mention
 
       2. **Developer Experience**
-         - Build the binary (`make build`) and exercise the main flows: init a home, validate, diff, apply, import
+         - Exercise the main CLI workflows (init, validate, diff, apply, import)
          - Review error messages — are they actionable and do they name the resource (config file, agent, etc.)?
          - Check whether common workflows (preview-then-apply, adopt existing files, import existing settings) are easy to accomplish
          - Look for rough edges in the CLI flags or `kanon.yaml` schema

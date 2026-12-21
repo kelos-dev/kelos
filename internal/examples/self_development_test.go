@@ -132,6 +132,7 @@ func TestSelfDevelopmentBaseAgentProvidesSharedInstructionsAndSkills(t *testing.
 	for _, instruction := range []string{
 		"Use plain English in code comments and docstrings",
 		"Use `gh` CLI for GitHub operations",
+		"Leave tests, builds, and linting to CI by default",
 		"Use dependency injection for components",
 	} {
 		if !strings.Contains(config.Spec.AgentsMD, instruction) {

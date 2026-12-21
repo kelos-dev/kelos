@@ -143,6 +143,10 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		logger.Error(err, "Unable to fetch Session")
 		return ctrl.Result{}, err
 	}
+	// Recreating dependents would block foreground deletion.
+	if session.DeletionTimestamp != nil {
+		return ctrl.Result{}, nil
+	}
 
 	workloadName := sessionWorkloadName(&session)
 	var statefulSet appsv1.StatefulSet
@@ -249,13 +253,11 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		// surviving Pod before deleting; the unknown-activity guard lives in
 		// sessionIdleExpired and the resource-version precondition in
 		// reapIdleSession handles any status change since the fetch above.
-		if session.DeletionTimestamp == nil {
-			if expired, _ := sessionIdleExpired(&session); expired {
-				if idleSuspended {
-					return r.reapIdleSession(ctx, &session)
-				}
-				return r.reapMissingWorkloadIdleSession(ctx, &session, workloadName)
+		if expired, _ := sessionIdleExpired(&session); expired {
+			if idleSuspended {
+				return r.reapIdleSession(ctx, &session)
 			}
+			return r.reapMissingWorkloadIdleSession(ctx, &session, workloadName)
 		}
 		// Drop any idle-drain request before re-creating a runtime that must accept
 		// turns while the controller re-evaluates its activity.
@@ -266,10 +268,8 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 	}
 	if statefulSet.DeletionTimestamp != nil {
 		if idleSuspended {
-			if session.DeletionTimestamp == nil {
-				if expired, _ := sessionIdleExpired(&session); expired {
-					return r.reapIdleSession(ctx, &session)
-				}
+			if expired, _ := sessionIdleExpired(&session); expired {
+				return r.reapIdleSession(ctx, &session)
 			}
 			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 		}
@@ -284,7 +284,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 			return ctrl.Result{}, err
 		}
 	}
-	if idleSuspended && session.DeletionTimestamp == nil {
+	if idleSuspended {
 		if expired, _ := sessionIdleExpired(&session); expired {
 			return r.reapIdleSession(ctx, &session)
 		}
@@ -359,7 +359,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		}
 		if idleSuspended {
 			deleteExpired, deleteRemaining := sessionIdleExpired(&session)
-			if deleteExpired && session.DeletionTimestamp == nil {
+			if deleteExpired {
 				return r.reapIdleSession(ctx, &session)
 			}
 			err := r.updateSessionStatus(ctx, &session, nil, kelos.SessionPhaseSuspended, "Session runtime is suspended after exceeding its idle policy", sessionsuspend.IdlePolicyReason)
@@ -422,7 +422,8 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 	}
 	// Evaluate idle actions only after the Active condition has been validated
 	// against the current Pod above, so a stale condition from a previous Pod
-	// cannot trigger suspension or deletion.
+	// cannot trigger suspension or deletion. A runtime update annotation patch
+	// can also reveal that deletion started during reconciliation.
 	if session.DeletionTimestamp == nil && !sessionsuspend.ResumeRequested(&session) {
 		deleteExpired, deleteRemaining := sessionIdleExpired(&session)
 		if deleteExpired {

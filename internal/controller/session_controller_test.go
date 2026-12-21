@@ -1310,6 +1310,57 @@ func TestSessionReconcilerKeepsDrainRequestWhilePodTerminates(t *testing.T) {
 	}
 }
 
+func TestSessionReconcilerSkipsDeletingSession(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	scheme := newTestScheme()
+	session := testSession("chat", "codex")
+	session.Spec.Suspend = ptr.To(true)
+	session.DeletionTimestamp = ptr.To(metav1.Now())
+	session.Finalizers = []string{metav1.FinalizerDeleteDependents}
+	statefulSet := testSessionStatefulSet(session)
+	statefulSet.Spec.Replicas = ptr.To(int32(1))
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&kelos.Session{}).
+		WithObjects(session, statefulSet).
+		Build()
+	reconciler := testSessionReconciler(cl, scheme)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(session)}
+	reconcile := func() {
+		t.Helper()
+		result, err := reconciler.Reconcile(ctx, request)
+		if err != nil {
+			t.Fatalf("Reconcile() error = %v", err)
+		}
+		if !result.IsZero() {
+			t.Errorf("Reconcile() = %+v, want no requeue", result)
+		}
+	}
+
+	reconcile()
+	key := client.ObjectKeyFromObject(statefulSet)
+	var current appsv1.StatefulSet
+	if err := cl.Get(ctx, key, &current); err != nil {
+		t.Fatal(err)
+	}
+	if current.ResourceVersion != statefulSet.ResourceVersion {
+		t.Error("StatefulSet was updated during Session deletion")
+	}
+
+	if err := cl.Delete(ctx, &current); err != nil {
+		t.Fatal(err)
+	}
+	reconcile()
+	if err := cl.Get(ctx, key, &current); !apierrors.IsNotFound(err) {
+		t.Errorf("StatefulSet get during Session deletion = %v, want NotFound", err)
+	}
+	serviceKey := client.ObjectKey{Namespace: session.Namespace, Name: sessionServiceName(session)}
+	if err := cl.Get(ctx, serviceKey, &corev1.Service{}); !apierrors.IsNotFound(err) {
+		t.Errorf("Service get during Session deletion = %v, want NotFound", err)
+	}
+}
+
 func TestSessionReconcilerCreatesStatefulSetAndObservesPod(t *testing.T) {
 	t.Parallel()
 	scheme := runtime.NewScheme()

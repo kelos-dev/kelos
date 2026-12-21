@@ -1804,9 +1804,21 @@ func TestSelfDevelopmentSessionWorkspaceSetup(t *testing.T) {
 		} else if err != nil {
 			t.Fatal(err)
 		}
-		setup := strings.Join(workspace.Spec.SetupCommand, " ")
-		if !strings.Contains(setup, "GOBIN=/workspace/.kelos/session/bin") || !strings.Contains(setup, "github.com/kelos-dev/agora/cmd/agora@") {
-			t.Errorf("%s must install Agora at the Session MCP command path", workspace.Name)
+		setup := workspace.Spec.SetupCommand
+		if len(setup) != 3 || setup[0] != "sh" || setup[1] != "-ec" {
+			t.Fatalf("%s: unexpected setup command: %q", workspace.Name, setup)
+		}
+		for _, part := range []string{
+			"export GOBIN=/workspace/.kelos/session/bin",
+			`version=$(go list -m -f '{{.Version}}' github.com/kelos-dev/agora@main)`,
+			`if [ -x "$GOBIN/agora" ]`,
+			`installed=$(go version -m "$GOBIN/agora"`,
+			`if [ "$installed" != "$version" ]`,
+			`go install "github.com/kelos-dev/agora/cmd/agora@$version"`,
+		} {
+			if !strings.Contains(setup[2], part) {
+				t.Errorf("%s: setup command missing %q", workspace.Name, part)
+			}
 		}
 	}
 }

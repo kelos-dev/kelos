@@ -987,6 +987,30 @@ This test checks browser display; it does not test server-side Web Push delivery
 Without Web Push, keep the console open: notification delivery stops when the
 page is closed or suspended by the browser.
 
+To mute one worker Session for all users, include this metadata in its Session
+manifest at creation. Only the exact string `"true"` mutes alerts.
+
+```yaml
+metadata:
+  name: review-worker
+  annotations:
+    kelos.dev/mute-notifications: "true"
+```
+
+For an existing Session, add the annotation to mute it or remove it to unmute it.
+
+```sh
+kubectl annotate session review-worker kelos.dev/mute-notifications=true --overwrite
+kubectl annotate session review-worker kelos.dev/mute-notifications-
+```
+
+Muting suppresses browser alerts and Web Push for input requests, completed
+turns, and failed turns. It leaves conversation history, status, unread
+indicators, Agora routing, other Sessions, and browser preferences unchanged.
+Each browser tab and Web Push subscription skips events it observes while
+muted, even after unmuting. If the entire mute interval falls between checks,
+the next check can still alert on the latest event.
+
 To receive notifications while the Console is closed or suspended, enable
 `consoleServer.webPush.enabled` and configure a dedicated storage namespace,
 signing Secret name, and operator contact URL:

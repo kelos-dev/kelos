@@ -362,7 +362,11 @@ func (s *Server) deliverSubscription(ctx context.Context, secret *corev1.Secret,
 	for _, session := range sessions {
 		id := string(session.UID)
 		notification := session.Status.LastNotification
-		if notification == nil || stored.Seen[id] == notification.ID || summarize(&session).Resetting {
+		if notification == nil || stored.Seen[id] == notification.ID {
+			continue
+		}
+		summary := summarize(&session)
+		if summary.Resetting {
 			continue
 		}
 		allowed, err := s.allowed(request, access("get", "sessions", session.Namespace, session.Name))
@@ -370,6 +374,11 @@ func (s *Server) deliverSubscription(ctx context.Context, secret *corev1.Secret,
 			return err
 		}
 		if !allowed {
+			continue
+		}
+		if summary.AlertsMuted {
+			stored.Seen[id] = notification.ID
+			dirty = true
 			continue
 		}
 		titles := map[kelos.SessionNotificationType]string{
@@ -432,6 +441,7 @@ func (s *Server) deliverSubscription(ctx context.Context, secret *corev1.Secret,
 		if err := s.client.Update(ctx, secret); err != nil {
 			return err
 		}
+		dirty = false
 	}
 	if dirty {
 		data, err := marshalPushSubscription(stored)

@@ -2353,6 +2353,22 @@ func TestNormalizeSessionDisplayName(t *testing.T) {
 	}
 }
 
+func TestSessionMuteAnnotation(t *testing.T) {
+	session := &kelos.Session{
+		Status: kelos.SessionStatus{LastNotification: &kelos.SessionNotification{ID: "journal/1", Type: kelos.SessionNotificationTypeTurnCompleted}},
+	}
+	if summarize(session).AlertsMuted {
+		t.Fatal("Session muted without an annotation")
+	}
+	for _, value := range []string{"true", "false", "True", "1", ""} {
+		session.Annotations = map[string]string{"kelos.dev/mute-notifications": value}
+		summary := summarize(session)
+		if summary.AlertsMuted != (value == "true") || summary.LastNotification == nil || *summary.LastNotification != *session.Status.LastNotification {
+			t.Fatalf("summary for mute annotation %q = %#v", value, summary)
+		}
+	}
+}
+
 func TestSummarizeIncludesRuntimeStatus(t *testing.T) {
 	createdAt := metav1.NewTime(time.Now().Add(-time.Hour))
 	lastActivityAt := metav1.NewTime(time.Now().Add(-time.Minute))

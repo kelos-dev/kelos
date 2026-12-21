@@ -101,7 +101,6 @@ spec:
          - Look for missing or outdated documentation, or flags/behavior the README does not mention
 
       3. **Developer Experience**
-         - Build the binaries (`make build`) and run the unit and schema tests (`make test`)
          - Review error messages, status conditions, and events — are they actionable and do they name the resource (Project, WorkflowRun, Job, etc.)?
          - Check whether common operator workflows (installing, registering a `Project`, adding `Runner` slots, debugging a failed `WorkflowRun`) are easy to accomplish and well-explained
          - Look for rough edges in the controller flags or CRD schemas

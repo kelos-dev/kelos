@@ -28,9 +28,13 @@ SessionSpawner, which uses GPT-6.3 Astra through Codex.
 
 Every self-development Task, TaskSpawner, Session, and SessionSpawner in this
 directory and its nested Agora, Kanon, Open Actions, and aloop directories references
-[`base-agent.yaml`](base-agent.yaml), which copies
+[`base-agent.yaml`](base-agent.yaml), which extends
 [`gjkim42/kanon-repo`'s `instructions/AGENTS.md`](https://github.com/gjkim42/kanon-repo/blob/main/instructions/AGENTS.md)
 and installs all skills from that repository through `spec.skills`.
+The shared instructions ask agents to write and update tests while leaving
+routine test runs, builds, and linting to CI. Agents can run a focused check
+locally when needed, for example to diagnose a CI failure.
+
 Tasks and TaskSpawners add a second role-specific AgentConfig when they need
 local identity, conventions, or workflow instructions. All SessionSpawners
 and the `cs` helper also reference [`agora-session`](agora-session.yaml)

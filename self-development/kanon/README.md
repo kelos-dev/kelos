@@ -205,7 +205,7 @@ Runs daily to test the developer experience as if you were a new user.
 
 Each run picks one focus area:
 - **Documentation & Onboarding** — follow the quick-start, test CLI help text
-- **Developer Experience** — build, exercise init/validate/diff/apply/import, review error messages
+- **Developer Experience** — exercise init/validate/diff/apply/import and review error messages
 - **Examples & Use Cases** — verify example config, identify missing examples
 
 Creates or updates the single unassigned `kanon-fake-user` issue slot for the

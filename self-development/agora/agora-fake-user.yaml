@@ -83,7 +83,7 @@ spec:
          - Check whether the README explains `AGORA_ADDR`, `AGORA_DATA`, `AGORA_TOKEN`, and `skills/agora-reporting` accurately
 
       2. **Developer Experience**
-         - Build the binary (`make build`) and run the server locally
+         - Run the server locally if needed to investigate a specific workflow
          - Review error messages — are they actionable and do they name the relevant event, agent, data file, or request field?
          - Check whether common workflows (post an instruction, poll an agent inbox, update status, inspect the timeline) are easy to accomplish
          - Look for rough edges in the HTTP API, browser UI, environment variables, or auth-token setup

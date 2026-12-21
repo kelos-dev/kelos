@@ -242,7 +242,7 @@ Runs daily to test the developer experience as if you were a new user.
 Each run picks one focus area:
 - **Concrete Workflow Compatibility** — reproduce one documented feature in a concrete workflow and compare its user-visible behavior with Open Actions
 - **Documentation & Onboarding** — follow installation instructions and ensure compatibility gaps are not presented as intentional limitations
-- **Developer Experience** — build and test, review error messages and status conditions, exercise operator workflows
+- **Developer Experience** — review error messages, status conditions, and operator workflows
 - **Examples & Use Cases** — verify `config/samples/` manifests, identify missing examples
 
 Concrete workflow reproduction belongs to fake-user. Broad compatibility

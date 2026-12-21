@@ -94,13 +94,14 @@ button { color: inherit; }
 .session-item-actions { position: absolute; top: 3px; right: 3px; width: 32px; height: 32px; display: grid; place-items: center; padding: 0 0 5px; border: 0; border-radius: 8px; background: transparent; color: var(--faint); font-size: 18px; line-height: 1; cursor: pointer; }
 .session-item-actions:hover, .session-item-actions:focus-visible, .session-item-actions[aria-expanded="true"] { background: var(--line-soft); color: var(--ink); }
 .session-item-actions:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 1px; }
-.session-actions-menu { position: fixed; z-index: 30; width: 176px; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: 0 16px 45px rgba(25,39,31,.2); }
+.session-actions-menu { position: fixed; z-index: 30; width: min(204px, 100vw - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: 0 16px 45px rgba(25,39,31,.2); }
 .session-actions-menu[hidden] { display: none; }
 .session-actions-menu button { width: 100%; padding: 9px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); font-size: 12px; font-weight: 650; text-align: left; cursor: pointer; }
 .session-actions-menu button:hover { background: var(--line-soft); }
 .session-actions-menu button:focus-visible { outline: 2px solid var(--accent-2); outline-offset: -2px; background: var(--line-soft); }
 .session-actions-menu button:disabled { opacity: .45; cursor: default; }
 .session-actions-menu button.danger { color: var(--danger); }
+#session-notifications-scope { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; font-weight: 400; }
 .session-actions-separator { height: 1px; margin: 5px 4px; background: var(--line-soft); }
 .phase-dot { width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; background: #9ca69f; }
 .phase-dot.ready, .phase-dot.idle { background: #4b9a6f; box-shadow: 0 0 0 3px rgba(75,154,111,.12); }
@@ -111,6 +112,7 @@ button { color: inherit; }
 .session-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; }
 .session-item-time { color: var(--faint); font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .session-item-recency { display: flex; align-items: center; gap: 6px; }
+.session-notifications-muted svg { display: block; width: 14px; height: 14px; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .session-item.needs-attention .session-item-name { font-weight: 700; }
 .session-attention-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--attention); }
 .session-attention-label { margin-top: 3px; color: var(--attention); font-size: 10.5px; font-weight: 600; }

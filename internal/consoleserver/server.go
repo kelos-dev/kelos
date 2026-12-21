@@ -595,6 +595,10 @@ func (s *Server) api(writer http.ResponseWriter, request *http.Request) {
 		s.updateSessionDisplayName(writer, request, namespace, name)
 		return
 	}
+	if len(parts) == 4 && parts[3] == "notifications" && request.Method == http.MethodPatch {
+		s.updateSessionNotifications(writer, request, namespace, name)
+		return
+	}
 	if len(parts) != 3 {
 		writeError(writer, http.StatusNotFound, "not found")
 		return
@@ -1672,6 +1676,58 @@ func normalizeSessionDisplayName(value string) (string, error) {
 		}
 	}
 	return value, nil
+}
+
+func (s *Server) updateSessionNotifications(writer http.ResponseWriter, request *http.Request, namespace, name string) {
+	if !s.requireAccess(writer, request, access("get", "sessions", namespace, name), access("patch", "sessions", namespace, name)) {
+		return
+	}
+	var payload struct {
+		UID         string `json:"uid"`
+		AlertsMuted *bool  `json:"alertsMuted"`
+	}
+	if err := decodeJSON(request.Body, &payload); err != nil {
+		writeError(writer, http.StatusBadRequest, err.Error())
+		return
+	}
+	if payload.UID == "" || payload.AlertsMuted == nil {
+		writeError(writer, http.StatusBadRequest, "uid and alertsMuted are required")
+		return
+	}
+	var session kelos.Session
+	if err := s.client.Get(request.Context(), client.ObjectKey{Namespace: namespace, Name: name}, &session); err != nil {
+		writeKubernetesError(writer, fmt.Sprintf("getting Session %q to update notifications", name), err)
+		return
+	}
+	if string(session.UID) != payload.UID {
+		writeError(writer, http.StatusConflict, fmt.Sprintf("Session %q has been replaced", name))
+		return
+	}
+	original := session.DeepCopy()
+	if *payload.AlertsMuted {
+		if session.Annotations == nil {
+			session.Annotations = map[string]string{}
+		}
+		session.Annotations[sessionMuteAnnotation] = "true"
+	} else {
+		delete(session.Annotations, sessionMuteAnnotation)
+	}
+	if err := s.client.Patch(request.Context(), &session, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); err != nil {
+		status := http.StatusInternalServerError
+		switch {
+		case apierrors.IsNotFound(err):
+			status = http.StatusNotFound
+		case apierrors.IsInvalid(err):
+			status = http.StatusBadRequest
+		case apierrors.IsForbidden(err):
+			status = http.StatusForbidden
+		case apierrors.IsConflict(err):
+			status = http.StatusConflict
+		}
+		writeError(writer, status, fmt.Sprintf("updating notifications for Session %q: %v", name, err))
+		return
+	}
+	writeJSON(writer, http.StatusOK, summarizeForUser(request, &session))
 }
 
 func summarize(session *kelos.Session) sessionSummary {

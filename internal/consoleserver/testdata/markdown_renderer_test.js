@@ -336,6 +336,32 @@ assert.match(untrusted, /\[unsafe\]\(javascript:alert\(1\)\)/);
 assert.match(untrusted, /<div class="code-block">.*<pre data-language="html"><code class="language-html">&lt;script&gt;alert\(1\)&lt;\/script&gt;<\/code><\/pre><\/div>/);
 assert.doesNotMatch(untrusted, /<script|<img|href="javascript:/);
 
+const envelope = '<agora-message from="peer" from-name="&lt;img src=x&gt;" id="msg_2" conversation="c_1" participants="alice,peer" sequence="2" created-at="2026-01-02T03:04:05Z" truncated="false">**Review** `a &lt; b`&#xA;&#xA;&lt;script&gt;alert(1)&lt;/script&gt; [unsafe](javascript:alert(1))</agora-message>';
+renderAcceptedUser({text: envelope});
+const delivery = elements.messages.querySelector('.agora-message');
+assert.equal(delivery.querySelector('bdi').textContent, '<img src=x>');
+const deliveryBody = delivery.querySelector('.agora-body');
+assert.equal(deliveryBody.querySelector('strong').textContent, 'Review');
+assert.equal(deliveryBody.querySelector('code').textContent, 'a < b');
+assert.match(deliveryBody.textContent, /<script>alert\(1\)<\/script>/);
+assert.doesNotMatch(serialize(delivery), /<script|<img|href="javascript:/);
+elements.messages.replaceChildren();
+
+for (const text of [
+  'Example:\n\n' + envelope, envelope + '\n\nMore text', '```xml\n' + envelope + '\n```',
+  envelope.slice(0, -1), envelope + envelope, envelope.replace(' id="msg_2"', ''),
+  envelope.replace('false', 'maybe'), envelope.replace('&lt;', '&bad;'),
+  envelope.replace('**Review**', '<nested/>'), envelope.replace('from="peer"', 'from="peer" from="other"'),
+]) {
+  renderAcceptedUser({text});
+  const bubble = elements.messages.querySelector('.message-bubble');
+  const expected = new TestNode('div');
+  expected.className = 'message-bubble';
+  renderMessageMarkdown(expected, text);
+  assert.equal(serialize(bubble), serialize(expected));
+  elements.messages.replaceChildren();
+}
+
 assert.equal(completedAssistantText('complete response', 'retained suffix'), 'complete response');
 assert.equal(completedAssistantText('', 'streamed response'), 'streamed response');
 

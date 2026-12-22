@@ -6427,8 +6427,11 @@ function receivePromptHistory(event: ConsoleEvent) {
     jump.textContent = 'Jump to message';
     jump.addEventListener('click', () => jumpToPrompt(prompt));
     heading.append(jump);
-    const text = document.createElement('pre');
-    text.textContent = prompt.text;
+    const deliveries = agoraMessages(prompt);
+    const text = document.createElement(deliveries ? 'div' : 'pre');
+    text.className = 'prompt-history-text';
+    if (deliveries) renderAgoraMessages(text, deliveries);
+    else text.textContent = prompt.text;
     item.append(heading, text);
     if (prompt.attachments?.length) {
       const attachments = document.createElement('p');
@@ -6439,7 +6442,7 @@ function receivePromptHistory(event: ConsoleEvent) {
       const copy = document.createElement('button');
       copy.type = 'button';
       copy.className = 'secondary-button';
-      copy.textContent = 'Copy text';
+      copy.textContent = deliveries ? 'Copy XML' : 'Copy text';
       copy.addEventListener('click', async () => {
         try {
           await writeClipboardText(prompt.text, elements.promptsDialog);
@@ -6451,7 +6454,7 @@ function receivePromptHistory(event: ConsoleEvent) {
       const reuse = document.createElement('button');
       reuse.type = 'button';
       reuse.className = 'secondary-button';
-      reuse.textContent = 'Use text';
+      reuse.textContent = deliveries ? 'Use XML' : 'Use text';
       reuse.addEventListener('click', () => {
         elements.input.value += `${elements.input.value ? '\n\n' : ''}${prompt.text}`;
         savePromptDraft(state.selected);
@@ -6720,6 +6723,105 @@ function jumpToLatest() {
   elements.messages.focus({preventScroll: true});
 }
 
+type AgoraMessage = {
+  sender: string;
+  body: string;
+  historyTail?: string;
+  reply: boolean;
+  truncated: boolean;
+} | {fragment: string};
+
+// History omits request IDs. Match the wire format of Agora's Go XML encoder,
+// which escapes line breaks even in the message body.
+const agoraEscapes: Record<string, string> = {
+  '&amp;': '&', '&lt;': '<', '&gt;': '>', '&#34;': '"', '&#39;': "'",
+  '&#x9;': '\t', '&#xA;': '\n', '&#xD;': '\r',
+};
+const agoraText = String.raw`(?:[^<>&"\x00-\x1f]|${Object.keys(agoraEscapes).join('|')})`;
+// boundedHistoryText can cut through an escape such as &amp; at the gap.
+const historyTruncationMarker = '\n… history item truncated …\n';
+const agoraHistoryGap = String.raw`(?:&[#\w]{0,3})?${historyTruncationMarker}`;
+const agoraEnvelope = new RegExp(
+  String.raw`^<agora-message from="(?<from>[a-z0-9_.-]+)"(?: from-name="(?<name>${agoraText}*)")?` +
+  String.raw` id="[\w-]+" conversation="[\w-]+" participants="[a-z0-9_.,-]+"(?: reply-to="(?<reply>[\w-]+)")?` +
+  String.raw` sequence="[1-9]\d*" created-at="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z"` +
+  String.raw` truncated="(?<truncated>true|false)">(?<body>${agoraText}+)` +
+  String.raw`(?:${agoraHistoryGap}(?<tail>${agoraText}*))?</agora-message>$`,
+);
+
+function isAgoraHistoryFragment(part: string) {
+  const [head, tail] = part.split(historyTruncationMarker);
+  if (tail === undefined) return false;
+  const opening = '<agora-message ';
+  const closing = '</agora-message>';
+  return (head.startsWith(opening) || opening.startsWith(head)) &&
+    (tail.endsWith(closing) || closing.endsWith(tail));
+}
+
+function agoraMessages({text, attachments}: Pick<ConsoleEvent, 'text' | 'attachments'>): AgoraMessage[] | null {
+  if (attachments?.length || !text?.startsWith('<agora-message ')) return null;
+  const decode = (value: string) => value.replace(/&[^;]+;/g, entity => agoraEscapes[entity]);
+  const messages: AgoraMessage[] = [];
+  // The runtime joins queued submissions with a blank line. Leave mixed prose alone.
+  for (const part of text.split('\n\n')) {
+    const fields = agoraEnvelope.exec(part)?.groups;
+    if (!fields) {
+      // A history cut through a tag must not hide the intact queued deliveries.
+      if (!isAgoraHistoryFragment(part)) return null;
+      messages.push({fragment: part});
+      continue;
+    }
+    messages.push({
+      sender: decode(fields.name || '').trim() || fields.from,
+      body: decode(fields.body),
+      historyTail: fields.tail === undefined ? undefined : decode(fields.tail),
+      reply: Boolean(fields.reply),
+      truncated: fields.truncated === 'true' || fields.tail !== undefined,
+    });
+  }
+  return messages.some(message => 'sender' in message) ? messages : null;
+}
+
+function renderAgoraMessages(parent: HTMLElement, messages: AgoraMessage[], markdown = false) {
+  for (const message of messages) {
+    if ('fragment' in message) {
+      const details = document.createElement('details');
+      details.className = 'agora-fragment';
+      const summary = document.createElement('summary');
+      summary.textContent = 'Truncated history fragment';
+      details.append(summary, document.createTextNode(message.fragment));
+      parent.append(details);
+      continue;
+    }
+    const header = document.createElement('div');
+    header.className = 'agora-header';
+    const label = document.createElement('span');
+    label.className = 'agora-label';
+    label.textContent = 'Agora';
+    const sender = document.createElement('bdi');
+    sender.textContent = message.sender;
+    const metadata = document.createElement('span');
+    metadata.textContent = ['Unverified', message.reply && 'Reply', message.truncated && 'Truncated'].filter(Boolean).join(' · ');
+    header.append(label, sender, metadata);
+    const body = document.createElement('div');
+    body.className = 'agora-body';
+    if (markdown) renderMessageMarkdown(body, message.body);
+    else body.textContent = message.body;
+    parent.append(header, body);
+    if (message.historyTail !== undefined) {
+      // The gap can hide a queued message boundary. Keep the tail separate
+      // so Markdown and sender attribution do not span the missing text.
+      const gap = document.createElement('div');
+      gap.className = 'agora-header';
+      gap.textContent = historyTruncationMarker.trim();
+      const tail = document.createElement('div');
+      tail.className = 'agora-body';
+      tail.textContent = message.historyTail;
+      parent.append(gap, tail);
+    }
+  }
+}
+
 function renderAcceptedUser(event) {
   ensureConversation();
   const row = document.createElement('div');
@@ -6727,12 +6829,20 @@ function renderAcceptedUser(event) {
   if (state.replayingHistory) row.style.animation = 'none';
   if (event.id) row.dataset.eventId = String(event.id);
   if (event.turnId && event.type !== 'user.message.steered') row.dataset.turnId = event.turnId;
-  row.dataset.requestText = event.text || (event.attachments || []).map(attachment => attachment.name).join(', ');
   const message = document.createElement('div');
   message.className = 'user-message';
   const bubble = document.createElement('div');
   bubble.className = 'message-bubble';
-  renderMessageMarkdown(bubble, event.text);
+  const deliveries = agoraMessages(event);
+  if (deliveries) {
+    row.dataset.requestText = deliveries.map(delivery =>
+      'fragment' in delivery ? 'Truncated history fragment' : 'Agora · ' + delivery.body).join('\n\n');
+    bubble.classList.add('agora-message');
+    renderAgoraMessages(bubble, deliveries, true);
+  } else {
+    row.dataset.requestText = event.text || (event.attachments || []).map(attachment => attachment.name).join(', ');
+    renderMessageMarkdown(bubble, event.text);
+  }
   appendMessageAttachments(bubble, event.attachments || []);
   message.append(bubble);
   row.append(message);
@@ -6772,7 +6882,13 @@ function pendingMessageText(event) {
 
 function renderPendingMessageContent(pending) {
   pending.item.classList.remove('editing');
-  pending.text.textContent = pendingMessageText(pending.event);
+  const deliveries = agoraMessages(pending.event);
+  if (deliveries) {
+    pending.text.replaceChildren();
+    renderAgoraMessages(pending.text, deliveries);
+  } else {
+    pending.text.textContent = pendingMessageText(pending.event);
+  }
   pending.actions.replaceChildren();
   const status = document.createElement('span');
   status.className = 'pending-message-status';

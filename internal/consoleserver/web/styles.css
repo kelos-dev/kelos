@@ -434,6 +434,15 @@ a.graph-resource:hover, a.graph-resource:focus-visible { background: color-mix(i
 .message-bubble pre { max-width: 100%; margin: 0; overflow-x: auto; border: 0; background: var(--code-bg); color: var(--code-ink); white-space: pre; overflow-wrap: normal; }
 .message-bubble pre code { display: block; min-width: max-content; padding: 12px 14px; font: 12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace; white-space: inherit; }
 .user .message-bubble { background: var(--accent-soft); }
+.user .message-bubble.agora-message { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+.agora-header { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 6px; color: var(--muted); font-size: 11px; line-height: 1.4; white-space: normal; }
+.agora-label { padding: 2px 6px; border-radius: 5px; background: color-mix(in srgb, var(--attention) 10%, transparent); color: var(--attention); font-size: 10px; font-weight: 700; }
+.agora-header bdi { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 12px; font-weight: 600; }
+.agora-body > :first-child { margin-top: 0; }
+.agora-body > :last-child { margin-bottom: 0; }
+.agora-body + .agora-header { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.agora-fragment { margin: 10px 0; color: var(--muted); font-size: 12px; }
+.agora-fragment summary { cursor: pointer; }
 .message-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
 .message-attachment { display: inline-flex; max-width: 260px; flex-direction: column; gap: 5px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 9px; color: var(--accent-2); font-size: 11px; text-decoration: none !important; }
 .workspace-image { max-width: 100%; max-height: 24rem; object-fit: contain; }
@@ -609,7 +618,7 @@ a.graph-resource:hover, a.graph-resource:focus-visible { background: color-mix(i
 .prompt-history-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .prompt-history-heading span { flex: 1; color: var(--muted); font-size: 11px; }
 .prompt-history-heading button { padding: 5px 9px; font-size: 11px; }
-.prompt-history-item pre { margin: 12px 0 0; max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; }
+.prompt-history-text { margin: 12px 0 0; max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; }
 .prompt-history-item p, #prompts-status { color: var(--muted); font-size: 12px; }
 .session-dialog > form { padding: 23px; }
 .display-name-dialog { width: min(94vw, 420px); }

@@ -2087,6 +2087,82 @@ function testHistoryToolCompletionRendersOutputWithoutStart() {
   assert.equal(card.querySelector('.tool-output-preview').textContent, 'result');
 }
 
+function testAgoraMessages() {
+  resetHarness();
+  const reply = '<agora-message from="peer" from-name="A &amp; B&#39;s reviewer" id="msg_2" conversation="c_1" participants="alice,bob,peer" reply-to="msg_1" sequence="42" created-at="2026-01-02T03:04:05.123Z" truncated="true">if a &lt; b &amp;&amp; c &gt; d&#xD;&#xA;&#x9;return &#34;&amp;lt;&#34;</agora-message>';
+  const body = 'if a < b && c > d\r\n\treturn "&lt;"';
+  handleEvent({type: 'history.start'});
+  handleEvent({type: 'user.message', id: 1, text: reply});
+  handleEvent({type: 'history.end'});
+  handleEvent({type: 'user.message.steered', id: 2, turnId: 'active', requestId: 'agora:d_2', text: reply});
+  const rows = elements.messages.querySelectorAll('.event-row.user');
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    const header = row.querySelector('.agora-header');
+    assert.equal(header.querySelector('.agora-label').textContent, 'Agora');
+    assert.equal(header.querySelector('bdi').textContent, "A & B's reviewer");
+    assert.match(header.textContent, /Unverified · Reply · Truncated/);
+    assert.equal(row.querySelector('.agora-body').textContent, body);
+    assert.equal(row.dataset.requestText, 'Agora · ' + body);
+    assert.doesNotMatch(row.textContent, /agora-message|peer|msg_|c_1|participants|sequence/);
+  }
+
+  const message = '<agora-message from="builder" id="msg_3" conversation="c_2" participants="alice,builder" sequence="43" created-at="2026-01-02T03:04:06Z" truncated="false">Ready</agora-message>';
+  handleEvent({type: 'user.message', turnId: 'queued', text: message});
+  assert.equal(elements.pending.querySelector('bdi').textContent, 'builder');
+  assert.doesNotMatch(elements.pending.textContent, /agora-message|Reply|Truncated/);
+  const merged = message + '\n\n' + reply;
+  handleEvent({type: 'user.message.updated', turnId: 'queued', text: merged});
+  assert.deepEqual(elements.pending.querySelectorAll('.agora-body').map(node => node.textContent), ['Ready', body]);
+  assert.equal(state.pendingMessage.event.text, merged);
+  handleEvent({type: 'turn.started', turnId: 'queued'});
+  assert.deepEqual(elements.messages.lastChild.querySelectorAll('.agora-body').map(node => node.textContent), ['Ready', body]);
+
+  openPromptNavigation([{id: 1, text: reply}]);
+  assert.equal(elements.promptsList.querySelector('.agora-body').textContent, body);
+  assert.doesNotMatch(elements.promptsList.textContent, /agora-message|msg_2/);
+  elements.promptsList.querySelectorAll('button').find(button => button.textContent === 'Use XML').listeners.get('click')();
+  assert.equal(elements.input.value, reply);
+
+  handleEvent({type: 'assistant.message', text: reply});
+  assert.equal(elements.messages.lastChild.querySelector('.message-bubble').textContent, reply);
+  handleEvent({type: 'user.message', text: reply, attachments: [{id: 'example', name: 'example.xml'}]});
+  assert.equal(elements.messages.lastChild.dataset.requestText, reply);
+  assert.match(elements.messages.lastChild.textContent, /example\.xml/);
+}
+
+function testAgoraHistoryTruncation() {
+  resetHarness();
+  const marker = '\n… history item truncated …\n';
+  const available = 32 * 1024 - Buffer.byteLength(marker);
+  const headBytes = Math.floor(available / 2);
+  const tailBytes = available - headBytes;
+  handleEvent({type: 'history.start'});
+  for (const truncated of [true, false]) {
+    const start = `<agora-message from="peer" id="msg_4" conversation="c_1" participants="alice,peer" sequence="44" created-at="2026-01-02T03:04:07Z" truncated="${truncated}">`;
+    const head = 'x'.repeat(headBytes - start.length - 3);
+    // Cut inside &amp; in both a sender preview and a shorter, heavily escaped body.
+    const middle = truncated ? 'y'.repeat(32 * 1024 - head.length - 2) : '&lt;'.repeat(5000);
+    const full = start + head + '&amp;' + middle + '&gt;</agora-message>';
+    const text = full.slice(0, headBytes) + marker + full.slice(-tailBytes);
+    handleEvent({type: 'user.message', text});
+    const row = elements.messages.lastChild;
+    assert.match(row.querySelector('.agora-header').textContent, /Truncated/);
+    assert.equal(row.querySelector('.agora-body').textContent, head);
+    assert.match(row.textContent, /… history item truncated …/);
+    assert.ok(row.textContent.endsWith('>'));
+    assert.doesNotMatch(row.textContent, /agora-message|&am|&gt;/);
+  }
+  const intact = '<agora-message from="peer" id="msg_5" conversation="c_1" participants="alice,peer" sequence="45" created-at="2026-01-02T03:04:08Z" truncated="false">Ready</agora-message>';
+  const fragment = '<agora-message from="other" id="msg_' + marker + 'remaining text</agora-message>';
+  handleEvent({type: 'user.message', text: [intact, fragment, intact].join('\n\n')});
+  const batch = elements.messages.lastChild;
+  assert.deepEqual(batch.querySelectorAll('.agora-body').map(node => node.textContent), ['Ready', 'Ready']);
+  assert.equal(batch.querySelector('details').lastChild.textContent, fragment);
+  assert.equal(batch.dataset.requestText, 'Agora · Ready\n\nTruncated history fragment\n\nAgora · Ready');
+  handleEvent({type: 'history.end'});
+}
+
 function testUserAttachmentRendering() {
   resetHarness();
   state.selected = {namespace: 'team-a', name: 'chat'};
@@ -2660,6 +2736,8 @@ testToolOutputStreamsBeforeCompletion();
 testGoalRendering();
 testToolOutputRenderingNormalizesCarriageReturns();
 testHistoryToolCompletionRendersOutputWithoutStart();
+testAgoraMessages();
+testAgoraHistoryTruncation();
 testUserAttachmentRendering();
 testCurrentRequestTracksScrolledTurn();
 testCurrentRequestScrollUpdatesAreThrottled();

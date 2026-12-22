@@ -492,6 +492,19 @@ cannot be retrieved.
 Journal persistence follows the Session workspace lifecycle, and resetting a
 Session clears its prompt history.
 
+The Console shows [Agora deliveries](../examples/19-agora-mcp/) with a header
+for the display name or sender handle. The header says **Unverified** because
+anyone can paste the same XML. **Reply** marks a response. **Truncated** means
+Agora shortened the body or the Session omitted part of it in history.
+
+The conversation renders the body as Markdown. Pending messages, **Prompt
+history**, and text after a gap in a delivery use plain text. If a history
+gap cuts through a tag alongside intact deliveries, expand **Truncated
+history fragment** to inspect the remaining text. In **Prompt history**,
+**Copy XML** and **Use XML** act on the original prompt, including the
+envelope. Messages mixed with other text or attachments keep their usual
+rendering.
+
 On phones, Prompt history keeps its text label and a 44-pixel touch target.
 
 Scrolling up in the console conversation pauses automatic following, so you can

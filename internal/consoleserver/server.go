@@ -45,6 +45,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
+	"github.com/kelos-dev/kelos/internal/agentlog"
 	"github.com/kelos-dev/kelos/internal/sessionattachment"
 	"github.com/kelos-dev/kelos/internal/sessionreset"
 	"github.com/kelos-dev/kelos/internal/sessionruntime"
@@ -963,6 +964,11 @@ func (s *Server) getTaskLogs(writer http.ResponseWriter, request *http.Request, 
 	if !s.requireAccess(writer, request, access("get", "tasks", namespace, name), access("get", "tasks/logs", namespace, name)) {
 		return
 	}
+	format := request.URL.Query().Get("format")
+	if format != "" && format != "raw" && format != "formatted" {
+		writeError(writer, http.StatusBadRequest, fmt.Sprintf("Task %q log format %q is not supported; use raw or formatted", name, format))
+		return
+	}
 	var task kelos.Task
 	if err := s.client.Get(request.Context(), client.ObjectKey{Namespace: namespace, Name: name}, &task); err != nil {
 		writeKubernetesError(writer, fmt.Sprintf("getting Task %q", name), err)
@@ -971,6 +977,15 @@ func (s *Server) getTaskLogs(writer http.ResponseWriter, request *http.Request, 
 	if task.Status.PodName == "" {
 		writeError(writer, http.StatusConflict, fmt.Sprintf("Task %q has no pod yet", name))
 		return
+	}
+	var agentType string
+	if format == "formatted" {
+		var err error
+		agentType, err = s.taskAgentType(request.Context(), &task)
+		if err != nil {
+			writeKubernetesError(writer, fmt.Sprintf("resolving agent type for Task %q", name), err)
+			return
+		}
 	}
 
 	logs, err := s.readTaskLogs(request.Context(), &task)
@@ -982,10 +997,88 @@ func (s *Server) getTaskLogs(writer http.ResponseWriter, request *http.Request, 
 		writeKubernetesError(writer, fmt.Sprintf("getting logs for Task %q", name), err)
 		return
 	}
+	if format == "formatted" {
+		// Format after tailing so the line and byte limits apply to raw output.
+		entries, err := formatTaskLogs(agentType, logs)
+		if err != nil {
+			writeError(writer, http.StatusInternalServerError, fmt.Sprintf("formatting logs for Task %q: %v", name, err))
+			return
+		}
+		writeJSON(writer, http.StatusOK, entries)
+		return
+	}
 
 	writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(writer, logs)
+}
+
+// taskLogEntry is one uninterrupted run of agent text or status lines.
+type taskLogEntry struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+// taskLogRecorder collects formatted output in write order.
+type taskLogRecorder struct {
+	entries []taskLogEntry
+	kind    string
+	text    strings.Builder
+}
+
+func (r *taskLogRecorder) flush() {
+	if r.text.Len() > 0 {
+		r.entries = append(r.entries, taskLogEntry{Kind: r.kind, Text: r.text.String()})
+		r.text.Reset()
+	}
+}
+
+type taskLogWriter struct {
+	recorder *taskLogRecorder
+	kind     string
+}
+
+func (w taskLogWriter) Write(data []byte) (int, error) {
+	if w.recorder.kind != w.kind {
+		w.recorder.flush()
+		w.recorder.kind = w.kind
+	}
+	return w.recorder.text.Write(data)
+}
+
+// formatTaskLogs keeps agent text apart from status lines, so agent text that
+// looks like a status line is not displayed as one.
+func formatTaskLogs(agentType, logs string) ([]taskLogEntry, error) {
+	recorder := &taskLogRecorder{entries: []taskLogEntry{}}
+	err := agentlog.Format(agentType, strings.NewReader(logs), taskLogWriter{recorder, "text"}, taskLogWriter{recorder, "status"})
+	if err != nil {
+		return nil, err
+	}
+	recorder.flush()
+	return recorder.entries, nil
+}
+
+// taskAgentType returns the agent type that produced the Task's logs. A
+// WorkerPool's type can change after its Pod starts, so WorkerPool Tasks use
+// the KELOS_AGENT_TYPE of the agent container in the Pod that ran them.
+func (s *Server) taskAgentType(ctx context.Context, task *kelos.Task) (string, error) {
+	if task.Spec.WorkerPoolRef != nil {
+		var pod corev1.Pod
+		if err := s.client.Get(ctx, client.ObjectKey{Namespace: task.Namespace, Name: task.Status.PodName}, &pod); err != nil {
+			return "", err
+		}
+		for _, container := range pod.Spec.Containers {
+			if container.Name != kelos.AgentContainerName {
+				continue
+			}
+			for _, env := range container.Env {
+				if env.Name == "KELOS_AGENT_TYPE" && env.Value != "" {
+					return env.Value, nil
+				}
+			}
+		}
+	}
+	return agentlog.ResolveType(ctx, s.client, task.Namespace, task)
 }
 
 func (s *Server) readTaskLogs(ctx context.Context, task *kelos.Task) (string, error) {

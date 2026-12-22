@@ -13,7 +13,7 @@ function slice(start, end) {
 
 function element() {
   return {
-    append() {}, replaceChildren() {}, setAttribute() {}, removeAttribute() {}, close() {}, focus() {},
+    append() {}, replaceChildren(...items) { this.children = items; }, setAttribute() {}, removeAttribute() {}, close() {}, focus() {},
     classList: {remove() {}},
   };
 }
@@ -37,13 +37,13 @@ function harness(url = 'https://console.example/', sessions = []) {
         },
       },
     },
-    state: {namespace: 'team-a', namespaces: ['team-a', 'team-b'], namespaceGeneration: 0, sessionListGeneration: 0, consoleView: 'overview', selected: null, sessions, resourceGroups: [], resourceDetailGeneration: 0, resourceDetailLogGeneration: 0},
+    state: {namespace: 'team-a', namespaces: ['team-a', 'team-b'], namespaceGeneration: 0, sessionListGeneration: 0, consoleView: 'overview', selected: null, sessions, resourceGroups: [], resourceDetailGeneration: 0, resourceDetailLogGeneration: 0, resourceLogFormat: 'formatted'},
     elements: Object.fromEntries([
       'overviewView', 'sessionsView', 'resourcesView', 'resourceDetailPanel', 'adminView', 'sessionSidebar',
       'resourceDetailSummaryTab', 'resourceDetailRelationshipsTab', 'resourceDetailSummaryPanel', 'resourceDetailRelationshipsPanel',
       'backToResources', 'resourceDetailTitle', 'resourceDetailSubtitle', 'resourceDetailTabs',
       'resourceDetailLogsTab', 'resourceDetailManifestTab', 'resourceDetailLogsPanel', 'resourceDetailManifestPanel',
-      'refreshResourceLogs', 'resourceDetailLogs', 'resourceDetailYAML', 'taskSpawnerLifecycle',
+      'refreshResourceLogs', 'resourceDetailLogs', 'resourceDetailFormattedLogs', 'resourceDetailYAML', 'taskSpawnerLifecycle',
       'taskSpawnerLifecycleButton', 'taskSpawnerLifecycleStatus', 'taskSpawnerLifecycleError',
       'taskSpawnerRunForm', 'taskSpawnerRunValues', 'taskSpawnerRunError', 'taskSpawnerRunButton',
       'overviewButton', 'sessionsButton', 'resourcesButton', 'adminButton', 'messages',
@@ -55,8 +55,8 @@ function harness(url = 'https://console.example/', sessions = []) {
     async switchNamespace(namespace, options) { c.state.namespace = namespace; c.selectSession(null, false, options); },
     async loadSessions() { return c.state.sessions; },
     resourceCollections: () => c.state.resourceGroups.flatMap(group => group.resources),
-    api: async path => { requests.push(path); return {kind: 'Task', yaml: 'kind: Task'}; },
-    apiText: async path => { requests.push(path); return 'task logs'; },
+    api: async path => { requests.push(path); return path.includes('/logs?') ? [{kind: 'text', text: 'task logs'}] : {kind: 'Task', yaml: 'kind: Task'}; },
+    renderMessageMarkdown: (target, text) => { target.textContent = text; },
     async syncPushSubscription() {},
     sessionKey: session => `${session.namespace}/${session.name}`,
     showToast: message => toasts.push(message),
@@ -256,15 +256,15 @@ async function testResourcePagesAndHistory() {
   assert.equal(h.c.elements.resourcesView.hidden, false);
   assert.equal(h.c.elements.resourceDetailTitle.textContent, 'Task build');
   assert.equal(h.c.elements.resourceDetailYAML.textContent, 'kind: Task');
-  assert.equal(h.c.elements.resourceDetailLogs.textContent, 'task logs');
-  assert.deepEqual(h.requests, ['/api/resources/tasks/team-b/build', '/api/resources/tasks/team-b/build/logs']);
+  assert.deepEqual(h.c.elements.resourceDetailFormattedLogs.children.map(row => row.textContent), ['task logs']);
+  assert.deepEqual(h.requests, ['/api/resources/tasks/team-b/build', '/api/resources/tasks/team-b/build/logs?format=formatted']);
   assert.equal(h.entries.length, 1);
   assert.equal(h.c.window.location.pathname, '/namespaces/team-b/resources/tasks/build');
   assert.equal(h.c.window.location.search, '?other=keep');
 
   await h.c.openResourceDetail({resource: 'tasks', kind: 'Task'}, {namespace: 'team-b', name: 'test'});
   assert.equal(h.c.window.location.pathname, '/namespaces/team-b/resources/tasks/test');
-  assert.deepEqual(h.requests.slice(-2), ['/api/resources/tasks/team-b/test', '/api/resources/tasks/team-b/test/logs']);
+  assert.deepEqual(h.requests.slice(-2), ['/api/resources/tasks/team-b/test', '/api/resources/tasks/team-b/test/logs?format=formatted']);
   assert.equal(h.entries.length, 2);
   await h.move(-1);
   assert.equal(h.c.elements.resourceDetailTitle.textContent, 'Task build');

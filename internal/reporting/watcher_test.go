@@ -1714,7 +1714,7 @@ func (f *fakeProgressReader) ReadProgress(ctx context.Context, namespace, podNam
 	return f.text
 }
 
-func TestSlackTaskReporterResolveAgentType(t *testing.T) {
+func TestSlackTaskReporter_PassesAgentTypeToProgressReader(t *testing.T) {
 	tests := []struct {
 		name string
 		task *kelos.Task
@@ -1755,20 +1755,51 @@ func TestSlackTaskReporterResolveAgentType(t *testing.T) {
 			},
 			want: "opencode",
 		},
+		{
+			name: "missing worker pool",
+			task: &kelos.Task{
+				ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default"},
+				Spec: kelos.TaskSpec{
+					WorkerPoolRef: &kelos.WorkerPoolReference{Name: "missing"},
+				},
+			},
+			want: "",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			tt.task.UID = "uid-agent-type"
+			tt.task.Annotations = map[string]string{
+				AnnotationSlackReporting:   "enabled",
+				AnnotationSlackChannel:     "C123ABC",
+				AnnotationSlackThreadTS:    "1234567890.123456",
+				AnnotationSlackReportPhase: "accepted",
+			}
+			tt.task.Status = kelos.TaskStatus{Phase: kelos.TaskPhaseRunning, PodName: "test-pod"}
 			objects := []client.Object{tt.task}
 			if tt.pool != nil {
 				objects = append(objects, tt.pool)
 			}
 			cl := fake.NewClientBuilder().WithScheme(newTestScheme()).WithObjects(objects...).Build()
-			tr := &SlackTaskReporter{Client: cl}
+			posts := 0
+			reporter := &fakeSlackReporter{
+				postFn: func(ctx context.Context, channel, threadTS string, msg SlackMessage) (string, error) {
+					posts++
+					return "1234567890.111111", nil
+				},
+			}
+			progress := &fakeProgressReader{text: "Working on it...", agentType: "unread"}
+			tr := &SlackTaskReporter{Client: cl, Reporter: reporter, ProgressReader: progress}
 
-			got := tr.resolveAgentType(context.Background(), tt.task)
-			if got != tt.want {
-				t.Fatalf("resolveAgentType() = %q, want %q", got, tt.want)
+			if err := tr.ReportTaskStatus(context.Background(), tt.task); err != nil {
+				t.Fatal(err)
+			}
+			if progress.agentType != tt.want {
+				t.Errorf("agent type = %q, want %q", progress.agentType, tt.want)
+			}
+			if posts != 1 {
+				t.Errorf("posts = %d, want 1", posts)
 			}
 		})
 	}

@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
+	"github.com/kelos-dev/kelos/internal/agentlog"
 )
 
 const (
@@ -663,24 +664,6 @@ func (tr *SlackTaskReporter) persistSlackReportingState(ctx context.Context, tas
 	return nil
 }
 
-func (tr *SlackTaskReporter) resolveAgentType(ctx context.Context, task *kelos.Task) string {
-	if task.Spec.Worker != nil && task.Spec.Worker.Type != "" {
-		return task.Spec.Worker.Type
-	}
-	if task.Spec.Type != "" {
-		return task.Spec.Type
-	}
-	if task.Spec.WorkerPoolRef == nil || tr.Client == nil {
-		return ""
-	}
-
-	var pool kelos.WorkerPool
-	if err := tr.Client.Get(ctx, client.ObjectKey{Name: task.Spec.WorkerPoolRef.Name, Namespace: task.Namespace}, &pool); err != nil {
-		return ""
-	}
-	return pool.Spec.Worker.Type
-}
-
 // updateProgress reads the agent's pod logs and updates the progress message
 // in the Slack thread. On the first call for a task, it posts a new reply and
 // records the message timestamp. Subsequent calls edit the same message
@@ -713,7 +696,9 @@ func (tr *SlackTaskReporter) updateProgress(ctx context.Context, task *kelos.Tas
 
 	containerName := kelos.AgentContainerName
 
-	text := tr.ProgressReader.ReadProgress(ctx, task.Namespace, podName, containerName, tr.resolveAgentType(ctx, task))
+	// Best effort: a failed WorkerPool lookup must not block progress replies.
+	agentType, _ := agentlog.ResolveType(ctx, tr.Client, task.Namespace, task)
+	text := tr.ProgressReader.ReadProgress(ctx, task.Namespace, podName, containerName, agentType)
 	if text == "" {
 		return nil
 	}
@@ -905,7 +890,8 @@ func (tr *SlackTaskReporter) UpdateActivityIndicator(ctx context.Context, task *
 
 	containerName := kelos.AgentContainerName
 
-	text := tr.ActivityReader.ReadActivity(ctx, task.Namespace, podName, containerName, tr.resolveAgentType(ctx, task))
+	agentType, _ := agentlog.ResolveType(ctx, tr.Client, task.Namespace, task)
+	text := tr.ActivityReader.ReadActivity(ctx, task.Namespace, podName, containerName, agentType)
 
 	tr.mu.Lock()
 	state := tr.activity[task.UID]

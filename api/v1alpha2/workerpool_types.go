@@ -64,6 +64,11 @@ type WorkerPoolSpec struct {
 	// +kubebuilder:validation:Required
 	Worker WorkerSpec `json:"worker"`
 
+	// EnableExternalResults permits use of Task.spec.resultsStorageRef on this pool.
+	// Requires a configured results backend and admission webhooks.
+	// +optional
+	EnableExternalResults bool `json:"enableExternalResults,omitempty"`
+
 	// Replicas is the desired number of persistent worker pods.
 	// Defaults to 1 if not specified. Set to 0 to pause the pool.
 	// +optional

@@ -259,7 +259,36 @@ Two concrete recommendations:
 already reads the file on each invocation, with the `$GITHUB_TOKEN` env
 var as a fallback for images that have not adopted the file.
 
+## External file results
+
+For [external results storage](reference.md#external-results-storage), ship the
+matching `/kelos/kelos-capture` and put `kelos-results` on PATH. Kelos supplies
+`KELOS_RESULTS_DIR` for regular result files, `KELOS_RESULTS_TASK_UID` for the
+assignment and `KELOS_RESULTS_RECEIPT` for completion metadata. Leave these
+variables and the read-only mount at `/var/run/kelos-results` intact. Never log
+the credential file. WorkerPool images must use each assignment's environment
+and cleanly exit after one execution.
+
+The capture process streams agent output to logs and writes metadata to the
+receipt. After both commands succeed, run the publication step and propagate
+its exit status. For example, in Bash with `errexit` disabled
+
+```bash
+agent "${ARGS[@]}" | /kelos/kelos-capture
+codes=("${PIPESTATUS[@]}")
+if [ "${codes[0]}" -ne 0 ]; then exit "${codes[0]}"; fi
+if [ "${codes[1]}" -ne 0 ]; then exit "${codes[1]}"; fi
+if [ -n "${KELOS_RESULTS_DIR:-}" ]; then
+  exec /kelos/kelos-capture publish
+fi
+```
+
+A missing, truncated or mismatched publication receipt fails the Task. Keep
+output metadata small. The agent's final text never becomes a file automatically.
+
 ## Output Capture
+
+The following marker protocol applies to built-in Kubernetes storage.
 
 The entrypoint should pipe the agent's stdout into `/kelos/kelos-capture`,
 which forwards the stream unchanged to its own stdout and emits

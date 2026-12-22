@@ -94,7 +94,12 @@ type PipelineStage struct {
 //
 // +kubebuilder:validation:XValidation:rule="self.stages.all(stage, self.stages.exists_one(candidate, candidate.name == stage.name))",message="stage names must be unique"
 // +kubebuilder:validation:XValidation:rule="self.stages == oldSelf.stages",message="TaskPipeline stages are immutable after creation"
+// +kubebuilder:validation:XValidation:rule="has(self.resultsStorageRef) == has(oldSelf.resultsStorageRef) && (!has(self.resultsStorageRef) || self.resultsStorageRef == oldSelf.resultsStorageRef)",message="TaskPipeline resultsStorageRef is immutable after creation"
 type TaskPipelineSpec struct {
+	// ResultsStorageRef selects a named external backend. Omit to keep results in Task status.
+	// +optional
+	ResultsStorageRef *ResultsStorageReference `json:"resultsStorageRef,omitempty"`
+
 	// Stages execute in order. Tasks within a matrix stage execute in parallel.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=64
@@ -125,7 +130,12 @@ type PipelineStageStatus struct {
 }
 
 // TaskPipelineStatus defines the observed state of a TaskPipeline.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.resultsStorage) || (has(self.resultsStorage) && self.resultsStorage == oldSelf.resultsStorage)",message="Resolved results storage is immutable"
 type TaskPipelineStatus struct {
+	// ResultsStorage is the pinned location of external results. It contains no credentials.
+	// +optional
+	ResultsStorage *ResultsStorage `json:"resultsStorage,omitempty"`
+
 	// ObservedGeneration is the most recent generation processed by the controller.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`

@@ -406,3 +406,26 @@ func TestRunInvalidDetectionSetting(t *testing.T) {
 		t.Fatalf("run() returned %d, stderr = %q", code, stderr.String())
 	}
 }
+
+func TestResultsCaptureKeepsResponseOnlyInLogs(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("KELOS_RESULTS_DIR", dir)
+	t.Setenv("KELOS_RESULTS_RECEIPT", dir+"/receipt")
+	t.Setenv("KELOS_RESULTS_TASK_UID", "abc")
+	t.Setenv("KELOS_BASE_BRANCH", "")
+	input := `{"type":"result","result":"private text","usage":{"inputTokens":42}}`
+	var stdout, stderr bytes.Buffer
+	if run("cursor", "", strings.NewReader(input), &stdout, &stderr, mockRunner{}) != 0 {
+		t.Fatal(stderr.String())
+	}
+	if stdout.String() != input+"\n" {
+		t.Fatalf("unexpected stdout %q", stdout.String())
+	}
+	data, err := os.ReadFile(dir + "/receipt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != `{"uid":"abc","outputs":["input-tokens: 42"]}` {
+		t.Fatalf("unexpected receipt %s", data)
+	}
+}

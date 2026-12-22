@@ -129,6 +129,11 @@ process.exit(r.status ?? 1);
 fi
 
 agent "${ARGS[@]}" | /kelos/kelos-capture
-AGENT_EXIT_CODE=${PIPESTATUS[0]}
+codes=("${PIPESTATUS[@]}")
+AGENT_EXIT_CODE=${codes[0]}
+if [ -n "${KELOS_RESULTS_DIR:-}" ] && [ "$AGENT_EXIT_CODE" -eq 0 ]; then
+  if [ "${codes[1]}" -ne 0 ]; then exit "${codes[1]}"; fi
+  exec /kelos/kelos-capture publish
+fi
 
 exit $AGENT_EXIT_CODE

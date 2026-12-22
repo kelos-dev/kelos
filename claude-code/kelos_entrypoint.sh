@@ -120,4 +120,8 @@ if [ "$AGENT_EXIT_CODE" -ne 0 ]; then
   exit "$AGENT_EXIT_CODE"
 fi
 
+if [ -n "${KELOS_RESULTS_DIR:-}" ] && [ "$CAPTURE_EXIT_CODE" -eq 0 ]; then
+  /kelos/kelos-capture publish
+  exit $?
+fi
 exit "$CAPTURE_EXIT_CODE"

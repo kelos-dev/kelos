@@ -103,6 +103,8 @@ image: ## Build docker images (use WHAT, IMAGE_PLATFORMS, PUSH=true to customize
 	@for arch in $(IMAGE_ARCHES); do \
 		GOOS=linux GOARCH=$$arch $(MAKE) build WHAT=cmd/kelos-capture; \
 		mv bin/kelos-capture bin/kelos-capture-linux-$$arch; \
+		GOOS=linux GOARCH=$$arch $(MAKE) build WHAT=cmd/kelos-results; \
+		mv bin/kelos-results bin/kelos-results-linux-$$arch; \
 	done
 	@for arch in $(IMAGE_ARCHES); do \
 		GOOS=linux GOARCH=$$arch $(MAKE) build WHAT=cmd/kelos-codex-auth-refresh; \

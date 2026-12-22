@@ -114,6 +114,22 @@ var _ = Describe("WorkerPool Controller", func() {
 
 			Expect(updatedPool.Status.ServiceName).To(Equal("wp-test-pool"))
 			Expect(updatedPool.Status.Phase).To(Equal(kelos.WorkerPoolPhasePending))
+			Expect(updatedPool.Spec.EnableExternalResults).To(BeFalse())
+
+			By("Opting the pool into external results")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, poolKey, updatedPool)).To(Succeed())
+				updatedPool.Spec.EnableExternalResults = true
+				g.Expect(k8sClient.Update(ctx, updatedPool)).To(Succeed())
+			}, timeout, interval).Should(Succeed())
+
+			By("Reporting the missing results backend on the pool")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, poolKey, updatedPool)).To(Succeed())
+				g.Expect(updatedPool.Spec.EnableExternalResults).To(BeTrue())
+				g.Expect(updatedPool.Status.Phase).To(Equal(kelos.WorkerPoolPhaseFailed))
+				g.Expect(updatedPool.Status.Message).To(ContainSubstring("configured results backend"))
+			}, timeout, interval).Should(Succeed())
 		})
 	})
 

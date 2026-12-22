@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	cradmission "sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
 	"github.com/kelos-dev/kelos/internal/admission"
@@ -95,6 +96,7 @@ func main() {
 	var metricsAddr string
 	var watchNamespaces watchscope.Namespaces
 	var admissionWebhooks bool
+	var resultsConfig string
 	var enableLeaderElection bool
 	var probeAddr string
 	var kelosVersion string
@@ -135,7 +137,8 @@ func main() {
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
 	flag.Var(&watchNamespaces, "watch-namespaces", "Comma-separated namespaces to reconcile using namespace-local Roles. Omit for all namespaces.")
-	flag.BoolVar(&admissionWebhooks, "admission-webhooks", true, "Serve the TaskBudget validating webhook.")
+	flag.StringVar(&resultsConfig, "results-backends", "[]", "JSON list of named external results storage backends.")
+	flag.BoolVar(&admissionWebhooks, "admission-webhooks", true, "Serve admission webhooks.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
@@ -322,6 +325,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	backends, err := controller.NewResultsBackends(context.Background(), resultsConfig, admissionWebhooks)
+	if err != nil {
+		setupLog.Error(err, "Unable to configure results storage")
+		os.Exit(1)
+	}
 	jobBuilder := controller.NewJobBuilder()
 	jobBuilder.ClaudeCodeImage = claudeCodeImage
 	jobBuilder.ClaudeCodeImagePullPolicy = corev1.PullPolicy(claudeCodeImagePullPolicy)
@@ -336,20 +344,22 @@ func main() {
 	jobBuilder.CopilotImage = copilotImage
 	jobBuilder.CopilotImagePullPolicy = corev1.PullPolicy(copilotImagePullPolicy)
 	if err = (&controller.TaskReconciler{
-		Client:       mgr.GetClient(),
-		Scheme:       mgr.GetScheme(),
-		JobBuilder:   jobBuilder,
-		Clientset:    clientset,
-		TokenClient:  githubapp.NewTokenClient(),
-		Recorder:     mgr.GetEventRecorderFor("kelos-controller"),
-		BranchLocker: controller.NewBranchLocker(),
+		ResultsBackends: backends,
+		Client:          mgr.GetClient(),
+		Scheme:          mgr.GetScheme(),
+		JobBuilder:      jobBuilder,
+		Clientset:       clientset,
+		TokenClient:     githubapp.NewTokenClient(),
+		Recorder:        mgr.GetEventRecorderFor("kelos-controller"),
+		BranchLocker:    controller.NewBranchLocker(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Task")
 		os.Exit(1)
 	}
 	if err = (&controller.TaskPipelineReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		ResultsBackends: backends,
+		Client:          mgr.GetClient(),
+		Scheme:          mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Unable to create controller", "controller", "TaskPipeline")
 		os.Exit(1)
@@ -439,6 +449,7 @@ func main() {
 		os.Exit(1)
 	}
 	if err = (&controller.WorkerPoolReconciler{
+		ResultsBackends:             backends,
 		NamespacedRBAC:              len(watchNamespaces) > 0,
 		Client:                      mgr.GetClient(),
 		Scheme:                      mgr.GetScheme(),
@@ -476,6 +487,7 @@ func main() {
 	}
 
 	if admissionWebhooks {
+		mgr.GetWebhookServer().Register("/mutate-results-worker", &cradmission.Webhook{Handler: &admission.ResultsWorker{}})
 		if err := ctrl.NewWebhookManagedBy(mgr, &kelos.TaskBudget{}).
 			WithValidator(&admission.TaskBudgetValidator{}).
 			Complete(); err != nil {

@@ -73,12 +73,13 @@ var podLogReadTimeout = 15 * time.Second
 // TaskReconciler reconciles a Task object.
 type TaskReconciler struct {
 	client.Client
-	Scheme       *runtime.Scheme
-	JobBuilder   *JobBuilder
-	Clientset    kubernetes.Interface
-	TokenClient  *githubapp.TokenClient
-	Recorder     record.EventRecorder
-	BranchLocker *BranchLocker
+	ResultsBackends *ResultsBackends
+	Scheme          *runtime.Scheme
+	JobBuilder      *JobBuilder
+	Clientset       kubernetes.Interface
+	TokenClient     *githubapp.TokenClient
+	Recorder        record.EventRecorder
+	BranchLocker    *BranchLocker
 
 	// NowFunc returns the current time. Defaults to time.Now.
 	// Overridable in tests for deterministic behavior.
@@ -133,6 +134,19 @@ func (r *TaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// after the finalizer is in place.
 	if task.Spec.WorkerPoolRef != nil {
 		return ctrl.Result{}, nil
+	}
+
+	if task.Spec.ResultsStorageRef != nil && !isTerminalTaskPhase(task.Status.Phase) && task.Status.ResultsStorage == nil {
+		pinned, err := r.ResultsBackends.pin(ctx, r.Client, &task)
+		if pinned {
+			return ctrl.Result{Requeue: true}, err
+		}
+		if retryResultsSetup(err) {
+			return ctrl.Result{}, err
+		}
+		if err != nil {
+			return ctrl.Result{}, r.failTaskBeforeJob(ctx, &task, err.Error())
+		}
 	}
 
 	// Check if Job already exists
@@ -201,10 +215,22 @@ func (r *TaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return r.createJob(ctx, &task)
 	}
 
+	if task.Spec.ResultsStorageRef != nil && !metav1.IsControlledBy(&job, &task) {
+		return ctrl.Result{}, r.failTaskBeforeJob(ctx, &task, fmt.Sprintf("Job %q belongs to another execution", job.Name))
+	}
+
 	// Update status based on Job status
 	result, err := r.updateStatus(ctx, &task, &job)
 	if err != nil {
 		return result, err
+	}
+
+	if task.Spec.ResultsStorageRef != nil && !isTerminalTaskPhase(task.Status.Phase) {
+		next, refreshErr := r.ResultsBackends.ensureCredentials(ctx, r.Client, &task, &task, jobResultsSecret(&task))
+		if refreshErr != nil {
+			r.recordEvent(&task, corev1.EventTypeWarning, "ResultsRefreshFailed", "Failed to refresh results credentials: %v", refreshErr)
+		}
+		result.RequeueAfter = minimumPositiveDuration(result.RequeueAfter, next)
 	}
 
 	// Refresh the per-task GitHub App installation token when the job
@@ -396,6 +422,21 @@ func (r *TaskReconciler) createJob(ctx context.Context, task *kelos.Task) (ctrl.
 				return ctrl.Result{}, nil
 			}
 			agentConfig.MCPServers = resolved
+		}
+	}
+
+	if task.Spec.ResultsStorageRef != nil {
+		if _, err := r.ResultsBackends.resolve(task.Spec.ResultsStorageRef, task.Status.ResultsStorage); err != nil {
+			return ctrl.Result{}, r.failTaskBeforeJob(ctx, task, err.Error())
+		}
+		if next, err := r.ResultsBackends.ensureCredentials(ctx, r.Client, task, task, jobResultsSecret(task)); err != nil {
+			if err == errResultsTokenExpiring {
+				return ctrl.Result{RequeueAfter: next}, nil
+			}
+			if retryResultsSetup(err) {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{}, r.failTaskBeforeJob(ctx, task, err.Error())
 		}
 	}
 
@@ -855,6 +896,8 @@ func resolveMCPServerSecrets(ctx context.Context, reader client.Reader, namespac
 func (r *TaskReconciler) updateStatus(ctx context.Context, task *kelos.Task, job *batchv1.Job) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
+	external := task.Spec.ResultsStorageRef != nil
+
 	// Discover pod name for the task
 	var podName string
 	podListSucceeded := false
@@ -864,6 +907,27 @@ func (r *TaskReconciler) updateStatus(ctx context.Context, task *kelos.Task, job
 	}); err == nil {
 		podListSucceeded = true
 		podName = latestTaskPodName(pods.Items)
+	} else if external {
+		return ctrl.Result{}, err
+	}
+
+	if external && isTerminalTaskPhase(task.Status.Phase) {
+		if task.Status.Usage != nil {
+			return ctrl.Result{}, r.createTaskRecord(ctx, task)
+		}
+		return ctrl.Result{}, nil
+	}
+
+	var outputs []string
+	var results map[string]string
+	var publicationError error
+	if external && job.Status.Active == 0 && (job.Status.Succeeded > 0 || isJobFailed(job)) {
+		selected, receipt := jobReceipt(job, pods.Items)
+		if selected == "" && job.Status.CompletionTime != nil && time.Since(job.Status.CompletionTime.Time) < outputRetryWindow {
+			return ctrl.Result{RequeueAfter: outputRetryInterval}, nil
+		}
+		podName = selected
+		outputs, results, publicationError = completionResults(task, receipt, job.Status.Succeeded > 0)
 	}
 
 	// Determine the new phase based on Job status
@@ -877,6 +941,12 @@ func (r *TaskReconciler) updateStatus(ctx context.Context, task *kelos.Task, job
 			setStartTime = true
 			r.recordEvent(task, corev1.EventTypeNormal, "TaskRunning", "Task started running")
 		}
+	} else if job.Status.Succeeded > 0 && publicationError != nil {
+		newPhase = kelos.TaskPhaseFailed
+		newMessage = publicationError.Error()
+		setCompletionTime = true
+		r.recordEvent(task, corev1.EventTypeWarning, "ResultsFailed", "%s", newMessage)
+		recordTaskCompleted(task, newPhase)
 	} else if job.Status.Succeeded > 0 {
 		if task.Status.Phase != kelos.TaskPhaseSucceeded {
 			newPhase = kelos.TaskPhaseSucceeded
@@ -899,7 +969,7 @@ func (r *TaskReconciler) updateStatus(ctx context.Context, task *kelos.Task, job
 	phaseChanged := newPhase != ""
 
 	// Check if we should retry capturing outputs for an already-completed task
-	retryOutputs := !phaseChanged &&
+	retryOutputs := !external && !phaseChanged &&
 		len(task.Status.Outputs) == 0 && len(task.Status.Results) == 0 &&
 		task.Status.CompletionTime != nil &&
 		time.Since(task.Status.CompletionTime.Time) < outputRetryWindow
@@ -915,9 +985,7 @@ func (r *TaskReconciler) updateStatus(ctx context.Context, task *kelos.Task, job
 
 	// Read outputs from Pod logs when transitioning to a terminal phase
 	// or retrying capture for an already-completed task
-	var outputs []string
-	var results map[string]string
-	if setCompletionTime || retryOutputs {
+	if !external && (setCompletionTime || retryOutputs) {
 		effectivePodName := podName
 		if effectivePodName == "" {
 			effectivePodName = task.Status.PodName
@@ -948,12 +1016,9 @@ func (r *TaskReconciler) updateStatus(ctx context.Context, task *kelos.Task, job
 			}
 			if setCompletionTime {
 				task.Status.CompletionTime = &now
-				task.Status.Outputs = outputs
-				task.Status.Results = results
-				task.Status.Usage = usageFromResults(results)
 			}
 		}
-		if retryOutputs && (outputs != nil || results != nil) {
+		if setCompletionTime || retryOutputs {
 			task.Status.Outputs = outputs
 			task.Status.Results = results
 			task.Status.Usage = usageFromResults(results)
@@ -998,7 +1063,7 @@ func (r *TaskReconciler) updateStatus(ctx context.Context, task *kelos.Task, job
 	}
 
 	// Requeue to retry output capture when the initial attempt got nothing
-	if setCompletionTime && outputs == nil && results == nil {
+	if !external && setCompletionTime && outputs == nil && results == nil {
 		return ctrl.Result{RequeueAfter: outputRetryInterval}, nil
 	}
 

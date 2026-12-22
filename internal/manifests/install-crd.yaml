@@ -22950,6 +22950,16 @@ spec:
               prompt:
                 description: Prompt is the task prompt to send to the agent.
                 type: string
+              resultsStorageRef:
+                description: ResultsStorageRef selects a named external backend. Omit
+                  to keep results in Task status.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
               ttlSecondsAfterFinished:
                 description: |-
                   TTLSecondsAfterFinished limits the lifetime of a Task that has finished
@@ -30039,6 +30049,28 @@ spec:
                 description: Results contains structured key-value outputs produced
                   by the agent.
                 type: object
+              resultsStorage:
+                description: ResultsStorage is the pinned location of external results.
+                  It contains no credentials.
+                properties:
+                  gcs:
+                    description: GCSResultsStorage locates results in Google Cloud
+                      Storage.
+                    properties:
+                      bucket:
+                        minLength: 1
+                        type: string
+                    required:
+                    - bucket
+                    type: object
+                  type:
+                    enum:
+                    - gcs
+                    type: string
+                required:
+                - gcs
+                - type
+                type: object
               startTime:
                 description: StartTime is when the Task started running.
                 format: date-time
@@ -30070,6 +30102,10 @@ spec:
                     type: integer
                 type: object
             type: object
+            x-kubernetes-validations:
+            - message: Resolved results storage is immutable
+              rule: '!has(oldSelf.resultsStorage) || (has(self.resultsStorage) &&
+                self.resultsStorage == oldSelf.resultsStorage)'
         type: object
     served: true
     storage: true
@@ -30406,6 +30442,16 @@ spec:
           spec:
             description: TaskPipelineSpec defines an ordered sequence of stages.
             properties:
+              resultsStorageRef:
+                description: ResultsStorageRef selects a named external backend. Omit
+                  to keep results in Task status.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
               stages:
                 description: Stages execute in order. Tasks within a matrix stage
                   execute in parallel.
@@ -37575,6 +37621,9 @@ spec:
                 == stage.name))
             - message: TaskPipeline stages are immutable after creation
               rule: self.stages == oldSelf.stages
+            - message: TaskPipeline resultsStorageRef is immutable after creation
+              rule: has(self.resultsStorageRef) == has(oldSelf.resultsStorageRef)
+                && (!has(self.resultsStorageRef) || self.resultsStorageRef == oldSelf.resultsStorageRef)
           status:
             description: TaskPipelineStatus defines the observed state of a TaskPipeline.
             properties:
@@ -37646,6 +37695,28 @@ spec:
               phase:
                 description: Phase represents the current phase of the pipeline.
                 type: string
+              resultsStorage:
+                description: ResultsStorage is the pinned location of external results.
+                  It contains no credentials.
+                properties:
+                  gcs:
+                    description: GCSResultsStorage locates results in Google Cloud
+                      Storage.
+                    properties:
+                      bucket:
+                        minLength: 1
+                        type: string
+                    required:
+                    - bucket
+                    type: object
+                  type:
+                    enum:
+                    - gcs
+                    type: string
+                required:
+                - gcs
+                - type
+                type: object
               stageStatuses:
                 description: StageStatuses contains aggregate status for every pipeline
                   stage.
@@ -37690,6 +37761,10 @@ spec:
                 - name
                 x-kubernetes-list-type: map
             type: object
+            x-kubernetes-validations:
+            - message: Resolved results storage is immutable
+              rule: '!has(oldSelf.resultsStorage) || (has(self.resultsStorage) &&
+                self.resultsStorage == oldSelf.resultsStorage)'
         required:
         - spec
         type: object
@@ -53918,6 +53993,11 @@ spec:
           spec:
             description: WorkerPoolSpec defines the desired state of WorkerPool.
             properties:
+              enableExternalResults:
+                description: |-
+                  EnableExternalResults permits use of Task.spec.resultsStorageRef on this pool.
+                  Requires a configured results backend and admission webhooks.
+                type: boolean
               persistentVolumeClaimRetentionPolicy:
                 description: |-
                   PersistentVolumeClaimRetentionPolicy controls whether the worker PVCs

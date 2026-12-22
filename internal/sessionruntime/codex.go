@@ -935,6 +935,10 @@ func (p *CodexProvider) handleNotification(method string, params json.RawMessage
 		return
 	case "thread/tokenUsage/updated":
 		if usage := codexRuntimeUsage(params); usage != nil {
+			usage.sourceID = threadID
+			if usage.sourceID == "" {
+				usage.sourceID = identity.ThreadID
+			}
 			p.statusMu.Lock()
 			p.usage = usage
 			p.statusMu.Unlock()

@@ -791,6 +791,7 @@ func TestSessionReconcilerResetsPersistentWorkspace(t *testing.T) {
 	}
 
 	session := testSession("chat", "codex")
+	session.Status.Usage = &kelos.TaskUsage{InputTokens: ptr.To[int64](42), OutputTokens: ptr.To[int64](7)}
 	session.Annotations = map[string]string{sessionreset.RequestAnnotation: "reset-1"}
 	statefulSet := testSessionStatefulSet(session)
 	statefulSet.Spec.Replicas = ptr.To(int32(1))
@@ -878,6 +879,9 @@ func TestSessionReconcilerResetsPersistentWorkspace(t *testing.T) {
 	var updatedSession kelos.Session
 	if err := cl.Get(context.Background(), request.NamespacedName, &updatedSession); err != nil {
 		t.Fatal(err)
+	}
+	if !usageEqual(updatedSession.Status.Usage, session.Status.Usage) {
+		t.Fatalf("Session usage after reset = %+v, want %+v", updatedSession.Status.Usage, session.Status.Usage)
 	}
 	if updatedSession.Annotations[sessionreset.RequestAnnotation] != "" || updatedSession.Annotations[sessionreset.StateAnnotation] != "" {
 		t.Fatalf("reset annotations were not cleared: %#v", updatedSession.Annotations)
@@ -1568,6 +1572,7 @@ func TestUpdateSessionStatusInvalidatesStaleRuntimeStatus(t *testing.T) {
 		wantClear bool
 	}{
 		{name: "not ready", phase: kelos.SessionPhasePending, podUID: types.UID("pod-uid"), wantClear: true},
+		{name: "suspended", phase: kelos.SessionPhaseSuspended, wantClear: true},
 		{name: "ready", phase: kelos.SessionPhaseReady, podUID: types.UID("pod-uid"), wantClear: false},
 		{name: "replacement Pod", phase: kelos.SessionPhaseReady, podUID: types.UID("replacement-pod"), wantClear: true},
 	}
@@ -1581,6 +1586,7 @@ func TestUpdateSessionStatusInvalidatesStaleRuntimeStatus(t *testing.T) {
 			session.Status.PodUID = types.UID("pod-uid")
 			session.Status.Model = "gpt-5.6-sol"
 			session.Status.Branch = "feature/status"
+			session.Status.Usage = &kelos.TaskUsage{InputTokens: ptr.To[int64](42)}
 			session.Status.PullRequest = &kelos.SessionPullRequest{
 				URL:   "https://github.com/kelos-dev/kelos/pull/42",
 				State: kelos.SessionPullRequestStateOpen,
@@ -1603,6 +1609,9 @@ func TestUpdateSessionStatusInvalidatesStaleRuntimeStatus(t *testing.T) {
 				UID:       tt.podUID,
 			}}
 
+			if tt.phase == kelos.SessionPhaseSuspended {
+				pod = nil
+			}
 			if err := reconciler.updateSessionStatus(context.Background(), session, pod, tt.phase, "status", "Status"); err != nil {
 				t.Fatal(err)
 			}
@@ -1611,6 +1620,9 @@ func TestUpdateSessionStatusInvalidatesStaleRuntimeStatus(t *testing.T) {
 				t.Fatal(err)
 			}
 			activity := apiMeta.FindStatusCondition(updated.Status.Conditions, kelos.SessionConditionActive)
+			if usage := updated.Status.Usage; usage == nil || ptr.Deref(usage.InputTokens, 0) != 42 {
+				t.Fatalf("Session usage was lost: %#v", usage)
+			}
 			cleared := activity != nil && activity.Status == metav1.ConditionUnknown && updated.Status.Model == "" && updated.Status.Branch == "" && updated.Status.PullRequest == nil
 			if cleared != tt.wantClear {
 				t.Fatalf("runtime-owned status invalidated = %t, want %t: %#v", cleared, tt.wantClear, updated.Status)

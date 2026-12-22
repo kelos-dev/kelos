@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
@@ -303,6 +304,7 @@ func main() {
 		os.Exit(1)
 	}
 
+	metrics.Registry.MustRegister(controller.NewSessionUsageCollector(mgr.GetCache()))
 	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
 	if err != nil {
 		setupLog.Error(err, "unable to create Kubernetes clientset")

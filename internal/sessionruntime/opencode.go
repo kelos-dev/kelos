@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 const (
@@ -58,6 +60,7 @@ type openCodePart struct {
 		Output string `json:"output"`
 		Error  string `json:"error"`
 	} `json:"state"`
+	Cost   *resource.Quantity  `json:"cost"`
 	Tokens *openCodePartTokens `json:"tokens"`
 }
 
@@ -773,7 +776,7 @@ func (p *OpenCodeProvider) handlePartUpdated(raw json.RawMessage) {
 		sink.Emit(event)
 	}
 	if part.Type == "step-finish" || part.Type == "step_finish" {
-		p.recordOpenCodeStepUsage(part.ID, part.Tokens, sink)
+		p.recordOpenCodeStepUsage(part.ID, part.Tokens, part.Cost, sink)
 	}
 }
 
@@ -782,12 +785,15 @@ func (p *OpenCodeProvider) handlePartUpdated(raw json.RawMessage) {
 // session totals and the latest step reflects current context use. Its input
 // field excludes cache tokens and its output field excludes reasoning tokens,
 // so both are added back to count all tokens the model read and generated.
-func (p *OpenCodeProvider) recordOpenCodeStepUsage(partID string, tokens *openCodePartTokens, sink EventSink) {
-	if tokens == nil {
+func (p *OpenCodeProvider) recordOpenCodeStepUsage(partID string, tokens *openCodePartTokens, cost *resource.Quantity, sink EventSink) {
+	if tokens == nil && cost == nil {
 		return
 	}
-	input := tokens.Input + tokens.Cache.Read + tokens.Cache.Write
-	output := tokens.Output + tokens.Reasoning
+	var input, output int64
+	if tokens != nil {
+		input = tokens.Input + tokens.Cache.Read + tokens.Cache.Write
+		output = tokens.Output + tokens.Reasoning
+	}
 	changed := false
 	p.statusMu.Lock()
 	if p.usage == nil {
@@ -802,10 +808,17 @@ func (p *OpenCodeProvider) recordOpenCodeStepUsage(partID string, tokens *openCo
 			p.usage.InputTokens += input
 			p.usage.OutputTokens += output
 			p.usage.TotalTokens += input + output
+			if cost != nil && cost.Sign() >= 0 {
+				total := cost.DeepCopy()
+				if p.usage.CostUSD != nil {
+					total.Add(*p.usage.CostUSD)
+				}
+				p.usage.CostUSD = &total
+			}
 			changed = true
 		}
 	}
-	if context := input + output; p.usage.ContextTokens != context {
+	if context := input + output; tokens != nil && p.usage.ContextTokens != context {
 		p.usage.ContextTokens = context
 		changed = true
 	}

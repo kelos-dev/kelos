@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
 )
@@ -30,6 +32,31 @@ func TestPrintSessionDetailIncludesActivity(t *testing.T) {
 	printSessionDetail(&output, session)
 	if !regexp.MustCompile(`(?m)^Active:\s+True$`).MatchString(output.String()) {
 		t.Fatalf("Session detail is missing activity: \n%s", output.String())
+	}
+}
+
+func TestPrintSessionDetailUsage(t *testing.T) {
+	session := &kelos.Session{Status: kelos.SessionStatus{Usage: &kelos.TaskUsage{
+		InputTokens: ptr.To[int64](125), OutputTokens: ptr.To[int64](14),
+	}}}
+	var output bytes.Buffer
+	printSessionDetail(&output, session)
+	if strings.Contains(output.String(), "Cost (USD):") {
+		t.Fatalf("unreported cost was printed:\n%s", output.String())
+	}
+	session.Status.Usage.CostUSD = ptr.To(resource.MustParse("0"))
+	output.Reset()
+	printSessionDetail(&output, session)
+	if !regexp.MustCompile(`(?m)^Cost \(USD\):\s+0$`).MatchString(output.String()) {
+		t.Fatalf("missing reported zero cost:\n%s", output.String())
+	}
+	session.Status.Usage.CostUSD = ptr.To(resource.MustParse("125m"))
+	output.Reset()
+	printSessionDetail(&output, session)
+	for _, pattern := range []string{`(?m)^Cost \(USD\):\s+0\.125$`, `(?m)^Input Tokens:\s+125$`, `(?m)^Output Tokens:\s+14$`} {
+		if !regexp.MustCompile(pattern).MatchString(output.String()) {
+			t.Errorf("missing %q in Session details:\n%s", pattern, output.String())
+		}
 	}
 }
 

@@ -437,6 +437,18 @@ func printSessionDetail(w io.Writer, session *kelos.Session) {
 	if condition := apiMeta.FindStatusCondition(session.Status.Conditions, kelos.SessionConditionActive); condition != nil {
 		printField(w, "Active", string(condition.Status))
 	}
+	if usage := session.Status.Usage; usage != nil {
+		if usage.CostUSD != nil {
+			cost := usage.CostUSD.DeepCopy()
+			printField(w, "Cost (USD)", cost.AsDec().String())
+		}
+		if usage.InputTokens != nil {
+			printField(w, "Input Tokens", fmt.Sprint(*usage.InputTokens))
+		}
+		if usage.OutputTokens != nil {
+			printField(w, "Output Tokens", fmt.Sprint(*usage.OutputTokens))
+		}
+	}
 	if policy := session.Spec.IdlePolicy; policy != nil && policy.DeleteAfterSeconds != nil {
 		printField(w, "Idle Delete After", fmt.Sprintf("%ds", *policy.DeleteAfterSeconds))
 	}

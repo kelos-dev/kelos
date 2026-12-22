@@ -2637,6 +2637,8 @@ func TestServerRuntimeUpdateDrainIgnoresPendingPublishes(t *testing.T) {
 func TestClaudeResumesConversationWhenPromptSuggestionsChange(t *testing.T) {
 	dir := subsessionStateDir(t)
 	script := `#!/bin/sh
+trap 'exit 0' TERM
+trap 'echo saved >> exits' EXIT
 printf '%s\n' "$*" >> launches
 while IFS= read -r message; do
   printf '%s\n' "$message" >> messages
@@ -2715,6 +2717,10 @@ done
 				}
 			}
 		}
+	}
+	exits, err := os.ReadFile(filepath.Join(dir, "exits"))
+	if err != nil || string(exits) != "saved\nsaved\n" {
+		t.Fatalf("Claude did not exit gracefully on both reloads: %q, %v", exits, err)
 	}
 	messages, err := os.ReadFile(filepath.Join(dir, "messages"))
 	if err != nil || !strings.Contains(string(messages), "Output:\\nretained-shell-output") {

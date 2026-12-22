@@ -457,8 +457,7 @@ func TestClaudeProviderEmitsMessageWithoutStreaming(t *testing.T) {
 // TestClaudeProviderRuntimeStatusMapping verifies that the model, token usage,
 // and context window reported by Claude Code become runtime status updates,
 // that repeated per-block usage for one assistant message is counted once, and
-// that a result event's session-cumulative usage replaces the per-message sums
-// (it also covers API calls that never appear as assistant events).
+// that the result's turn usage reconciles those messages without counting them twice.
 func TestClaudeProviderRuntimeStatusMapping(t *testing.T) {
 	provider := &ClaudeProvider{config: ProviderConfig{Effort: "high"}}
 	sink := newProviderTestSink(nil)
@@ -494,8 +493,6 @@ func TestClaudeProviderRuntimeStatusMapping(t *testing.T) {
 	if live.Usage == nil || live.Usage.InputTokens != 220 || live.Usage.OutputTokens != 15 {
 		t.Fatalf("Claude mid-turn runtime status = %#v", live)
 	}
-	// The result event's cumulative usage exceeds the visible message sums and
-	// replaces them.
 	status := events[2].Runtime
 	if status.Model != "claude-opus-4-6" ||
 		status.Effort != "high" ||
@@ -540,4 +537,93 @@ func TestClaudeProviderStreamingSuppressesAssembledMessage(t *testing.T) {
 	if got := sink.snapshot(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Claude events = %#v, want %#v", got, want)
 	}
+}
+
+func TestClaudeResultUsageAcrossTurnsAndResume(t *testing.T) {
+	dir := subsessionStateDir(t)
+	g := testSubsessionGroup(t, dir)
+	provider := &ClaudeProvider{}
+	send := func(line string) {
+		t.Helper()
+		if _, err := provider.handleClaudeLine([]byte(line), g.root.events); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(`{"type":"result","session_id":"one","total_cost_usd":0,"usage":{"input_tokens":60,"output_tokens":10}}`)
+	assertSessionUsage(t, g.usage.Total, 60, 10, "0")
+	send(`{"type":"assistant","message":{"id":"msg","usage":{"input_tokens":5,"output_tokens":1}}}`)
+	send(`{"type":"result","session_id":"one","total_cost_usd":0.125,"usage":{"input_tokens":6,"output_tokens":2}}`)
+	assertSessionUsage(t, g.usage.Total, 66, 12, "0.125")
+	result := `{"type":"result","session_id":"one","total_cost_usd":0.25,"usage":{"input_tokens":1,"output_tokens":1},"modelUsage":{"main":{"inputTokens":30,"cacheReadInputTokens":50,"cacheCreationInputTokens":10,"outputTokens":13},"other":{"inputTokens":10,"outputTokens":2}}}`
+	send(result)
+	assertSessionUsage(t, g.usage.Total, 100, 15, "0.25")
+	g.close()
+	g.root.journal.Close()
+
+	g = testSubsessionGroup(t, dir)
+	provider = &ClaudeProvider{sessionID: "one"}
+	provider.resumeUsage(g.usage.previous(""))
+	send(result)
+	send(`{"type":"result","session_id":"one","total_cost_usd":0.26,"modelUsage":{"main":{"inputTokens":120,"outputTokens":18}}}`)
+	assertSessionUsage(t, g.usage.Total, 120, 18, "0.26")
+	send(`{"type":"result","session_id":"two","total_cost_usd":0.01,"modelUsage":{"main":{"inputTokens":4,"outputTokens":2}}}`)
+	assertSessionUsage(t, g.usage.Total, 124, 20, "0.27")
+}
+
+func TestClaudeResultUsageWhenSuspendedMidResponse(t *testing.T) {
+	dir := subsessionStateDir(t)
+	g := testSubsessionGroup(t, dir)
+	send := func(p *ClaudeProvider, line string) {
+		t.Helper()
+		if _, err := p.handleClaudeLine([]byte(line), g.root.events); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &ClaudeProvider{sessionID: "one"}
+	send(p, `{"type":"result","total_cost_usd":0.0135,"modelUsage":{"main":{"inputTokens":3000,"outputTokens":300}}}`)
+	send(p, `{"type":"assistant","message":{"id":"partial","usage":{"input_tokens":1000,"output_tokens":1}}}`)
+	if live := g.root.runtimeStatusSnapshot().Usage; live == nil || live.InputTokens != 4000 || live.OutputTokens != 301 {
+		t.Fatalf("live usage = %+v", live)
+	}
+	g.close()
+	g.root.journal.Close()
+
+	g = testSubsessionGroup(t, dir)
+	assertSessionUsage(t, g.usage.Total, 3000, 300, "0.0135")
+	p = &ClaudeProvider{sessionID: "one"}
+	p.resumeUsage(g.usage.previous(""))
+	send(p, `{"type":"assistant","message":{"id":"complete","usage":{"input_tokens":1000,"output_tokens":100}}}`)
+	send(p, `{"type":"result","total_cost_usd":0.018,"usage":{"input_tokens":1000,"output_tokens":100},"modelUsage":{"main":{"inputTokens":4000,"outputTokens":400}}}`)
+	assertSessionUsage(t, g.usage.Total, 4000, 400, "0.018")
+}
+
+func TestClaudeResultUsageAfterForcedExit(t *testing.T) {
+	dir := subsessionStateDir(t)
+	g := testSubsessionGroup(t, dir)
+	send := func(p *ClaudeProvider, line string) {
+		t.Helper()
+		if _, err := p.handleClaudeLine([]byte(line), g.root.events); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(&ClaudeProvider{}, `{"type":"result","session_id":"one","total_cost_usd":10,"modelUsage":{"main":{"inputTokens":100,"outputTokens":15}}}`)
+	g.close()
+	g.root.journal.Close()
+
+	g = testSubsessionGroup(t, dir)
+	p := &ClaudeProvider{sessionID: "one"}
+	p.resumeUsage(g.usage.previous(""))
+	send(p, `{"type":"assistant","message":{"id":"msg","usage":{"input_tokens":20,"output_tokens":3}}}`)
+	send(p, `{"type":"result","total_cost_usd":8,"modelUsage":{"main":{"inputTokens":40,"outputTokens":5}}}`)
+	assertSessionUsage(t, g.usage.Total, 140, 20, "18")
+	send(p, `{"type":"result","total_cost_usd":9,"modelUsage":{"main":{"inputTokens":50,"outputTokens":7}}}`)
+	assertSessionUsage(t, g.usage.Total, 150, 22, "19")
+	g.close()
+	g.root.journal.Close()
+
+	g = testSubsessionGroup(t, dir)
+	p = &ClaudeProvider{sessionID: "one"}
+	p.resumeUsage(g.usage.previous(""))
+	send(p, `{"type":"result","total_cost_usd":12,"usage":{"input_tokens":80,"output_tokens":10},"modelUsage":{"main":{"inputTokens":80,"outputTokens":10}}}`)
+	assertSessionUsage(t, g.usage.Total, 230, 32, "31")
 }

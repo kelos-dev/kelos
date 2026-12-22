@@ -63,6 +63,8 @@ type Config struct {
 	SessionName          string
 	PodUID               types.UID
 	SessionClient        clientv1alpha2.SessionInterface
+
+	subsessionID string
 }
 
 type turnRequest struct {
@@ -234,23 +236,26 @@ func Run(ctx context.Context, config Config) error {
 func serveConversations(ctx context.Context, config Config) error {
 	pendingShell := make(map[string][]shellCommandRecord)
 	for ctx.Err() == nil {
+		var usage *kelos.TaskUsage
 		if config.SessionClient != nil {
 			session, err := config.SessionClient.Get(ctx, config.SessionName, metav1.GetOptions{})
 			if err != nil {
 				return fmt.Errorf("getting Session %q settings: %w", config.SessionName, err)
 			}
 			config.InitialPrompt = session.Spec.InitialPrompt
+			usage = session.Status.Usage
 			config.PromptSuggestions = ptr.Deref(session.Spec.PromptSuggestions, false)
 		}
-		if err := serveSessionGroup(ctx, config, pendingShell); !errors.Is(err, errReloadClaudeSuggestions) {
+		if err := serveSessionGroup(ctx, config, pendingShell, usage); !errors.Is(err, errReloadClaudeSuggestions) {
 			return err
 		}
 	}
 	return nil
 }
 
-func serveSessionGroup(ctx context.Context, config Config, pendingShell map[string][]shellCommandRecord) error {
+func serveSessionGroup(ctx context.Context, config Config, pendingShell map[string][]shellCommandRecord, usage *kelos.TaskUsage) error {
 	group := newSubsessionGroup(ctx, config.PublishSessionStatus)
+	group.usage.Total = usage
 	defer group.close()
 	if len(pendingShell) > 0 {
 		group.newProvider = func(ctx context.Context, cfg ProviderConfig) (Provider, error) {
@@ -314,6 +319,10 @@ func openSessionServer(ctx context.Context, config Config, newProvider func(cont
 	server.subsessions = group
 	if group != nil && group.root == nil {
 		group.root = server
+		if err := group.usage.restore(config.StateDir); err != nil {
+			journal.Close()
+			return nil, err
+		}
 	}
 	if !server.suggestionsEnabled() {
 		if err := journal.Append(Event{Type: EventPromptSuggestion}); err != nil {
@@ -350,12 +359,16 @@ func openSessionServer(ctx context.Context, config Config, newProvider func(cont
 	if config.PublishSessionStatus != nil {
 		server.publishSessionStatus = publishSessionStatus
 	}
-	provider, err := newProvider(ctx, ProviderConfig{
+	providerConfig := ProviderConfig{
 		AgentType: config.AgentType, WorkingDir: config.WorkingDir, StateDir: config.StateDir,
 		Model: config.Model, Effort: config.Effort, PluginDir: config.PluginDir,
 		Environment: config.Environment, EventSink: server.events,
 		PromptSuggestions: config.PromptSuggestions,
-	})
+	}
+	if group != nil {
+		providerConfig.previousUsage = group.usage.previous(config.subsessionID)
+	}
+	provider, err := newProvider(ctx, providerConfig)
 	if err != nil {
 		server.events.close()
 		journal.Close()

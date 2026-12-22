@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"time"
 
 	"github.com/google/uuid"
@@ -2160,7 +2159,7 @@ func (r *SessionReconciler) updateSessionStatus(ctx context.Context, session *ke
 		Message:            message,
 	})
 
-	if reflect.DeepEqual(*original, session.Status) {
+	if apiequality.Semantic.DeepEqual(*original, session.Status) {
 		return nil
 	}
 	if err := r.Status().Update(ctx, session); err != nil {

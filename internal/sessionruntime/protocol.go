@@ -3,6 +3,8 @@ package sessionruntime
 import (
 	"context"
 	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 const (
@@ -140,13 +142,18 @@ type BackgroundTask struct {
 	StartedAt   time.Time `json:"startedAt"`
 }
 
-// RuntimeUsage describes cumulative provider token use and the model context window.
+// RuntimeUsage describes cumulative provider usage and the model context window.
 type RuntimeUsage struct {
-	InputTokens   int64 `json:"inputTokens"`
-	OutputTokens  int64 `json:"outputTokens"`
-	TotalTokens   int64 `json:"totalTokens"`
-	ContextTokens int64 `json:"contextTokens,omitempty"`
-	ContextWindow int64 `json:"contextWindow,omitempty"`
+	// sourceID identifies cumulative counters restored when a provider conversation resumes.
+	sourceID      string
+	provisional   bool               // Live token counts that the provider has not confirmed.
+	countersReset bool               // First result from a resumed provider that restarted its counters.
+	CostUSD       *resource.Quantity `json:"costUSD,omitempty"`
+	InputTokens   int64              `json:"inputTokens"`
+	OutputTokens  int64              `json:"outputTokens"`
+	TotalTokens   int64              `json:"totalTokens"`
+	ContextTokens int64              `json:"contextTokens,omitempty"`
+	ContextWindow int64              `json:"contextWindow,omitempty"`
 }
 
 // RuntimeRateLimit describes one provider usage window.

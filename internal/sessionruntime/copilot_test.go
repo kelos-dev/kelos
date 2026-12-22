@@ -131,14 +131,18 @@ func TestCopilotSession(t *testing.T) {
 		t.Fatalf("events = %#v", events)
 	}
 	status := p.runtimeStatusSnapshot()
-	want := RuntimeUsage{InputTokens: 6, OutputTokens: 2, TotalTokens: 8, ContextTokens: 64, ContextWindow: 128000}
+	want := RuntimeUsage{sourceID: "session-1", InputTokens: 6, OutputTokens: 2, TotalTokens: 8, ContextTokens: 64, ContextWindow: 128000}
 	if status.Model != "selected" || status.Effort != "high" || status.Usage == nil || *status.Usage != want || !slices.Equal(status.Commands, []string{"shell"}) {
 		t.Fatalf("status = %+v, usage = %+v", status, status.Usage)
 	}
 	_ = p.Close()
 	assertProviderTestFile(t, p.statePath, "session-1\n")
+	config.previousUsage = conversationUsage{SourceID: "session-1", InputTokens: 6, OutputTokens: 2}
 	resumed := newProviderTestSink(nil)
 	p = startTestCopilot(t, config, resumed)
+	if usage := p.runtimeStatusSnapshot().Usage; usage == nil || usage.InputTokens != 6 || usage.OutputTokens != 2 {
+		t.Fatalf("resumed usage = %+v", usage)
+	}
 	if !p.saved || len(resumed.snapshot()) != 0 {
 		t.Fatalf("expected a resumed session without replayed events, got %#v", resumed.snapshot())
 	}
@@ -217,4 +221,17 @@ func TestCopilotRejectsMissingConversation(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "unknown session") {
 		t.Fatal(err)
 	}
+}
+
+func TestCopilotCumulativeUSDCost(t *testing.T) {
+	g := testSubsessionGroup(t, subsessionStateDir(t))
+	p := &CopilotProvider{sessionID: "one", sink: g.root.events, turn: t.Context(), stopInput: func() {}}
+	p.update([]byte(`{"sessionId":"one","update":{"sessionUpdate":"usage_update","cost":{"currency":"credits","amount":4}}}`))
+	if g.usage.Total != nil {
+		t.Fatalf("credits were counted as USD: %+v", g.usage.Total)
+	}
+	p.update([]byte(`{"sessionId":"one","update":{"sessionUpdate":"usage_update","cost":{"currency":"USD","amount":0.15}}}`))
+	p.update([]byte(`{"sessionId":"one","update":{"sessionUpdate":"usage_update","cost":{"currency":"USD","amount":0.25}}}`))
+	p.complete(copilotMessage{Result: []byte(`{"stopReason":"end_turn","usage":{"inputTokens":30,"outputTokens":4}}`)})
+	assertSessionUsage(t, g.usage.Total, 30, 4, "0.25")
 }

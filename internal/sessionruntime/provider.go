@@ -28,6 +28,8 @@ type ProviderConfig struct {
 	PromptSuggestions bool
 	Environment       []string
 	EventSink         EventSink
+
+	previousUsage conversationUsage
 }
 
 // Provider owns a conversation whose events can arrive independently of prompts.

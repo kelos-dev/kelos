@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -61,6 +62,7 @@ type subsessionGroup struct {
 	publish               SessionStatusPublisher
 	statuses              map[string]ObservedSessionStatus
 	notificationWatermark notificationWatermark
+	usage                 sessionUsage
 }
 
 func newSubsessionGroup(ctx context.Context, publisher SessionStatusPublisher) *subsessionGroup {
@@ -76,6 +78,10 @@ func (g *subsessionGroup) publisher(id string) SessionStatusPublisher {
 	return func(ctx context.Context, status ObservedSessionStatus) error {
 		g.publishMu.Lock()
 		defer g.publishMu.Unlock()
+		usage, err := g.usage.checkpoint()
+		if err != nil {
+			return err
+		}
 		previous := g.statuses[id]
 		g.statuses[id] = status
 		notificationID := func(status ObservedSessionStatus) string {
@@ -98,6 +104,7 @@ func (g *subsessionGroup) publisher(id string) SessionStatusPublisher {
 		}
 		combined := status
 		combined.Model = root.Model
+		combined.Usage = usage
 		combined.Active, combined.WaitingForInput = false, false
 		combined.LastNotification = nil
 		for _, observed := range g.statuses {
@@ -233,6 +240,7 @@ func (g *subsessionGroup) start(child Subsession, persist bool) error {
 	config.SocketPath = filepath.Join(filepath.Dir(config.SocketPath), child.ID+".sock")
 	config.InitialPrompt = ""
 	config.SessionClient = nil
+	config.subsessionID = child.ID
 	config.PublishSessionStatus = g.publisher(child.ID)
 	factory := g.newProvider
 	if parent, ok := g.root.provider.(*OpenCodeProvider); ok {
@@ -324,6 +332,9 @@ func (g *subsessionGroup) remove(id string) error {
 	child.cancel()
 	<-child.done
 	defer g.unregister(id)
+	if _, err := g.usage.checkpoint(); err != nil {
+		return err
+	}
 	pending := filepath.Join(g.directory(), pendingDeletionPrefix+id)
 	// Retain deletion intent and provider identifiers across cleanup failures and restarts.
 	if err := os.Rename(child.config.StateDir, pending); err != nil {
@@ -334,6 +345,7 @@ func (g *subsessionGroup) remove(id string) error {
 			return fmt.Errorf("reading subsession %q pending deletion: %w", id, err)
 		}
 	}
+	g.usage.forget(id)
 	if provider, ok := child.provider.(conversationDeletionProvider); ok {
 		ctx, cancel := context.WithTimeout(g.ctx, 10*time.Second)
 		err := provider.deleteConversation(ctx)
@@ -499,6 +511,9 @@ func (g *subsessionGroup) close() {
 	g.mutationMu.Lock()
 	g.mutationMu.Unlock()
 	g.workers.Wait()
+	if _, err := g.usage.checkpoint(); err != nil {
+		log.Printf("Unable to save Session usage on shutdown error=%v", err)
+	}
 }
 
 func (s *Server) checkDrainLocked() error {

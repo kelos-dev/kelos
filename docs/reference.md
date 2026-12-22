@@ -376,6 +376,9 @@ the Session resource and is visible through the Kubernetes API.
 | `status.lastActivityTime` | When runtime activity was first reported or last changed; Pod replacement does not change it | Output |
 | `status.lastNotification` | Latest input request or turn outcome needing attention, with an opaque non-empty `id`, `type` (`InputRequested`, `TurnCompleted`, or `TurnFailed`), and `eventTime`. Answered or cancelled requests are excluded without restoring older outcomes; if no pending request or later outcome remains, the field is cleared. An interrupted turn or removal from retained history also clears it | Output |
 | `status.model` | Model reported by the live Session runtime; empty when the runtime does not report a model | Output |
+| `status.usage.inputTokens` | Cumulative input tokens reported for the main conversation and all subsessions | Output |
+| `status.usage.outputTokens` | Cumulative output tokens reported for the main conversation and all subsessions | Output |
+| `status.usage.costUSD` | Cumulative reported cost in US dollars as a Kubernetes quantity. Omitted when unknown, including for Codex | Output |
 | `status.conditions[type=Ready]` | Whether the Session infrastructure is ready for clients | Output |
 | `status.conditions[type=Active]` | Whether the runtime has an unfinished turn or reported unfinished Claude Code background work; `reason: WaitingForInput` means the turn is waiting for a user response, and `Unknown` means activity has not been reported | Output |
 | `status.branch` | Currently checked-out git branch in the Session workspace | Output |
@@ -384,6 +387,29 @@ the Session resource and is visible through the Kubernetes API.
 | `status.pullRequest.checks.state` | Aggregate GitHub check state: `Pending`, `Success`, or `Failure`. Queued pull requests use the merge queue commit's checks. Cancelled checks are failures | Output |
 | `status.pullRequest.checks.completed` | Number of GitHub checks that have completed | Output |
 | `status.pullRequest.checks.total` | Total number of GitHub checks reported for the pull request | Output |
+
+Use `kelos get session NAME --detail` to see available token counts and cost in
+decimal USD. For example, `125m` in the API appears as `0.125` in the CLI.
+A reported zero appears as `0`. A missing cost means the provider has not
+reported a USD amount. Kelos does not estimate prices from token counts.
+
+During a Claude Code turn, connected clients can show live token counts.
+`status.usage`, CLI detail, and the Prometheus gauges reflect the turn only
+after Claude Code reports its result. An interrupted response without a result
+may be absent from Session totals.
+
+Claude Code and OpenCode input counts include cache reads and writes.
+OpenCode output includes reasoning tokens. Codex reports thread token totals
+only. Copilot reports turn tokens and can report cumulative cost in USD.
+Kelos ignores credits and other currencies.
+
+Totals include usage already recorded for deleted subsessions and survive
+suspension and workspace reset. A fresh workspace starts from the last totals
+published to the Session. Deleting the Session removes its totals.
+
+Usage can be incomplete after an interruption or workspace loss, and Claude
+Code totals can be inaccurate after a forced exit. Providers can omit usage
+or report estimates, so the recorded cost can differ from a bill.
 
 The Session runtime refreshes pull request and GitHub check status at startup,
 after each turn, every 30 seconds while checks are pending or the pull request
@@ -2676,7 +2702,17 @@ The Kelos controller and spawner pods expose Prometheus metrics on their `/metri
 | `kelos_task_cost_usd_total` | Counter | namespace, type, spawner, model | Cumulative cost in USD of completed Tasks |
 | `kelos_task_input_tokens_total` | Counter | namespace, type, spawner, model | Cumulative input tokens consumed by completed Tasks |
 | `kelos_task_output_tokens_total` | Counter | namespace, type, spawner, model | Cumulative output tokens consumed by completed Tasks |
+| `kelos_session_cost_usd` | Gauge | namespace, type | Sum of reported USD costs for existing Sessions |
+| `kelos_session_input_tokens` | Gauge | namespace, type | Sum of input tokens for existing Sessions |
+| `kelos_session_output_tokens` | Gauge | namespace, type | Sum of output tokens for existing Sessions |
 | `kelos_reconcile_errors_total` | Counter | controller | Reconciliation errors |
+
+The Session gauges group usage by namespace and `Session.spec.worker.type`.
+They include suspended Sessions. Each gauge sums only Sessions that report
+that field, including explicit zeros. A series disappears when the last Session
+reporting that field in the group is deleted. Deleting a Session can reduce
+the gauges, so they cannot measure historical spend. Each controller replica watching
+the same Sessions reports the same totals. Avoid summing across those replicas.
 
 `kelos_task_created_total` counts only Tasks that run as a Job; Tasks executed by a WorkerPool are not counted. `kelos_task_completed_total` and `kelos_task_duration_seconds` cover both. Comparing created against completed for a given `spawner` is therefore only meaningful for spawners that do not route to a WorkerPool.
 

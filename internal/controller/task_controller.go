@@ -545,7 +545,11 @@ func (r *TaskReconciler) resolveGitHubAppToken(ctx context.Context, task *kelos.
 		return nil, fmt.Errorf("fetching workspace secret %q: %w", workspace.SecretRef.Name, err)
 	}
 
-	if !githubapp.IsGitHubApp(secret.Data) {
+	isApp, err := workspaceUsesGitHubApp(workspace, &secret)
+	if err != nil {
+		return nil, err
+	}
+	if !isApp {
 		return workspace, nil
 	}
 
@@ -561,7 +565,7 @@ func (r *TaskReconciler) resolveGitHubAppToken(ctx context.Context, task *kelos.
 	}
 
 	tokenSecretName := githubTokenSecretName(task.Name)
-	if _, err := mintGitHubAppTokenSecret(ctx, r.Client, r.Scheme, r.TokenClient, task, tokenSecretName, workspace.SecretRef.Name, workspace.Repo, creds); err != nil {
+	if _, err := mintGitHubAppTokenSecret(ctx, r.Client, r.Scheme, r.TokenClient, task, tokenSecretName, workspace, creds); err != nil {
 		return nil, err
 	}
 
@@ -623,31 +627,22 @@ func (r *TaskReconciler) ensurePluginConfigMap(ctx context.Context, task *kelos.
 }
 
 // refreshGitHubAppTokenIfNeeded re-mints the per-task GitHub App installation
-// token when it is close to expiry, so long-running agent pods keep working
-// past the 1h installation-token TTL. The function is a no-op for tasks whose
-// workspace does not use GitHub App credentials. It returns the duration
-// until the next refresh should run, or 0 when no refresh is applicable.
+// token when its permissions change or it approaches expiry.
+// It returns the time until the next refresh, or zero if none is needed.
 func (r *TaskReconciler) refreshGitHubAppTokenIfNeeded(ctx context.Context, task *kelos.Task) (time.Duration, error) {
 	logger := log.FromContext(ctx)
 
-	tokenSecretName := githubTokenSecretName(task.Name)
-
-	// Resolve the workspace repo so refreshed tokens are minted against the
-	// correct GitHub API host for GitHub Enterprise workspaces.
-	repoURL := ""
-	if ref := resolveTaskWorkspaceRef(task); ref != nil {
-		var ws kelos.Workspace
-		if err := r.Get(ctx, client.ObjectKey{Namespace: task.Namespace, Name: ref.Name}, &ws); err != nil {
-			// Fall back to the controller-wide BaseURL. Log at V(1) so
-			// operators can correlate a later 401 against the wrong
-			// API host with the lookup that failed here.
-			logger.V(1).Info("Unable to fetch workspace for token refresh, using default API base URL", "workspace", ref.Name, "error", err)
-		} else {
-			repoURL = ws.Spec.Repo
-		}
+	// Never guess the API host or permissions if the Workspace is unavailable.
+	ref := resolveTaskWorkspaceRef(task)
+	if ref == nil {
+		return 0, nil
+	}
+	var ws kelos.Workspace
+	if err := r.Get(ctx, client.ObjectKey{Namespace: task.Namespace, Name: ref.Name}, &ws); err != nil {
+		return tokenRefreshRetryInterval, fmt.Errorf("fetching Workspace %q for token refresh: %w", ref.Name, err)
 	}
 
-	next, expiresAt, refreshed, err := refreshGitHubAppTokenSecret(ctx, r.Client, r.TokenClient, task.Namespace, tokenSecretName, repoURL)
+	next, expiresAt, refreshed, err := refreshGitHubAppTokenSecret(ctx, r.Client, r.TokenClient, task, &ws.Spec)
 	if refreshed {
 		logger.Info("Refreshed GitHub App installation token", "task", task.Name, "expiresAt", expiresAt)
 		r.recordEvent(task, corev1.EventTypeNormal, "GitHubTokenRefreshed", "Refreshed GitHub App installation token (expires at %s)", expiresAt.UTC().Format(time.RFC3339))
@@ -1492,7 +1487,7 @@ func (r *TaskReconciler) enqueueTasksForWorkspace(ctx context.Context, obj clien
 
 	var requests []reconcile.Request
 	for _, t := range taskList.Items {
-		if t.Spec.WorkspaceRef != nil && t.Spec.WorkspaceRef.Name == ws.Name {
+		if ref := resolveTaskWorkspaceRef(&t); ref != nil && ref.Name == ws.Name {
 			requests = append(requests, reconcile.Request{
 				NamespacedName: client.ObjectKeyFromObject(&t),
 			})

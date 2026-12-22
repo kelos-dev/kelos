@@ -2683,11 +2683,11 @@ var _ = Describe("Task Controller", func() {
 	})
 
 	Context("When creating a Task with workspace using GitHub App secret", func() {
-		It("Should create a generated token Secret and Job referencing it", func() {
+		DescribeTable("creates a token Secret and Job referencing it", func(namespace string, mode kelos.WorkspaceAgentGitHubToken, token string) {
 			By("Creating a namespace")
 			ns := &corev1.Namespace{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: "test-task-github-app",
+					Name: namespace,
 				},
 			}
 			Expect(k8sClient.Create(ctx, ns)).Should(Succeed())
@@ -2733,8 +2733,9 @@ var _ = Describe("Task Controller", func() {
 					Namespace: ns.Name,
 				},
 				Spec: kelos.WorkspaceSpec{
-					Repo: "https://github.com/example/repo.git",
-					Ref:  "main",
+					AgentGitHubToken: mode,
+					Repo:             "https://github.com/example/repo.git",
+					Ref:              "main",
 					SecretRef: &kelos.SecretReference{
 						Name: "github-app-creds",
 					},
@@ -2776,7 +2777,7 @@ var _ = Describe("Task Controller", func() {
 			}, timeout, interval).Should(BeTrue())
 
 			Expect(tokenSecret.Data).To(HaveKey("GITHUB_TOKEN"))
-			Expect(string(tokenSecret.Data["GITHUB_TOKEN"])).To(Equal("ghs_mock_installation_token"))
+			Expect(string(tokenSecret.Data["GITHUB_TOKEN"])).To(Equal(token))
 
 			By("Verifying the token Secret has owner reference to the Task")
 			Expect(tokenSecret.OwnerReferences).To(HaveLen(1))
@@ -2807,7 +2808,10 @@ var _ = Describe("Task Controller", func() {
 			Expect(githubTokenEnv).NotTo(BeNil())
 			Expect(githubTokenEnv.ValueFrom.SecretKeyRef.Name).To(Equal(task.Name + "-github-token"))
 			Expect(githubTokenEnv.ValueFrom.SecretKeyRef.Key).To(Equal("GITHUB_TOKEN"))
-		})
+		},
+			Entry("with default permissions", "test-task-github-app", kelos.WorkspaceAgentGitHubToken(""), "ghs_mock_installation_token"),
+			Entry("with read-only permissions", "test-task-github-app-read-only", kelos.WorkspaceAgentGitHubTokenReadOnly, "ghs_restricted_token"),
+		)
 	})
 
 	Context("When a Task goes through its lifecycle", func() {

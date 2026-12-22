@@ -24,8 +24,11 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -202,6 +205,9 @@ func TestGenerateInstallationToken(t *testing.T) {
 		if r.URL.Path != "/app/installations/67890/access_tokens" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
+		if body, err := io.ReadAll(r.Body); err != nil || len(body) != 0 || r.Header.Get("Content-Type") != "" {
+			t.Errorf("expected a bodyless request without Content-Type, got %q, %v", body, err)
+		}
 
 		auth := r.Header.Get("Authorization")
 		if auth == "" || len(auth) < 8 {
@@ -230,7 +236,7 @@ func TestGenerateInstallationToken(t *testing.T) {
 		Client:  server.Client(),
 	}
 
-	resp, err := tc.GenerateInstallationToken(context.Background(), creds)
+	resp, err := tc.GenerateInstallationToken(context.Background(), creds, TokenOptions{})
 	if err != nil {
 		t.Fatalf("GenerateInstallationToken: %v", err)
 	}
@@ -240,6 +246,80 @@ func TestGenerateInstallationToken(t *testing.T) {
 	}
 	if !resp.ExpiresAt.Equal(expiresAt) {
 		t.Errorf("ExpiresAt = %v, want %v", resp.ExpiresAt, expiresAt)
+	}
+}
+
+func TestGenerateReadOnlyInstallationToken(t *testing.T) {
+	key, _ := generateTestKey(t)
+	creds := &Credentials{AppID: "12345", InstallationID: "67890", PrivateKey: key}
+	expiresAt := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	grants := map[string]string{"contents": "read", "pull_requests": "read", "metadata": "read"}
+
+	for _, tt := range []struct {
+		name     string
+		status   int
+		response map[string]any
+		wantErr  string
+	}{
+		{"read only", http.StatusCreated, map[string]any{"token": "restricted", "expires_at": expiresAt, "permissions": grants}, ""},
+		{"missing grant", http.StatusUnprocessableEntity, map[string]any{"message": "permission denied"}, "status 422"},
+		{"unexpected write", http.StatusCreated, map[string]any{
+			"token":       "broad",
+			"expires_at":  expiresAt,
+			"permissions": map[string]string{"contents": "read", "pull_requests": "read", "issues": "write"},
+		}, `non-read permission for "issues"`},
+		{"missing pull requests", http.StatusCreated, map[string]any{
+			"token":       "partial",
+			"expires_at":  expiresAt,
+			"permissions": map[string]string{"contents": "read"},
+		}, "requires read access"},
+		{"missing permissions", http.StatusCreated, map[string]any{"token": "unknown", "expires_at": expiresAt}, "requires read access"},
+		{"missing token", http.StatusCreated, map[string]any{"expires_at": expiresAt, "permissions": grants}, "empty installation token"},
+		{"empty token", http.StatusCreated, map[string]any{"token": "", "expires_at": expiresAt, "permissions": grants}, "empty installation token"},
+		{"blank token", http.StatusCreated, map[string]any{"token": " \t\n", "expires_at": expiresAt, "permissions": grants}, "empty installation token"},
+		{"missing expiry", http.StatusCreated, map[string]any{"token": "restricted", "permissions": grants}, "future expires_at"},
+		{"expired token", http.StatusCreated, map[string]any{
+			"token":       "restricted",
+			"expires_at":  time.Now().Add(-time.Minute),
+			"permissions": grants,
+		}, "future expires_at"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if got := r.Header.Get("Content-Type"); got != "application/json" {
+					t.Errorf("Content-Type = %q", got)
+				}
+				body, err := io.ReadAll(r.Body)
+				if err != nil || string(body) != `{"permissions":{"contents":"read","pull_requests":"read"}}` {
+					t.Errorf("unexpected token request: %s, %v", body, err)
+				}
+				w.WriteHeader(tt.status)
+				json.NewEncoder(w).Encode(tt.response)
+			}))
+			defer server.Close()
+
+			tc := &TokenClient{BaseURL: server.URL, Client: server.Client()}
+			token, err := tc.GenerateInstallationToken(context.Background(), creds, TokenOptions{ReadOnly: true})
+
+			if calls := calls.Load(); calls != 1 {
+				t.Fatalf("requests = %d, want 1", calls)
+			}
+			if tt.wantErr != "" {
+				if token != nil || err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("expected no token and error containing %q, got err = %v", tt.wantErr, err)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("GenerateInstallationToken: %v", err)
+			}
+			if token == nil || token.Token != "restricted" || !token.ExpiresAt.Equal(expiresAt) {
+				t.Error("did not return the restricted token and its expiry")
+			}
+		})
 	}
 }
 
@@ -417,7 +497,7 @@ func TestGenerateInstallationToken_Error(t *testing.T) {
 		Client:  server.Client(),
 	}
 
-	_, err = tc.GenerateInstallationToken(context.Background(), creds)
+	_, err = tc.GenerateInstallationToken(context.Background(), creds, TokenOptions{})
 	if err == nil {
 		t.Error("expected error for 401 response")
 	}

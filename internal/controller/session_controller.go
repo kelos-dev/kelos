@@ -1208,7 +1208,48 @@ func (r *SessionReconciler) startSessionAfterReset(ctx context.Context, session 
 	return ctrl.Result{Requeue: true}, nil
 }
 
+// Reset bypasses normal input resolution. Rebuild the template when entering
+// or leaving ReadOnly so a switch to None keeps the clone token out of the agent.
+func (r *SessionReconciler) prepareReadOnlySessionReset(ctx context.Context, session *kelos.Session, statefulSet *appsv1.StatefulSet) error {
+	ref := session.Spec.Worker.WorkspaceRef
+	if ref == nil {
+		return nil
+	}
+	var ws kelos.Workspace
+	if err := r.Get(ctx, client.ObjectKey{Namespace: session.Namespace, Name: ref.Name}, &ws); err != nil {
+		return fmt.Errorf("fetching Workspace %q for Session reset: %w", ref.Name, err)
+	}
+	if ws.Spec.AgentGitHubToken != kelos.WorkspaceAgentGitHubTokenReadOnly &&
+		statefulSet.Spec.Template.Annotations[githubTokenReadOnlyAnnotation] != "true" {
+		return nil
+	}
+
+	workspace, config, waiting, err := r.resolveSessionInputsForWorkspace(ctx, session, &ws.Spec, tokenRefreshMargin)
+	if err != nil {
+		return err
+	}
+	if waiting != "" {
+		return errors.New(waiting)
+	}
+
+	desired, configMap, err := r.buildSessionStatefulSet(session, workspace, config)
+	if err != nil {
+		return err
+	}
+	if err := r.ensureSessionPluginConfigMap(ctx, session, configMap); err != nil {
+		return err
+	}
+
+	_, err = r.reconcileSessionStatefulSet(ctx, session, statefulSet, desired)
+
+	return err
+}
+
 func (r *SessionReconciler) ensureSessionResetStartPrerequisites(ctx context.Context, session *kelos.Session, statefulSet *appsv1.StatefulSet) error {
+	if err := r.prepareReadOnlySessionReset(ctx, session, statefulSet); err != nil {
+		return err
+	}
+
 	serviceAccountName := statefulSet.Spec.Template.Spec.ServiceAccountName
 	if serviceAccountName == "" {
 		serviceAccountName = sessionRuntimeAccessName(session)
@@ -1501,13 +1542,23 @@ func (r *SessionReconciler) resolveSessionInputs(
 			return nil, nil, "", fmt.Errorf("fetching Workspace %q: %w", ref.Name, err)
 		}
 		workspace = value.Spec.DeepCopy()
-		if workspace.SecretRef != nil {
-			resolved, err := r.resolveSessionGitHubAppToken(ctx, session, workspace, minimumGitHubTokenValidity)
-			if err != nil {
-				return nil, nil, "", err
-			}
-			workspace = resolved
+	}
+
+	return r.resolveSessionInputsForWorkspace(ctx, session, workspace, minimumGitHubTokenValidity)
+}
+
+func (r *SessionReconciler) resolveSessionInputsForWorkspace(
+	ctx context.Context,
+	session *kelos.Session,
+	workspace *kelos.WorkspaceSpec,
+	minimumGitHubTokenValidity time.Duration,
+) (*kelos.WorkspaceSpec, *kelos.AgentConfigSpec, string, error) {
+	if workspace != nil && workspace.SecretRef != nil {
+		resolved, err := r.resolveSessionGitHubAppToken(ctx, session, workspace, minimumGitHubTokenValidity)
+		if err != nil {
+			return nil, nil, "", err
 		}
+		workspace = resolved
 	}
 
 	refs := session.Spec.Worker.AgentConfigRefs
@@ -1565,6 +1616,24 @@ func (r *SessionReconciler) resolveSessionInputs(
 	return workspace, agentConfig, "", nil
 }
 
+func (r *SessionReconciler) sessionTokenOptions(ctx context.Context, session *kelos.Session, workspace *kelos.WorkspaceSpec) (githubapp.TokenOptions, error) {
+	opts := workspaceTokenOptions(workspace)
+	if workspace.AgentGitHubToken != kelos.WorkspaceAgentGitHubTokenNone {
+		return opts, nil
+	}
+
+	// A ReadOnly Pod still mounts the Secret until it finishes draining.
+	// Do not give it the replacement Pod's unrestricted clone token.
+	var pod corev1.Pod
+	key := client.ObjectKey{Namespace: session.Namespace, Name: sessionWorkloadName(session) + "-0"}
+	if err := r.Get(ctx, key, &pod); err != nil && !apierrors.IsNotFound(err) {
+		return opts, fmt.Errorf("getting Session Pod %q for token permissions: %w", key.Name, err)
+	}
+	opts.ReadOnly = pod.Annotations[githubTokenReadOnlyAnnotation] == "true"
+
+	return opts, nil
+}
+
 func (r *SessionReconciler) resolveSessionGitHubAppToken(
 	ctx context.Context,
 	session *kelos.Session,
@@ -1575,14 +1644,22 @@ func (r *SessionReconciler) resolveSessionGitHubAppToken(
 	if err := r.Get(ctx, client.ObjectKey{Namespace: session.Namespace, Name: workspace.SecretRef.Name}, &source); err != nil {
 		return nil, fmt.Errorf("fetching Workspace Secret %q: %w", workspace.SecretRef.Name, err)
 	}
-	if !githubapp.IsGitHubApp(source.Data) {
+	isApp, err := workspaceUsesGitHubApp(workspace, &source)
+	if err != nil {
+		return nil, invalidSessionConfiguration(err)
+	}
+	if !isApp {
 		return workspace, nil
 	}
 	if r.TokenClient == nil {
 		return nil, invalidSessionConfiguration(errors.New("GitHub App Secret detected but TokenClient is not configured"))
 	}
 	tokenClient := sessionGitHubTokenClient(r.TokenClient, workspace.Repo)
-	fingerprint := sessionGitHubTokenMintFingerprint(&source, tokenClient.BaseURL)
+	opts, err := r.sessionTokenOptions(ctx, session, workspace)
+	if err != nil {
+		return nil, err
+	}
+	fingerprint := sessionGitHubTokenMintFingerprint(&source, tokenClient.BaseURL, opts)
 
 	tokenSecretName := sessionGitHubTokenSecretName(session.Name)
 	var existing corev1.Secret
@@ -1608,7 +1685,7 @@ func (r *SessionReconciler) resolveSessionGitHubAppToken(
 	if err != nil {
 		return nil, invalidSessionConfiguration(fmt.Errorf("parsing GitHub App credentials: %w", err))
 	}
-	response, err := tokenClient.GenerateInstallationToken(ctx, credentials)
+	response, err := tokenClient.GenerateInstallationToken(ctx, credentials, opts)
 	if err != nil {
 		return nil, fmt.Errorf("generating GitHub App installation token: %w", err)
 	}
@@ -1703,15 +1780,21 @@ func (r *SessionReconciler) refreshSessionGitHubAppTokenIfNeeded(ctx context.Con
 	if err != nil {
 		return 0, fmt.Errorf("parsing GitHub App credentials: %w", err)
 	}
-	repo := ""
-	if ref := session.Spec.Worker.WorkspaceRef; ref != nil {
-		var workspace kelos.Workspace
-		if err := r.Get(ctx, client.ObjectKey{Namespace: session.Namespace, Name: ref.Name}, &workspace); err != nil {
-			return 0, fmt.Errorf("fetching Workspace %q for token refresh: %w", ref.Name, err)
-		}
-		repo = workspace.Spec.Repo
+
+	ref := session.Spec.Worker.WorkspaceRef
+	if ref == nil {
+		return 0, nil
 	}
-	response, err := sessionGitHubTokenClient(r.TokenClient, repo).GenerateInstallationToken(ctx, credentials)
+	var workspace kelos.Workspace
+	if err := r.Get(ctx, client.ObjectKey{Namespace: session.Namespace, Name: ref.Name}, &workspace); err != nil {
+		return 0, fmt.Errorf("fetching Workspace %q for token refresh: %w", ref.Name, err)
+	}
+	tc := sessionGitHubTokenClient(r.TokenClient, workspace.Spec.Repo)
+	opts, err := r.sessionTokenOptions(ctx, session, &workspace.Spec)
+	if err != nil {
+		return 0, err
+	}
+	response, err := tc.GenerateInstallationToken(ctx, credentials, opts)
 	if err != nil {
 		return 0, fmt.Errorf("refreshing GitHub App installation token: %w", err)
 	}
@@ -1719,6 +1802,7 @@ func (r *SessionReconciler) refreshSessionGitHubAppTokenIfNeeded(ctx context.Con
 		tokenSecret.Data = map[string][]byte{}
 	}
 	tokenSecret.Data[GitHubTokenSecretKey] = []byte(response.Token)
+	tokenSecret.Annotations[sessionTokenFingerprintAnnotation] = sessionGitHubTokenMintFingerprint(&source, tc.BaseURL, opts)
 	tokenSecret.Annotations[tokenExpiresAtAnnotation] = response.ExpiresAt.UTC().Format(time.RFC3339)
 	if err := r.Update(ctx, &tokenSecret); err != nil {
 		return 0, fmt.Errorf("updating Session GitHub token Secret: %w", err)
@@ -1766,12 +1850,15 @@ func sessionGitHubTokenClient(base *githubapp.TokenClient, repo string) *githuba
 	return client
 }
 
-func sessionGitHubTokenMintFingerprint(source *corev1.Secret, apiBaseURL string) string {
+func sessionGitHubTokenMintFingerprint(source *corev1.Secret, apiBaseURL string, opts githubapp.TokenOptions) string {
 	value := source.Namespace + "\x00" +
 		source.Name + "\x00" +
 		string(source.UID) + "\x00" +
 		source.ResourceVersion + "\x00" +
 		apiBaseURL
+	if opts.ReadOnly {
+		value += "\x00ReadOnly"
+	}
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
 }
@@ -1968,6 +2055,10 @@ func (r *SessionReconciler) buildSessionStatefulSet(session *kelos.Session, work
 
 	selector := sessionSelectorLabels(session)
 	templateAnnotations := map[string]string{sessionNameAnnotation: session.Name}
+	// Change the runtime revision only on mode changes, not token rotation.
+	if workspace != nil && workspace.AgentGitHubToken == kelos.WorkspaceAgentGitHubTokenReadOnly {
+		templateAnnotations[githubTokenReadOnlyAnnotation] = "true"
+	}
 	if configMap != nil {
 		checksum, err := sessionPluginConfigMapChecksum(configMap)
 		if err != nil {

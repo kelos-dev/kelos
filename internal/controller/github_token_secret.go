@@ -29,8 +29,26 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
 	"github.com/kelos-dev/kelos/internal/githubapp"
 )
+
+const githubTokenReadOnlyAnnotation = "kelos.dev/github-token-read-only"
+
+func workspaceTokenOptions(workspace *kelos.WorkspaceSpec) githubapp.TokenOptions {
+	return githubapp.TokenOptions{ReadOnly: workspace.AgentGitHubToken == kelos.WorkspaceAgentGitHubTokenReadOnly}
+}
+
+func workspaceUsesGitHubApp(workspace *kelos.WorkspaceSpec, secret *corev1.Secret) (bool, error) {
+	if githubapp.IsGitHubApp(secret.Data) {
+		return true, nil
+	}
+	if workspace.AgentGitHubToken == kelos.WorkspaceAgentGitHubTokenReadOnly {
+		return false, fmt.Errorf("agentGitHubToken ReadOnly requires GitHub App credentials in Secret %q", secret.Name)
+	}
+
+	return false, nil
+}
 
 // githubTokenSecretName returns the name of the derived Secret that holds the
 // short-lived GitHub App installation token minted for the resource named
@@ -57,24 +75,32 @@ func tokenClientForRepo(base *githubapp.TokenClient, repoURL string) *githubapp.
 	return tc
 }
 
+func setTokenReadOnly(annotations map[string]string, readOnly bool) {
+	if readOnly {
+		annotations[githubTokenReadOnlyAnnotation] = "true"
+	} else {
+		delete(annotations, githubTokenReadOnlyAnnotation)
+	}
+}
+
 // mintGitHubAppTokenSecret generates a new installation token from the given
 // GitHub App credentials and writes it into a derived Secret named
 // tokenSecretName, owner-referenced to owner so it is garbage-collected with
 // it. The derived Secret carries annotations recording the source App Secret
-// name (marking it refreshable) and the token expiry so the refresh path can
-// re-mint it. repoURL resolves the GitHub API host. It returns the token
-// expiry.
-func mintGitHubAppTokenSecret(ctx context.Context, cl client.Client, scheme *runtime.Scheme, tokenClient *githubapp.TokenClient, owner client.Object, tokenSecretName, appSecretName, repoURL string, creds *githubapp.Credentials) (time.Time, error) {
-	tc := tokenClientForRepo(tokenClient, repoURL)
-	tokenResp, err := tc.GenerateInstallationToken(ctx, creds)
+// name, permission mode and expiry so the refresh path can re-mint it.
+func mintGitHubAppTokenSecret(ctx context.Context, cl client.Client, scheme *runtime.Scheme, tokenClient *githubapp.TokenClient, owner client.Object, tokenSecretName string, workspace *kelos.WorkspaceSpec, creds *githubapp.Credentials) (time.Time, error) {
+	tc := tokenClientForRepo(tokenClient, workspace.Repo)
+	opts := workspaceTokenOptions(workspace)
+	tokenResp, err := tc.GenerateInstallationToken(ctx, creds, opts)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("generating installation token: %w", err)
 	}
 
 	annotations := map[string]string{
-		githubAppSecretAnnotation: appSecretName,
+		githubAppSecretAnnotation: workspace.SecretRef.Name,
 		tokenExpiresAtAnnotation:  tokenResp.ExpiresAt.UTC().Format(time.RFC3339),
 	}
+	setTokenReadOnly(annotations, opts.ReadOnly)
 	tokenSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        tokenSecretName,
@@ -116,6 +142,7 @@ func mintGitHubAppTokenSecret(ctx context.Context, cl client.Client, scheme *run
 			for k, v := range annotations {
 				existing.Annotations[k] = v
 			}
+			setTokenReadOnly(existing.Annotations, opts.ReadOnly)
 			if err := controllerutil.SetControllerReference(owner, existing, scheme); err != nil {
 				return err
 			}
@@ -130,14 +157,15 @@ func mintGitHubAppTokenSecret(ctx context.Context, cl client.Client, scheme *run
 }
 
 // refreshGitHubAppTokenSecret re-mints the installation token held in the
-// derived Secret named tokenSecretName when it is within tokenRefreshMargin of
-// expiry, updating the Secret in place. repoURL resolves the GitHub API host.
+// derived Secret when its permissions change or it approaches expiry.
 //
 // It returns the duration until the next refresh should be scheduled, the new
 // token expiry, and whether a refresh was actually performed (so callers can
 // emit an event). A return of (0, zero, false, nil) means the token Secret is
-// absent or is not App-derived, i.e. no refresh is applicable.
-func refreshGitHubAppTokenSecret(ctx context.Context, cl client.Client, tokenClient *githubapp.TokenClient, namespace, tokenSecretName, repoURL string) (time.Duration, time.Time, bool, error) {
+// ineligible for refresh.
+func refreshGitHubAppTokenSecret(ctx context.Context, cl client.Client, tokenClient *githubapp.TokenClient, owner client.Object, workspace *kelos.WorkspaceSpec) (time.Duration, time.Time, bool, error) {
+	namespace := owner.GetNamespace()
+	tokenSecretName := githubTokenSecretName(owner.GetName())
 	var tokenSecret corev1.Secret
 	if err := cl.Get(ctx, client.ObjectKey{Namespace: namespace, Name: tokenSecretName}, &tokenSecret); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -147,7 +175,14 @@ func refreshGitHubAppTokenSecret(ctx context.Context, cl client.Client, tokenCli
 	}
 
 	appSecretName := tokenSecret.Annotations[githubAppSecretAnnotation]
-	if appSecretName == "" {
+	if appSecretName == "" || !metav1.IsControlledBy(&tokenSecret, owner) {
+		return 0, time.Time{}, false, nil
+	}
+
+	opts := workspaceTokenOptions(workspace)
+	wasReadOnly := tokenSecret.Annotations[githubTokenReadOnlyAnnotation] == "true"
+	// Removing agent credentials must not upgrade a running Task's mounted token.
+	if wasReadOnly && (workspace.SecretRef == nil || workspace.AgentGitHubToken == kelos.WorkspaceAgentGitHubTokenNone) {
 		return 0, time.Time{}, false, nil
 	}
 
@@ -158,7 +193,7 @@ func refreshGitHubAppTokenSecret(ctx context.Context, cl client.Client, tokenCli
 		if err == nil {
 			retryAfter = tokenRefreshFailureRetryAfter(expiresAt)
 			refreshAt := expiresAt.Add(-tokenRefreshMargin)
-			if time.Now().Before(refreshAt) {
+			if wasReadOnly == opts.ReadOnly && time.Now().Before(refreshAt) {
 				return time.Until(refreshAt), time.Time{}, false, nil
 			}
 		}
@@ -172,7 +207,11 @@ func refreshGitHubAppTokenSecret(ctx context.Context, cl client.Client, tokenCli
 	if err := cl.Get(ctx, client.ObjectKey{Namespace: namespace, Name: appSecretName}, &appSecret); err != nil {
 		return retryAfter, time.Time{}, false, fmt.Errorf("fetching GitHub App secret %q: %w", appSecretName, err)
 	}
-	if !githubapp.IsGitHubApp(appSecret.Data) {
+	isApp, err := workspaceUsesGitHubApp(workspace, &appSecret)
+	if err != nil {
+		return retryAfter, time.Time{}, false, err
+	}
+	if !isApp {
 		return 0, time.Time{}, false, nil
 	}
 
@@ -181,8 +220,8 @@ func refreshGitHubAppTokenSecret(ctx context.Context, cl client.Client, tokenCli
 		return retryAfter, time.Time{}, false, fmt.Errorf("parsing GitHub App credentials: %w", err)
 	}
 
-	tc := tokenClientForRepo(tokenClient, repoURL)
-	tokenResp, err := tc.GenerateInstallationToken(ctx, creds)
+	tc := tokenClientForRepo(tokenClient, workspace.Repo)
+	tokenResp, err := tc.GenerateInstallationToken(ctx, creds, opts)
 	if err != nil {
 		return retryAfter, time.Time{}, false, fmt.Errorf("generating refreshed installation token: %w", err)
 	}
@@ -197,6 +236,7 @@ func refreshGitHubAppTokenSecret(ctx context.Context, cl client.Client, tokenCli
 		tokenSecret.Annotations = map[string]string{}
 	}
 	tokenSecret.Annotations[tokenExpiresAtAnnotation] = tokenResp.ExpiresAt.UTC().Format(time.RFC3339)
+	setTokenReadOnly(tokenSecret.Annotations, opts.ReadOnly)
 	if err := cl.Update(ctx, &tokenSecret); err != nil {
 		return retryAfter, time.Time{}, false, fmt.Errorf("updating token secret with refreshed token: %w", err)
 	}

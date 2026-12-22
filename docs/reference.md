@@ -2080,7 +2080,7 @@ keep repository access without restarting (see [Workspace authentication](#works
 | `spec.clone.gitDir` | `Keep` (default) or `Remove`. `Remove` deletes `.git` after the clone, leaving only the checked-out files, so git commands no longer work in the checkout (it does not keep the token from the agent; see `spec.agentGitHubToken`). `Remove` cannot be combined with `spec.remotes`; a Task with `Task.spec.branch` or a Session with `Session.spec.initialBranch` that uses this Workspace fails | No |
 | `spec.clone.branchPolicy` | Which branches the clone fetches. `All` (default) fetches the tip of every branch. `Ref` fetches only `spec.ref`, or the remote's default branch when `spec.ref` is empty. `RefAndDefault` fetches `spec.ref` and the remote's default branch, which is read from the remote rather than assumed; the clone fails if the remote does not report one. With `Ref` and `RefAndDefault`, `origin` is set up to track only the fetched branches, so a plain `git fetch origin` does not pick up others. `Task.spec.branch` and `Session.spec.initialBranch` are still checked out. When the branch exists on `origin`, it is fetched and added to the branches `origin` tracks. Otherwise it is created from the cloned ref and not tracked, because `git fetch` fails on a tracked branch that `origin` does not have. Pushing a branch that was not on `origin` at clone time, including one the agent creates, does not create `origin/<branch>`, so tools that look for it, such as `gh pr create` without `--head`, treat the branch as not pushed. After the first push, run `git remote set-branches --add origin <branch>` and then `git fetch origin <branch>` to track it, or pass `gh pr create --head <branch>`. Omit `--depth` from that fetch: the commits are already local, and `--depth 1` would cut the local branch's history at its tip. To use another branch, run `git remote set-branches --add origin <branch>`, then `git fetch --depth 1 origin <branch>`; without `--depth 1` the fetch can download most of the branch's history. No effect when `spec.ref` is a commit SHA | No |
 | `spec.secretRef.name` | Secret containing credentials for git auth and `gh` CLI (see [authentication methods](#workspace-authentication) below) | No |
-| `spec.agentGitHubToken` | `Token` (default) or `None`. `None` uses the `spec.secretRef` token only to clone the repository and set up the Task or Session branch: the agent container gets no token environment variables, token file, or git credential helper from this Workspace. `None` cannot be combined with `spec.ghproxy` | No |
+| `spec.agentGitHubToken` | `Token` (default) gives the agent the Workspace token with its existing permissions. [`ReadOnly`](#read-only-github-app-tokens) requests read access to contents and pull requests. `None` uses the token only to clone and set up the Task or Session branch. The agent receives no token environment variables, token file, or git credential helper from this Workspace. Both `ReadOnly` and `None` are incompatible with `spec.ghproxy` and WorkerPools | No |
 | `spec.ghproxy` | Enables the workspace-scoped ghproxy when set to `{}`; omitted or `null` disables it | No |
 | `spec.remotes[].name` | Git remote name to add after cloning (must not be `"origin"`) | Yes (per remote) |
 | `spec.remotes[].url` | Git remote URL | Yes (per remote) |
@@ -2156,11 +2156,11 @@ spec:
 Notes:
 
 - `spec.clone.paths` alone limits what is written to disk, but `.git` still records every path in the commit, so git in the agent container can fetch the rest (for example with `git sparse-checkout disable`) when it has credentials or the repository is public. Set `spec.clone.gitDir: Remove` to remove that route.
-- With `spec.clone.gitDir: Remove`, git commands no longer work in the checkout. This does not keep the token from the agent: with the default `spec.agentGitHubToken: Token`, the agent can still clone the full repository elsewhere, so set `spec.agentGitHubToken: None` as well. `spec.remotes`, `Task.spec.branch`, and `Session.spec.initialBranch` need `.git` and are rejected: the Workspace is not admitted with `remotes`, and a Task or Session with a branch fails with a message naming the conflict.
+- With `spec.clone.gitDir: Remove`, git commands no longer work in the checkout. This does not keep the token from the agent: with `spec.agentGitHubToken` set to `Token` or `ReadOnly`, the agent can still clone the full repository elsewhere, so set `spec.agentGitHubToken: None` as well. `spec.remotes`, `Task.spec.branch`, and `Session.spec.initialBranch` need `.git` and are rejected: the Workspace is not admitted with `remotes`, and a Task or Session with a branch fails with a message naming the conflict.
 - `spec.agentGitHubToken: None` keeps the `spec.secretRef` token out of the agent container. Kelos still uses the token to clone and to set up the Task or Session branch. The Workspace is not admitted with `spec.ghproxy`, because the workspace ghproxy is reachable from agent pods and forwards their requests with the token. Apart from that, `None` does not restrict the agent's network access, and it does not cover what you add yourself: an environment variable or volume mount in `Task.spec.podOverrides` that references the token Secret still reaches the agent.
 - `spec.files` are still written after the checkout, so they can add files outside `spec.clone.paths`.
 - Sessions with `Session.spec.volumeClaimTemplate` do not support `spec.clone.paths` or `spec.clone.gitDir: Remove`: a persistent workspace keeps the checkout it was created with, so a restriction added later could not take effect. Such a Session fails with a message naming the conflict, and if its Pod is already running, Kelos scales it down and keeps the volume. The Session starts again once the Workspace no longer sets these fields. Sessions without persistent storage clone again whenever their Pod starts and support both. `spec.agentGitHubToken: None` works with either.
-- WorkerPools do not support `spec.clone.paths`, `spec.clone.gitDir: Remove`, or `spec.agentGitHubToken: None`. A WorkerPool that references such a Workspace is not reconciled: Kelos sets the WorkerPool's `status.phase` to `Failed` with a `status.message` naming the conflict, and records an `UnsupportedWorkspace` Warning event. Existing worker pods are left in place, but Tasks sent to the pool fail without being assigned to a worker.
+- WorkerPools do not support `spec.clone.paths`, `spec.clone.gitDir: Remove`, or `spec.agentGitHubToken` set to `None` or `ReadOnly`. A WorkerPool that references such a Workspace is not reconciled. Kelos sets `WorkerPool.status.phase` to `Failed`, names the conflict in `WorkerPool.status.message`, and records an `UnsupportedWorkspace` Warning event. Existing worker pods are left in place, but Tasks sent to the pool fail without being assigned to a worker.
 
 ### Workspace Authentication
 
@@ -2217,6 +2217,39 @@ Kelos refreshes the installation token before it expires. Tasks and WorkerPools
 use the refreshed token without a Pod restart. Custom agent images must follow
 the token-handling requirements in the [Agent Image Interface](agent-image-interface.md#github-token-freshness)
 to receive refreshed credentials during long-running work.
+
+#### Read-only GitHub App tokens
+
+Set `Workspace.spec.agentGitHubToken: ReadOnly` to let Tasks and Sessions
+clone repositories and read pull requests without granting write access.
+
+```yaml
+apiVersion: kelos.dev/v1alpha2
+kind: Workspace
+metadata:
+  name: read-only-workspace
+spec:
+  repo: https://github.com/example/repo.git
+  secretRef:
+    name: github-app-creds
+  agentGitHubToken: ReadOnly
+```
+
+The GitHub App installation must grant at least read access to both
+`contents` and `pull_requests`. Kelos requests only those two read permissions.
+A PAT cannot be used with this mode. The token can still read other repositories
+available to the installation. This setting leaves TaskSpawner reporting and
+credentials supplied separately to the agent unchanged.
+
+When you switch to `ReadOnly`, Kelos replaces the GitHub App token on
+reconciliation. Running Tasks continue and Sessions drain before replacing
+their Pods. Previously issued tokens, including copies in environment
+variables, can remain valid until they expire (up to one hour). Restart
+Tasks that already use a PAT to pick up GitHub App credentials.
+
+Switching from `ReadOnly` to `Token` restores the GitHub App installation's
+full permissions on reconciliation. Running Tasks can gain write access
+without restarting, and Sessions can gain it before their Pods finish draining.
 
 ## AgentConfig
 

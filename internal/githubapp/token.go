@@ -51,6 +51,11 @@ type TokenResponse struct {
 	ExpiresAt time.Time
 }
 
+// TokenOptions restricts a single installation token without changing the shared client.
+type TokenOptions struct {
+	ReadOnly bool
+}
+
 // TokenClient generates GitHub App installation tokens.
 type TokenClient struct {
 	BaseURL string
@@ -125,19 +130,27 @@ func parsePrivateKey(pemBytes []byte) (*rsa.PrivateKey, error) {
 }
 
 // GenerateInstallationToken exchanges GitHub App credentials for an installation token.
-func (tc *TokenClient) GenerateInstallationToken(ctx context.Context, creds *Credentials) (*TokenResponse, error) {
+func (tc *TokenClient) GenerateInstallationToken(ctx context.Context, creds *Credentials, opts TokenOptions) (*TokenResponse, error) {
 	jwt, err := generateJWT(creds)
 	if err != nil {
 		return nil, fmt.Errorf("generating JWT: %w", err)
 	}
 
 	url := fmt.Sprintf("%s/app/installations/%s/access_tokens", tc.baseURL(), creds.InstallationID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+	var body io.Reader
+	if opts.ReadOnly {
+		body = strings.NewReader(`{"permissions":{"contents":"read","pull_requests":"read"}}`)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+jwt)
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 
 	resp, err := tc.httpClient().Do(req)
 	if err != nil {
@@ -151,17 +164,43 @@ func (tc *TokenClient) GenerateInstallationToken(ctx context.Context, creds *Cre
 	}
 
 	var result struct {
-		Token     string    `json:"token"`
-		ExpiresAt time.Time `json:"expires_at"`
+		Token       string            `json:"token"`
+		ExpiresAt   time.Time         `json:"expires_at"`
+		Permissions map[string]string `json:"permissions"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decoding response: %w", err)
+	}
+	if strings.TrimSpace(result.Token) == "" {
+		return nil, fmt.Errorf("GitHub returned an empty installation token")
+	}
+	if !result.ExpiresAt.After(time.Now()) {
+		return nil, fmt.Errorf("GitHub installation token requires a future expires_at")
+	}
+	if opts.ReadOnly {
+		if err := validateReadOnlyPermissions(result.Permissions); err != nil {
+			return nil, err
+		}
 	}
 
 	return &TokenResponse{
 		Token:     result.Token,
 		ExpiresAt: result.ExpiresAt,
 	}, nil
+}
+
+func validateReadOnlyPermissions(permissions map[string]string) error {
+	if permissions["contents"] != "read" || permissions["pull_requests"] != "read" {
+		return fmt.Errorf("GitHub installation token requires read access to contents and pull requests")
+	}
+
+	for permission, level := range permissions {
+		if level != "read" {
+			return fmt.Errorf("GitHub returned a non-read permission for %q", permission)
+		}
+	}
+
+	return nil
 }
 
 func (tc *TokenClient) baseURL() string {
@@ -242,7 +281,7 @@ func (tp *TokenProvider) Token(ctx context.Context) (string, error) {
 		return tp.token, nil
 	}
 
-	resp, err := tp.client.GenerateInstallationToken(ctx, tp.creds)
+	resp, err := tp.client.GenerateInstallationToken(ctx, tp.creds, TokenOptions{})
 	if err != nil {
 		// Fall back to cached token if it has not actually expired yet
 		if tp.token != "" && now.Before(tp.expiresAt) {

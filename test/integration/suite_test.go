@@ -99,10 +99,22 @@ var _ = BeforeSuite(func() {
 
 	// Set up mock GitHub token endpoint for integration tests
 	mockGitHubServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var opts struct {
+			Permissions map[string]string `json:"permissions"`
+		}
+		token := "ghs_mock_installation_token"
+		if r.ContentLength > 0 {
+			if err := json.NewDecoder(r.Body).Decode(&opts); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			token = "ghs_restricted_token"
+		}
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(map[string]interface{}{
-			"token":      "ghs_mock_installation_token",
-			"expires_at": time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339),
+			"token":       token,
+			"permissions": opts.Permissions,
+			"expires_at":  time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339),
 		})
 	}))
 

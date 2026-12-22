@@ -15,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // CopilotProvider owns a single Agent Client Protocol conversation over stdio.
@@ -100,14 +102,14 @@ func NewCopilotProvider(ctx context.Context, config ProviderConfig) (*CopilotPro
 	}()
 	startup, stop := context.WithTimeout(ctx, time.Minute)
 	defer stop()
-	if err := p.open(startup, config.WorkingDir); err != nil {
+	if err := p.open(startup, config.WorkingDir, config.previousUsage); err != nil {
 		_ = p.Close()
 		return nil, err
 	}
 	return p, nil
 }
 
-func (p *CopilotProvider) open(ctx context.Context, cwd string) error {
+func (p *CopilotProvider) open(ctx context.Context, cwd string, previous conversationUsage) error {
 	var version struct {
 		ProtocolVersion int `json:"protocolVersion"`
 	}
@@ -149,6 +151,7 @@ func (p *CopilotProvider) open(ctx context.Context, cwd string) error {
 	defer p.mu.Unlock()
 	if method == "session/load" {
 		p.sessionID = id
+		p.status.Usage = previous.resume(id)
 		p.saved = true
 	} else {
 		p.sessionID = result.SessionID
@@ -340,7 +343,7 @@ func (p *CopilotProvider) complete(msg copilotMessage) {
 	sink := p.sink
 	if usage := result.Usage; usage != nil {
 		if p.status.Usage == nil {
-			p.status.Usage = &RuntimeUsage{}
+			p.status.Usage = &RuntimeUsage{sourceID: p.sessionID}
 		}
 		p.status.Usage.InputTokens += usage.InputTokens
 		p.status.Usage.OutputTokens += usage.OutputTokens
@@ -366,6 +369,10 @@ func (p *CopilotProvider) update(raw json.RawMessage) {
 			RawOutput json.RawMessage `json:"rawOutput"`
 			Used      int64           `json:"used"`
 			Size      int64           `json:"size"`
+			Cost      *struct {
+				Amount   *resource.Quantity `json:"amount"`
+				Currency string             `json:"currency"`
+			} `json:"cost"`
 		} `json:"update"`
 	}
 	if json.Unmarshal(raw, &params) != nil {
@@ -407,9 +414,12 @@ func (p *CopilotProvider) update(raw json.RawMessage) {
 		}
 	case "usage_update":
 		if p.status.Usage == nil {
-			p.status.Usage = &RuntimeUsage{}
+			p.status.Usage = &RuntimeUsage{sourceID: p.sessionID}
 		}
 		p.status.Usage.ContextTokens, p.status.Usage.ContextWindow = update.Used, update.Size
+		if cost := update.Cost; cost != nil && cost.Currency == "USD" && cost.Amount != nil && cost.Amount.Sign() >= 0 {
+			p.status.Usage.CostUSD = cost.Amount
+		}
 		status := cloneRuntimeStatus(p.status)
 		event = Event{Type: EventRuntimeStatus, Runtime: &status}
 	}

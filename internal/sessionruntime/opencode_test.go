@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 func TestOpenCodeProviderStreamsOrderedEvents(t *testing.T) {
@@ -305,13 +307,13 @@ func TestOpenCodeProviderRuntimeStatusMapping(t *testing.T) {
 		"providerID": "anthropic", "modelID": "claude-opus-4-6",
 	}})
 	step1 := map[string]any{
-		"id": "step-1", "messageID": "message-1", "sessionID": fake.sessionID, "type": "step-finish",
+		"id": "step-1", "cost": 0.125, "messageID": "message-1", "sessionID": fake.sessionID, "type": "step-finish",
 		"tokens": map[string]any{"input": 100, "output": 20, "cache": map[string]any{"read": 1000, "write": 50}},
 	}
 	fake.emit("message.part.updated", map[string]any{"part": step1})
 	fake.emit("message.part.updated", map[string]any{"part": step1})
 	fake.emit("message.part.updated", map[string]any{"part": map[string]any{
-		"id": "step-2", "messageID": "message-1", "sessionID": fake.sessionID, "type": "step-finish",
+		"id": "step-2", "cost": 0.05, "messageID": "message-1", "sessionID": fake.sessionID, "type": "step-finish",
 		"tokens": map[string]any{"input": 200, "output": 30, "reasoning": 70, "cache": map[string]any{"read": 1100, "write": 0}},
 	}})
 	fake.emit("session.idle", map[string]string{"sessionID": fake.sessionID})
@@ -330,6 +332,7 @@ func TestOpenCodeProviderRuntimeStatusMapping(t *testing.T) {
 	if status.Model != "anthropic/claude-opus-4-6" ||
 		status.Effort != "high" ||
 		status.Usage == nil ||
+		status.Usage.CostUSD == nil || !status.Usage.CostUSD.Equal(resource.MustParse("0.175")) ||
 		status.Usage.InputTokens != 2450 ||
 		status.Usage.OutputTokens != 120 ||
 		status.Usage.TotalTokens != 2570 ||

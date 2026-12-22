@@ -201,6 +201,10 @@ type SessionStatus struct {
 	// +optional
 	Model string `json:"model,omitempty"`
 
+	// Usage is cumulative observed agent usage across the main conversation and subsessions.
+	// +optional
+	Usage *TaskUsage `json:"usage,omitempty"`
+
 	// Branch is the currently checked-out git branch in the Session workspace.
 	// +optional
 	Branch string `json:"branch,omitempty"`

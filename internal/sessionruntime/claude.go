@@ -15,10 +15,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
-	"github.com/kelos-dev/kelos/internal/claudecode"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/uuid"
+
+	"github.com/kelos-dev/kelos/internal/claudecode"
 )
 
 type claudeTurnResult struct {
@@ -81,18 +84,19 @@ type ClaudeProvider struct {
 	pendingSteerID    string
 	tasks             map[string]BackgroundTask
 
-	statusMu sync.Mutex
-	model    string
-	usage    *RuntimeUsage
+	statusMu                  sync.Mutex
+	sessionID                 string
+	model                     string
+	usage                     *RuntimeUsage
+	resultInput, resultOutput int64
+	resuming                  bool
 	// countedMessages holds assistant message IDs whose usage was already added
 	// to the totals; Claude Code repeats a message's usage on every content-block
 	// event for that message.
 	countedMessages map[string]struct{}
 
-	sessionMu sync.Mutex
-	sessionID string
-	done      chan struct{}
-	readErr   error
+	done    chan struct{}
+	readErr error
 }
 
 // NewClaudeProvider starts Claude Code in bidirectional stream-json mode.
@@ -110,6 +114,9 @@ func NewClaudeProvider(ctx context.Context, config ProviderConfig) (*ClaudeProvi
 
 	providerCtx, cancel := context.WithCancel(ctx)
 	command := exec.CommandContext(providerCtx, "claude", args...)
+	// Claude saves cumulative usage to its transcript on graceful exit.
+	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
+	command.WaitDelay = 5 * time.Second
 	command.Dir = config.WorkingDir
 	stdin, err := command.StdinPipe()
 	if err != nil {
@@ -138,6 +145,7 @@ func NewClaudeProvider(ctx context.Context, config ProviderConfig) (*ClaudeProvi
 		controlPending: map[string]chan error{},
 		done:           make(chan struct{}),
 	}
+	provider.resumeUsage(config.previousUsage)
 	go provider.readLoop(stdout)
 	return provider, nil
 }
@@ -277,9 +285,9 @@ func (p *ClaudeProvider) sendFollowUp(input TurnInput, priority string) error {
 }
 
 func (p *ClaudeProvider) writeMessage(input TurnInput, includeShellContext bool, steerID, priority string) error {
-	p.sessionMu.Lock()
+	p.statusMu.Lock()
 	sessionID := p.sessionID
-	p.sessionMu.Unlock()
+	p.statusMu.Unlock()
 	p.shellContextMu.Lock()
 	defer p.shellContextMu.Unlock()
 	content := make([]map[string]string, 0, len(p.pendingShellCommands)+1)
@@ -571,6 +579,7 @@ func (p *ClaudeProvider) handleClaudeLine(line []byte, sink EventSink) (*claudeT
 		TerminalReason string                      `json:"terminal_reason"`
 		SessionID      string                      `json:"session_id"`
 		Model          string                      `json:"model"`
+		TotalCostUSD   *resource.Quantity          `json:"total_cost_usd"`
 		Usage          *claudeUsage                `json:"usage"`
 		ModelUsage     map[string]claudeModelUsage `json:"modelUsage"`
 		Event          json.RawMessage             `json:"event"`
@@ -580,9 +589,15 @@ func (p *ClaudeProvider) handleClaudeLine(line []byte, sink EventSink) (*claudeT
 		return nil, fmt.Errorf("decoding Claude Code event: %w", err)
 	}
 	if envelope.SessionID != "" {
-		p.sessionMu.Lock()
+		p.statusMu.Lock()
+		if p.sessionID != "" && p.sessionID != envelope.SessionID {
+			p.usage = nil
+			p.resuming = false
+			p.resultInput, p.resultOutput = 0, 0
+			p.countedMessages = nil
+		}
 		p.sessionID = envelope.SessionID
-		p.sessionMu.Unlock()
+		p.statusMu.Unlock()
 	}
 	switch envelope.Type {
 	case "system":
@@ -592,7 +607,7 @@ func (p *ClaudeProvider) handleClaudeLine(line []byte, sink EventSink) (*claudeT
 	case "assistant":
 		p.recordClaudeUsage(envelope.Message, sink)
 	case "result":
-		p.recordClaudeResultUsage(envelope.Usage, envelope.ModelUsage, sink)
+		p.recordClaudeResultUsage(envelope.Usage, envelope.ModelUsage, envelope.TotalCostUSD, sink)
 	}
 	if sink == nil && envelope.Type != "result" {
 		return nil, nil
@@ -630,7 +645,11 @@ func (p *ClaudeProvider) handleClaudeLine(line []byte, sink EventSink) (*claudeT
 }
 
 type claudeModelUsage struct {
-	ContextWindow int64 `json:"contextWindow"`
+	InputTokens              int64 `json:"inputTokens"`
+	CacheCreationInputTokens int64 `json:"cacheCreationInputTokens"`
+	CacheReadInputTokens     int64 `json:"cacheReadInputTokens"`
+	OutputTokens             int64 `json:"outputTokens"`
+	ContextWindow            int64 `json:"contextWindow"`
 }
 
 type claudeUsage struct {
@@ -655,9 +674,8 @@ func (p *ClaudeProvider) updateClaudeModel(model string, sink EventSink) {
 	}
 }
 
-// recordClaudeUsage accumulates token usage from one assistant message event.
-// This keeps totals moving while a turn runs; each result event then replaces
-// them with Claude Code's authoritative session totals.
+// Assistant counts are useful to live clients, but Claude may discard a
+// partial response on shutdown. Only result counts are safe to checkpoint.
 func (p *ClaudeProvider) recordClaudeUsage(raw json.RawMessage, sink EventSink) {
 	var message struct {
 		ID    string       `json:"id"`
@@ -685,6 +703,7 @@ func (p *ClaudeProvider) recordClaudeUsage(raw json.RawMessage, sink EventSink) 
 					p.countedMessages = map[string]struct{}{}
 				}
 				p.countedMessages[message.ID] = struct{}{}
+				p.usage.provisional = true
 				p.usage.InputTokens += input
 				p.usage.OutputTokens += output
 				p.usage.TotalTokens += input + output
@@ -702,49 +721,84 @@ func (p *ClaudeProvider) recordClaudeUsage(raw json.RawMessage, sink EventSink) 
 	}
 }
 
-// recordClaudeResultUsage replaces the running totals with a result event's
-// usage and stores the context window from its per-model usage. Claude Code
-// reports session-cumulative usage on result events, covering subagent and
-// internal API calls that never appear as assistant events in the stream, so
-// the result totals correct any drift in the per-message accumulation.
-func (p *ClaudeProvider) recordClaudeResultUsage(usage *claudeUsage, models map[string]claudeModelUsage, sink EventSink) {
-	changed := false
-	p.statusMu.Lock()
-	if usage != nil {
-		input := usage.InputTokens + usage.CacheCreationInputTokens + usage.CacheReadInputTokens
-		output := usage.OutputTokens
-		// Claude Code emits zeroed usage on synthetic result events; those must
-		// not wipe the totals.
-		if input > 0 || output > 0 {
-			if p.usage == nil {
-				p.usage = &RuntimeUsage{}
-			}
-			if p.usage.InputTokens != input || p.usage.OutputTokens != output || p.usage.TotalTokens != input+output {
-				p.usage.InputTokens = input
-				p.usage.OutputTokens = output
-				p.usage.TotalTokens = input + output
-				changed = true
-			}
-		}
+func (p *ClaudeProvider) resumeUsage(previous conversationUsage) {
+	if usage := previous.resume(p.sessionID); usage != nil {
+		p.resuming = true
+		p.usage = usage
+		p.resultInput, p.resultOutput = usage.InputTokens, usage.OutputTokens
 	}
+}
+
+// Claude Code streams cumulative modelUsage and cost, while usage covers only the current turn.
+func (p *ClaudeProvider) recordClaudeResultUsage(usage *claudeUsage, models map[string]claudeModelUsage, cost *resource.Quantity, sink EventSink) {
+	var input, output int64
+	for _, model := range models {
+		input += model.InputTokens + model.CacheCreationInputTokens + model.CacheReadInputTokens
+		output += model.OutputTokens
+	}
+	var turnInput, turnOutput int64
+	if usage != nil {
+		turnInput = usage.InputTokens + usage.CacheCreationInputTokens + usage.CacheReadInputTokens
+		turnOutput = usage.OutputTokens
+	}
+	hasModelTotals := input > 0 || output > 0
+	hasTurn := turnInput > 0 || turnOutput > 0
+	hasCost := cost != nil && cost.Sign() >= 0
+	p.statusMu.Lock()
 	window := models[p.model].ContextWindow
 	if window == 0 {
-		for _, modelUsage := range models {
-			window = max(window, modelUsage.ContextWindow)
+		for _, model := range models {
+			window = max(window, model.ContextWindow)
 		}
 	}
-	if window > 0 {
-		if p.usage == nil {
-			p.usage = &RuntimeUsage{}
+	if !hasModelTotals && !hasTurn && !hasCost && window == 0 {
+		p.statusMu.Unlock()
+		return
+	}
+	if p.usage == nil {
+		p.usage = &RuntimeUsage{}
+	}
+	current := p.usage
+	changed, reset := false, false
+	if p.resuming && (hasModelTotals || hasTurn || (hasCost && !cost.IsZero())) {
+		// After a forced exit Claude can resume the same ID with fresh counters.
+		// Restored totals must include both the checkpoint and the first turn.
+		if hasModelTotals && (input != p.resultInput || output != p.resultOutput) {
+			reset = input < p.resultInput+turnInput || output < p.resultOutput+turnOutput
 		}
-		if p.usage.ContextWindow != window {
-			p.usage.ContextWindow = window
-			changed = true
+		if hasCost && !cost.IsZero() && current.CostUSD != nil && cost.Cmp(*current.CostUSD) < 0 {
+			reset = true
 		}
+		if reset {
+			current.InputTokens, current.OutputTokens, current.TotalTokens = 0, 0, 0
+			current.CostUSD = nil
+			p.resultInput, p.resultOutput = 0, 0
+		}
+		p.resuming = false
+		changed = true
+	}
+	if !hasModelTotals {
+		input, output = p.resultInput+turnInput, p.resultOutput+turnOutput
+	}
+	if current.provisional || current.InputTokens != input || current.OutputTokens != output {
+		current.provisional = false
+		current.InputTokens, current.OutputTokens, current.TotalTokens = input, output, input+output
+		changed = true
+	}
+	p.resultInput, p.resultOutput = input, output
+	if hasCost && (current.CostUSD == nil || cost.Cmp(*current.CostUSD) > 0) {
+		current.CostUSD = cost
+		changed = true
+	}
+	if window > 0 && current.ContextWindow != window {
+		current.ContextWindow = window
+		changed = true
 	}
 	p.statusMu.Unlock()
 	if changed && sink != nil {
-		p.emitRuntimeStatus(sink)
+		status := p.runtimeStatusSnapshot()
+		status.Usage.countersReset = reset
+		sink.Emit(Event{Type: EventRuntimeStatus, Runtime: &status})
 	}
 }
 
@@ -761,6 +815,7 @@ func (p *ClaudeProvider) runtimeStatusSnapshot() RuntimeStatus {
 	status := RuntimeStatus{Model: p.model, Effort: p.config.Effort, Commands: []string{"shell", "goal", "loop"}}
 	if p.usage != nil {
 		usage := *p.usage
+		usage.sourceID = p.sessionID
 		status.Usage = &usage
 	}
 	return status
@@ -865,9 +920,9 @@ func (p *ClaudeProvider) handleClaudeInputRequest(envelope claudeControlRequestE
 }
 
 func (p *ClaudeProvider) writeClaudeControlSuccess(requestID string, response any) error {
-	p.sessionMu.Lock()
+	p.statusMu.Lock()
 	sessionID := p.sessionID
-	p.sessionMu.Unlock()
+	p.statusMu.Unlock()
 	return p.write(map[string]any{
 		"type": "control_response",
 		"response": map[string]any{
@@ -880,9 +935,9 @@ func (p *ClaudeProvider) writeClaudeControlSuccess(requestID string, response an
 }
 
 func (p *ClaudeProvider) writeClaudeControlError(requestID, message string) error {
-	p.sessionMu.Lock()
+	p.statusMu.Lock()
 	sessionID := p.sessionID
-	p.sessionMu.Unlock()
+	p.statusMu.Unlock()
 	return p.write(map[string]any{
 		"type": "control_response",
 		"response": map[string]any{
@@ -1041,9 +1096,9 @@ func (p *ClaudeProvider) claudeToolName(id string) string {
 }
 
 func (p *ClaudeProvider) persistSessionID() error {
-	p.sessionMu.Lock()
+	p.statusMu.Lock()
 	sessionID := p.sessionID
-	p.sessionMu.Unlock()
+	p.statusMu.Unlock()
 	if sessionID != "" {
 		return writeClaudeSessionID(p.config.StateDir, sessionID)
 	}
@@ -1069,14 +1124,14 @@ func (p *ClaudeProvider) Close() error {
 	_ = p.stdin.Close()
 	select {
 	case <-p.done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(p.cmd.WaitDelay):
 		if p.cmd.Process != nil {
 			_ = p.cmd.Process.Kill()
 		}
 	}
 	if err := p.cmd.Wait(); err != nil {
 		var exitError *exec.ExitError
-		if !errors.As(err, &exitError) {
+		if !errors.As(err, &exitError) && !errors.Is(err, context.Canceled) {
 			return err
 		}
 	}

@@ -112,6 +112,9 @@ func (s *Server) updateProviderRuntimeStatus(update RuntimeStatus) {
 	if update.Usage != nil {
 		usage := *update.Usage
 		s.runtimeStatus.Usage = &usage
+		if s.subsessions != nil {
+			s.subsessions.usage.observe(s.config.subsessionID, &usage)
+		}
 	}
 	if update.WeeklyLimit != nil {
 		limit := *update.WeeklyLimit

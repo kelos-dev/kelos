@@ -18,6 +18,7 @@ type ObservedSessionStatus struct {
 	Active           bool
 	WaitingForInput  bool
 	Model            string
+	Usage            *kelos.TaskUsage
 	LastNotification *kelos.SessionNotification
 	// WorkspaceStatus is omitted when the runtime cannot inspect the workspace.
 	WorkspaceStatus *WorkspaceStatus
@@ -90,6 +91,9 @@ func NewSessionStatusPublisher(client clientv1alpha2.SessionInterface, sessionNa
 			sessionStatusPatchOperation{Op: "add", Path: "/status/model", Value: status.Model},
 			sessionStatusPatchOperation{Op: "add", Path: "/status/lastNotification", Value: status.LastNotification},
 		)
+		if status.Usage != nil {
+			operations = append(operations, sessionStatusPatchOperation{Op: "add", Path: "/status/usage", Value: status.Usage})
+		}
 		if status.WorkspaceStatus != nil {
 			operations = append(operations,
 				sessionStatusPatchOperation{Op: "add", Path: "/status/branch", Value: status.WorkspaceStatus.Branch},

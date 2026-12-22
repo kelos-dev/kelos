@@ -1457,6 +1457,11 @@ func (in *SessionStatus) DeepCopyInto(out *SessionStatus) {
 		*out = new(SessionNotification)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.Usage != nil {
+		in, out := &in.Usage, &out.Usage
+		*out = new(TaskUsage)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.PullRequest != nil {
 		in, out := &in.PullRequest, &out.PullRequest
 		*out = new(SessionPullRequest)

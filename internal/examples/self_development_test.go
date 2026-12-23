@@ -1092,32 +1092,63 @@ func TestManualFakeStrategistTaskStickyIssueCommands(t *testing.T) {
 func TestInteractiveDevelopmentSessionWorker(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join("..", "..", "self-development", "cs")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("reading %s: %v", path, err)
-	}
-
-	start := bytes.Index(data, []byte("apiVersion:"))
-	if start < 0 {
-		t.Fatalf("finding embedded Session manifest in %s", path)
-	}
-	end := bytes.Index(data[start:], []byte("\nEOF"))
-	if end < 0 {
-		t.Fatalf("finding embedded Session manifest in %s", path)
-	}
-
-	var session kelos.Session
-	if err := sigyaml.Unmarshal(data[start:start+end], &session); err != nil {
-		t.Fatalf("decoding embedded Session from %s: %v", path, err)
-	}
-	assertAgoraEnrollment(t, session.Spec.Worker.PodOverrides)
-	wantAgentConfigs := []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}}
-	if !reflect.DeepEqual(session.Spec.Worker.AgentConfigRefs, wantAgentConfigs) {
-		t.Fatalf("interactive Session agentConfigRefs = %v, want %v", session.Spec.Worker.AgentConfigRefs, wantAgentConfigs)
-	}
-	if got := session.Spec.Worker.Type; got != "claude-code" {
-		t.Fatalf("interactive Session worker.type = %q, want claude-code", got)
+	for _, tt := range []struct {
+		name    string
+		args    []string
+		kubectl string
+		connect string
+		refs    []kelos.AgentConfigReference
+	}{
+		{
+			name:    "default",
+			args:    []string{"dev"},
+			kubectl: "create -f -",
+			connect: "Connect with: kelos session connect dev",
+			refs:    []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}},
+		},
+		{
+			name:    "Aloop",
+			args:    []string{"--aloop", "dev"},
+			kubectl: "-n default create -f -",
+			connect: "Connect with: kelos -n default session connect dev",
+			refs:    []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}, {Name: "aloop-session"}},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			manifest := filepath.Join(dir, "session.yaml")
+			const kubectl = `#!/bin/sh
+[ "$*" = "$EXPECTED" ] || exit 1
+/bin/cat > "$MANIFEST"
+`
+			if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(kubectl), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", append([]string{"../../self-development/cs"}, tt.args...)...)
+			cmd.Env = []string{"PATH=" + dir, "EXPECTED=" + tt.kubectl, "MANIFEST=" + manifest}
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("cs failed: %v\n%s", err, output)
+			}
+			if got := strings.TrimSpace(string(output)); got != tt.connect {
+				t.Fatalf("cs printed %q, want %q", got, tt.connect)
+			}
+			data, err := os.ReadFile(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var session kelos.Session
+			if err := sigyaml.Unmarshal(data, &session); err != nil {
+				t.Fatal(err)
+			}
+			if session.Kind != "Session" || session.Name != "dev" || session.Spec.Worker.Type != "claude-code" {
+				t.Fatalf("unexpected %s %q with worker type %q", session.Kind, session.Name, session.Spec.Worker.Type)
+			}
+			assertAgoraEnrollment(t, session.Spec.Worker.PodOverrides)
+			if got := session.Spec.Worker.AgentConfigRefs; !reflect.DeepEqual(got, tt.refs) {
+				t.Fatalf("interactive Session agentConfigRefs = %v, want %v", got, tt.refs)
+			}
+		})
 	}
 }
 
@@ -1801,8 +1832,8 @@ func TestSelfDevelopmentSessionMCP(t *testing.T) {
 	t.Parallel()
 	base := readAgentConfigFromDir(t, "self-development", "base-agent.yaml")
 	for _, server := range base.Spec.MCPServers {
-		if server.Name == "agora" {
-			t.Fatal("base-agent exposes the Session mailbox to Tasks")
+		if server.Name == "agora" || server.Name == "aloop" {
+			t.Fatalf("base-agent exposes %s to Tasks", server.Name)
 		}
 	}
 	config := readAgentConfigFromDir(t, "self-development", "agora-session.yaml")
@@ -1823,6 +1854,23 @@ func TestSelfDevelopmentSessionMCP(t *testing.T) {
 		if !strings.Contains(server.Args[1], part) {
 			t.Errorf("Agora MCP command missing %q", part)
 		}
+	}
+}
+
+func TestSelfDevelopmentAloopSessionMCP(t *testing.T) {
+	t.Parallel()
+
+	config := readAgentConfigFromDir(t, "self-development", "aloop-session.yaml")
+	want := []kelos.MCPServerSpec{{
+		Name: "aloop",
+		Type: "http",
+		URL:  "https://dev-aloop.kelos.dev/mcp",
+		HeadersFrom: &kelos.SecretValuesSource{
+			SecretRef: kelos.SecretReference{Name: "aloop-mcp-headers"},
+		},
+	}}
+	if config.Name != "aloop-session" || !reflect.DeepEqual(config.Spec.MCPServers, want) {
+		t.Fatal("expected aloop-session to use only the Aloop HTTP server with dedicated Secret headers")
 	}
 }
 

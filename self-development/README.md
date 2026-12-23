@@ -39,6 +39,8 @@ Tasks and TaskSpawners add a second role-specific AgentConfig when they need
 local identity, conventions, or workflow instructions. All SessionSpawners
 and the `cs` helper also reference [`agora-session`](agora-session.yaml)
 for messaging. Tasks do not receive an Agora mailbox.
+Use [optional Aloop MCP](#optional-aloop-mcp) only for trusted interactive
+Sessions.
 
 Apply the shared resources before deploying the spawners.
 
@@ -458,9 +460,57 @@ export PATH="$PWD/self-development:$PATH"
 cs my-session
 ```
 
-`cs` embeds the Session manifest and uses the current kubectl context and
-namespace. It fails if that name already exists and prints the `kelos session
-connect` command after creation.
+`cs` embeds the Session manifest and uses the current kubectl context and,
+by default, its namespace. It fails if that name already exists and prints
+the `kelos session connect` command after creation.
+
+### Optional Aloop MCP
+
+[`aloop-session`](aloop-session.yaml) connects to Aloop's restricted
+Streamable HTTP server at `https://dev-aloop.kelos.dev/mcp`. Applying the
+AgentConfig alone leaves it unused. Plain `cs NAME`, Tasks and all webhook
+spawners work without Aloop MCP credentials.
+
+Opt in only for trusted interactive Sessions in `default`. Keep this config
+out of Tasks, PR or fork processing and other untrusted workloads. Opt-in
+controls where `cs` adds the reference. It cannot isolate the token from
+principals who can read Secrets or create workloads in
+`default`. [Session agents can patch their own references](../docs/reference.md#session).
+Protect Pod and StatefulSet specs, worker configuration and persistent
+volumes because they can contain the resolved header.
+
+1. Wait for an [Aloop dev deployment](https://github.com/kelos-dev/aloop/blob/main/examples/personal/deploy/README.md)
+   with the dashboard password and restricted MCP server configured.
+   Before opting in, let the deployment or a secret manager provision
+   `default/aloop-mcp-headers` using [Aloop's header format](https://github.com/kelos-dev/aloop/blob/main/examples/personal/MCP.md#kelos-setup).
+   Every Secret key becomes a header. The sole key must be `Authorization`,
+   with the word `Bearer`, one space and the dedicated raw `ALOOP_MCP_TOKEN`
+   without a newline. Keep dashboard and artifact credentials on Aloop.
+   Never copy tokens into manifests, commands, logs or prompts.
+2. Ensure the [interactive Session prerequisites](#interactive-development-session)
+   and AgentConfig are in `default`. The Kelos dev workflow applies the
+   AgentConfig there with its default settings. For manual setup, run
+   `kubectl -n default apply -f self-development/aloop-session.yaml`.
+3. Use `cs --aloop my-session` to create a Session in `default`, regardless
+   of the current context's namespace. For a trusted existing Session,
+   use `kubectl -n default edit session NAME` and append
+   `- name: aloop-session` to `spec.worker.agentConfigRefs` once,
+   keeping the other references. An opted-in Session needs both the
+   AgentConfig and Secret to start.
+
+Changing references replaces the Session Pod. Wait for active work to finish
+and reconnect. Only Sessions with persistent storage retain their workspace
+and history across replacement. Remove the reference before disabling MCP
+or deleting the Secret. For rotation, remove the reference, rotate the
+server token and header together, then opt in again.
+
+All token holders share the same capabilities. Verify that dev tool discovery
+returns only `notify_owner` and `publish_site` without calling either tool.
+The [Aloop tool guide](https://github.com/kelos-dev/aloop/blob/main/examples/personal/MCP.md)
+also describes `session_context` and `publish_proxy`, which require shared
+guidance and configured proxy origins respectively. Only notify or publish
+with explicit user authorization. Keep personal data and credentials out of
+all tool inputs.
 
 ## Prerequisites
 

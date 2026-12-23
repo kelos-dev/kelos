@@ -2508,6 +2508,67 @@ func TestSummarizeIncludesRuntimeStatus(t *testing.T) {
 	}
 }
 
+func TestListSessionsIncludesRecordedUsage(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		usage *kelos.TaskUsage
+		want  map[string]any
+	}{
+		{
+			name: "sub-dollar cost and tokens",
+			usage: &kelos.TaskUsage{
+				CostUSD:      ptr.To(resource.MustParse("123456789n")),
+				InputTokens:  ptr.To[int64](321),
+				OutputTokens: ptr.To[int64](45),
+			},
+			want: map[string]any{"costUSD": "0.123456789", "inputTokens": json.Number("321"), "outputTokens": json.Number("45")},
+		},
+		{
+			name:  "zero cost and missing tokens",
+			usage: &kelos.TaskUsage{CostUSD: ptr.To(resource.MustParse("0"))},
+			want:  map[string]any{"costUSD": "0"},
+		},
+		{
+			name:  "zero tokens and missing cost",
+			usage: &kelos.TaskUsage{InputTokens: ptr.To[int64](0), OutputTokens: ptr.To[int64](0)},
+			want:  map[string]any{"inputTokens": json.Number("0"), "outputTokens": json.Number("0")},
+		},
+		{name: "missing usage"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := testServer(t)
+			session := &kelos.Session{
+				ObjectMeta: metav1.ObjectMeta{Name: "chat", Namespace: "default"},
+				Status:     kelos.SessionStatus{Usage: test.usage},
+			}
+			if err := server.client.Create(t.Context(), session); err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+			request.Header.Set("Authorization", "Bearer secret-token")
+			response := httptest.NewRecorder()
+			server.ServeHTTP(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("list status = %d body = %s", response.Code, response.Body.String())
+			}
+			var sessions []map[string]any
+			decoder := json.NewDecoder(response.Body)
+			decoder.UseNumber()
+			if err := decoder.Decode(&sessions); err != nil {
+				t.Fatal(err)
+			}
+			if len(sessions) != 1 {
+				t.Fatalf("listed Sessions = %d, want 1", len(sessions))
+			}
+			value, present := sessions[0]["usage"]
+			usage, _ := value.(map[string]any)
+			if present != (test.want != nil) || !maps.Equal(usage, test.want) {
+				t.Fatalf("Session summary = %#v, want usage %#v", sessions[0], test.want)
+			}
+		})
+	}
+}
+
 func TestListSessionsOrdersByRecentActivityAcrossPodReplacement(t *testing.T) {
 	server := testServer(t)
 	now := time.Now()

@@ -155,6 +155,7 @@ type sessionSummary struct {
 	CreatedAt          *metav1.Time               `json:"createdAt,omitempty"`
 	LastActivityAt     *metav1.Time               `json:"lastActivityAt,omitempty"`
 	LastNotification   *kelos.SessionNotification `json:"lastNotification,omitempty"`
+	Usage              *sessionUsage              `json:"usage,omitempty"`
 	AlertsMuted        bool                       `json:"alertsMuted,omitempty"`
 	ReadNotificationID string                     `json:"readNotificationId,omitempty"`
 	Message            string                     `json:"message,omitempty"`
@@ -164,6 +165,12 @@ type sessionSummary struct {
 	Resetting          bool                       `json:"resetting,omitempty"`
 	UserSuspended      bool                       `json:"userSuspended,omitempty"`
 	IdleSuspended      bool                       `json:"idleSuspended,omitempty"`
+}
+
+type sessionUsage struct {
+	CostUSD      string `json:"costUSD,omitempty"`
+	InputTokens  *int64 `json:"inputTokens,omitempty"`
+	OutputTokens *int64 `json:"outputTokens,omitempty"`
 }
 
 type sessionOptions struct {
@@ -1749,6 +1756,16 @@ func summarize(session *kelos.Session) sessionSummary {
 		Resetting:        session.Annotations[sessionreset.RequestAnnotation] != "",
 		UserSuspended:    session.Spec.Suspend != nil && *session.Spec.Suspend,
 		IdleSuspended:    sessionsuspend.IsIdlePolicySuspended(session),
+	}
+	if usage := session.Status.Usage; usage != nil {
+		summary.Usage = &sessionUsage{
+			InputTokens:  usage.InputTokens,
+			OutputTokens: usage.OutputTokens,
+		}
+		if usage.CostUSD != nil {
+			cost := usage.CostUSD.DeepCopy()
+			summary.Usage.CostUSD = cost.AsDec().String()
+		}
 	}
 	if credentials := session.Spec.Worker.Credentials; credentials != nil && credentials.SecretRef != nil {
 		summary.CredentialName = credentials.SecretRef.Name

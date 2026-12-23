@@ -25,6 +25,7 @@ import (
 	"github.com/kelos-dev/kelos/internal/consoleserver"
 	"github.com/kelos-dev/kelos/internal/controller"
 	"github.com/kelos-dev/kelos/internal/sessionruntime"
+	"github.com/kelos-dev/kelos/internal/sessionsuspend"
 	clientv1alpha2 "github.com/kelos-dev/kelos/pkg/generated/clientset/versioned/typed/api/v1alpha2"
 )
 
@@ -338,6 +339,53 @@ spec:
 			var updatedClaim corev1.PersistentVolumeClaim
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), &updatedClaim)).To(Succeed())
 			g.Expect(metav1.IsControlledBy(&updatedClaim, session)).To(BeTrue())
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+	})
+
+	It("expires a pending idle resume without a Pod", func() {
+		session := validSession(namespace, "resume-without-pod", "codex")
+		session.Spec.IdlePolicy = &kelos.SessionIdlePolicy{SuspendAfterSeconds: ptr.To(int32(3600))}
+		// An expired request leaves the Session idle-suspended without a Pod.
+		session.Annotations = map[string]string{
+			sessionsuspend.ResumeRequestAnnotation:     "expired",
+			sessionsuspend.ResumeRequestTimeAnnotation: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano),
+		}
+		Expect(k8sClient.Create(ctx, session)).To(Succeed())
+		key := client.ObjectKeyFromObject(session)
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key, session)).To(Succeed())
+			g.Expect(sessionsuspend.IsIdlePolicySuspended(session)).To(BeTrue())
+			g.Expect(sessionsuspend.ResumeRequested(session)).To(BeFalse())
+			var sts appsv1.StatefulSet
+			g.Expect(k8sClient.Get(ctx, key, &sts)).To(Succeed())
+			g.Expect(sts.Spec.Replicas).To(Equal(ptr.To(int32(0))))
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		_, requested, err := sessionsuspend.RequestResume(ctx, k8sClient, key)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(requested).To(BeTrue())
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key, session)).To(Succeed())
+			g.Expect(session.Status.Phase).To(Equal(kelos.SessionPhasePending))
+			g.Expect(session.Annotations).To(HaveKey(sessionsuspend.ResumeRequestTimeAnnotation))
+			var sts appsv1.StatefulSet
+			g.Expect(k8sClient.Get(ctx, key, &sts)).To(Succeed())
+			g.Expect(sts.Spec.Replicas).To(Equal(ptr.To(int32(1))))
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		// Leave two seconds on the persisted deadline. Envtest has no
+		// StatefulSet controller, so no Pod event can trigger recovery.
+		original := session.DeepCopy()
+		session.Annotations[sessionsuspend.ResumeRequestTimeAnnotation] = time.Now().Add(-10*time.Minute + 2*time.Second).UTC().Format(time.RFC3339Nano)
+		Expect(k8sClient.Patch(ctx, session, client.MergeFrom(original))).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key, session)).To(Succeed())
+			g.Expect(sessionsuspend.IsIdlePolicySuspended(session)).To(BeTrue())
+			g.Expect(sessionsuspend.ResumeRequested(session)).To(BeFalse())
+			g.Expect(session.Status.Message).To(ContainSubstring("idle resume request expired"))
+			var sts appsv1.StatefulSet
+			g.Expect(k8sClient.Get(ctx, key, &sts)).To(Succeed())
+			g.Expect(sts.Spec.Replicas).To(Equal(ptr.To(int32(0))))
 		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
 	})
 

@@ -227,8 +227,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 			}
 		}()
 	}
-	idleSuspended := sessionsuspend.IsIdlePolicySuspended(&session)
-	if idleSuspended && sessionsuspend.ResumeRequested(&session) {
+	if sessionsuspend.IsIdlePolicySuspended(&session) && sessionsuspend.ResumeRequested(&session) {
 		if session.Annotations[sessionupdate.IdleDrainRequestAnnotation] != "" ||
 			session.Annotations[sessionupdate.IdleDrainReportAnnotation] != "" {
 			if err := r.clearSessionIdleDrainRequest(ctx, &session); err != nil {
@@ -243,8 +242,8 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		if r.Recorder != nil {
 			r.Recorder.Event(&session, corev1.EventTypeNormal, "SessionIdleResumeStarted", "Started resuming Session after a client requested a connection")
 		}
-		return ctrl.Result{Requeue: true}, nil
 	}
+	idleSuspended := sessionsuspend.IsIdlePolicySuspended(&session)
 	if statefulSetMissing {
 		// Reap an already-idle Session whose workload is gone rather than
 		// recreating it just to delete it later. A missing StatefulSet does not
@@ -308,7 +307,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		if suspended {
 			phase = kelos.SessionPhaseSuspended
 			if idleSuspended {
-				message = "Session runtime is suspended after exceeding its idle policy"
+				message = idleSuspensionMessage(&session)
 				reason = sessionsuspend.IdlePolicyReason
 			} else {
 				message = fmt.Sprintf("Session runtime is suspended: %s", waitingMessage)
@@ -361,7 +360,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 			if deleteExpired {
 				return r.reapIdleSession(ctx, &session)
 			}
-			err := r.updateSessionStatus(ctx, &session, nil, kelos.SessionPhaseSuspended, "Session runtime is suspended after exceeding its idle policy", sessionsuspend.IdlePolicyReason)
+			err := r.updateSessionStatus(ctx, &session, nil, kelos.SessionPhaseSuspended, idleSuspensionMessage(&session), sessionsuspend.IdlePolicyReason)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -725,7 +724,7 @@ func (r *SessionReconciler) createSessionStatefulSet(ctx context.Context, sessio
 		reason := "WaitingForDependency"
 		if sessionsuspend.IsIdlePolicySuspended(session) {
 			phase = kelos.SessionPhaseSuspended
-			message = "Session runtime is suspended after exceeding its idle policy"
+			message = idleSuspensionMessage(session)
 			reason = sessionsuspend.IdlePolicyReason
 		}
 		if err := r.updateSessionStatus(ctx, session, nil, phase, message, reason); err != nil {
@@ -764,7 +763,7 @@ func (r *SessionReconciler) createSessionStatefulSet(ctx context.Context, sessio
 	reason := "PodStarting"
 	if sessionsuspend.IsIdlePolicySuspended(session) {
 		phase = kelos.SessionPhaseSuspended
-		message = "Session runtime is suspended after exceeding its idle policy"
+		message = idleSuspensionMessage(session)
 		reason = sessionsuspend.IdlePolicyReason
 	} else if sessionSuspended(session) {
 		phase = kelos.SessionPhaseSuspended
@@ -1128,6 +1127,14 @@ func (r *SessionReconciler) setSessionIdleResumeTime(ctx context.Context, sessio
 		return fmt.Errorf("recording idle resume progress for Session %q: %w", session.Name, err)
 	}
 	return nil
+}
+
+// idleSuspensionMessage preserves the cause of an ongoing idle suspension.
+func idleSuspensionMessage(session *kelos.Session) string {
+	if session.Status.Message != "" {
+		return session.Status.Message
+	}
+	return "Session runtime is suspended after exceeding its idle policy"
 }
 
 func sessionSuspendedByUser(session *kelos.Session) bool {

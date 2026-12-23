@@ -958,7 +958,9 @@ runtime stops accepting new turns and waits for in-flight turns and reported
 Claude Code background work to finish.
 When `spec.idlePolicy.suspendAfterSeconds` is reached, Kelos scales the runtime
 to zero and reports `status.phase: Suspended` with the `IdlePolicyTriggered`
-Ready-condition reason. `IdlePolicyTriggered` is stable and machine-readable so
+Ready-condition reason. When a Session returns to idle suspension after a
+resume request expires, `status.message` reports the expiry for the duration
+of that suspension. `IdlePolicyTriggered` is stable and machine-readable so
 clients can distinguish idle suspension from `spec.suspend: true`. Selecting the
 Session in the web interface or starting a terminal connection resumes it; an
 existing client's automatic reconnect does not. Kelos keeps the resume request

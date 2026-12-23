@@ -32,6 +32,7 @@ type historyTurn struct {
 	started         bool
 	activityEventID int64
 	startedAt       *time.Time
+	progress        *TurnProgress
 	completed       bool
 	hidden          bool
 	interrupting    bool
@@ -74,6 +75,9 @@ func projectHistoryWithMessageLimit(source []Event, messageLimit int) ([]history
 			if turn == nil {
 				turn = &historyTurn{}
 				turns[event.TurnID] = turn
+			}
+			if event.Progress != nil {
+				turn.progress = event.Progress
 			}
 			switch event.Type {
 			case EventUserMessage:
@@ -124,6 +128,7 @@ func projectHistoryWithMessageLimit(source []Event, messageLimit int) ([]history
 		if turn.activityEventID > 0 && !turn.completed && turn.activityEventID >= activeEventID {
 			state.ActiveTurnID = turnID
 			state.ActiveTurnStarted = turn.startedAt
+			state.Progress = turn.progress
 			state.TurnInterrupting = turn.interrupting
 			activeEventID = turn.activityEventID
 		}
@@ -174,6 +179,9 @@ func projectHistoryWithMessageLimit(source []Event, messageLimit int) ([]history
 	for _, event := range events {
 		turn := turns[event.TurnID]
 		if (pending != nil && event.TurnID == pending.TurnID) || (turn != nil && turn.hidden) {
+			continue
+		}
+		if event.Type == EventTurnProgress {
 			continue
 		}
 		if event.Type != EventAssistantDelta && event.Type != EventAssistantMessage {
@@ -438,6 +446,7 @@ func normalizedHistoryEvent(event Event) Event {
 	event.HistoryPage = false
 	event.HistoryCursor = ""
 	event.HistoryState = nil
+	event.Progress = nil
 	event.Runtime = nil
 	event.SessionCommand = false
 	if event.Goal != nil {

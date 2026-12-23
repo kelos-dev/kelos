@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 )
 
 // sessionEvents routes provider activity for the lifetime of the conversation.
@@ -27,6 +28,8 @@ type sessionTurn struct {
 	done                chan struct{}
 	ready               chan struct{}
 	kind                sessionCommandKind
+	progress            *codexProgress
+	startedAt           *time.Time
 	completion          *Event
 	stopCancellation    func() bool
 	suggestionContextID string
@@ -88,8 +91,36 @@ func (s *sessionEvents) beginLocked(ctx context.Context, request turnRequest, au
 	s.server.activeTurnDone = turn.done
 	s.server.activeMu.Unlock()
 	s.server.requestSessionStatusPublish()
-	turn.sink.Emit(Event{Type: EventTurnStarted, Status: "running"})
+	started := Event{Type: EventTurnStarted, Status: "running"}
+	if s.server.config.AgentType == "codex" {
+		now := time.Now().UTC()
+		turn.startedAt = &now
+		started.Timestamp = turn.startedAt
+		turn.progress = &codexProgress{tracksGoal: autonomous || turn.kind == sessionCommandGoal}
+		if turn.kind == sessionCommandMessage {
+			turn.progress.task = progressExcerpt(request.text)
+		}
+		if turn.progress.task != "" {
+			started.Progress = &TurnProgress{Task: turn.progress.task}
+		}
+	}
+	turn.sink.Emit(started)
 	return turn
+}
+
+// The journal can evict the start or last progress update of a long turn.
+func (s *sessionEvents) restoreProgress(state *HistoryState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	turn := s.turn
+	if turn == nil || turn.progress == nil || turn.sink.turnID != state.ActiveTurnID {
+		return
+	}
+	state.ActiveTurnStarted = turn.startedAt
+	if state.Progress == nil {
+		progress := turn.progress.snapshot()
+		state.Progress = &progress
+	}
 }
 
 func (s *sessionEvents) Emit(event Event) {
@@ -124,7 +155,11 @@ func (s *sessionEvents) emitLocked(event Event) {
 			s.server.submitMu.Lock()
 			s.server.outstanding++
 			s.server.submitMu.Unlock()
-			s.beginLocked(s.ctx, turnRequest{id: fmt.Sprintf("turn-%d", s.server.nextTurnID.Add(1)), command: sessionCommand{kind: sessionCommandMessage}}, true)
+			request := turnRequest{id: fmt.Sprintf("turn-%d", s.server.nextTurnID.Add(1)), command: sessionCommand{kind: sessionCommandMessage}}
+			if event.Goal != nil {
+				request.text = event.Goal.Objective
+			}
+			s.beginLocked(s.ctx, request, true)
 		}
 		return
 	}
@@ -136,6 +171,12 @@ func (s *sessionEvents) emitLocked(event Event) {
 		return
 	}
 	if s.turn != nil {
+		if s.turn.progress != nil {
+			s.turn.progress.update(&event)
+			if event.Type == EventTurnProgress && event.Progress == nil {
+				return
+			}
+		}
 		s.turn.sink.Emit(event)
 	} else if event.Type == EventGoalUpdated {
 		_ = s.server.journal.Append(event)

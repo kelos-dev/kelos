@@ -886,6 +886,7 @@ func (p *CodexProvider) readLoop(reader io.Reader) {
 func (p *CodexProvider) handleNotification(method string, params json.RawMessage) {
 	var identity struct {
 		ThreadID string `json:"threadId"`
+		TurnID   string `json:"turnId"`
 	}
 	_ = json.Unmarshal(params, &identity)
 	p.activeMu.Lock()
@@ -898,6 +899,7 @@ func (p *CodexProvider) handleNotification(method string, params json.RawMessage
 	sink := p.eventSink
 	kind := p.interactionKind
 	ready := p.activeReady
+	activeTurn := p.activeTurn
 	p.activeMu.Unlock()
 
 	switch method {
@@ -969,7 +971,7 @@ func (p *CodexProvider) handleNotification(method string, params json.RawMessage
 			p.activeMu.Unlock()
 			p.setActiveTurn(turnID, nil)
 			if sink != nil {
-				sink.Emit(Event{Type: EventTurnStarted, Status: "running"})
+				sink.Emit(Event{Type: EventTurnStarted, Status: "running", Goal: p.ActiveGoal()})
 			}
 		}
 		return
@@ -999,6 +1001,8 @@ func (p *CodexProvider) handleNotification(method string, params json.RawMessage
 			p.activeMu.Unlock()
 			if result.status == "failed" || result.status == "interrupted" || kind != codexInteractionGoal || !p.goalIsActive() {
 				p.completeInteraction(ready, result)
+			} else if sink != nil {
+				sink.Emit(Event{Type: EventTurnProgress, Status: "completed"})
 			}
 		}
 		p.clearCodexCommandOutputs()
@@ -1009,6 +1013,24 @@ func (p *CodexProvider) handleNotification(method string, params json.RawMessage
 	}
 
 	switch method {
+	case "turn/plan/updated":
+		var value struct {
+			Plan []struct {
+				Step   string `json:"step"`
+				Status string `json:"status"`
+			} `json:"plan"`
+		}
+		if identity.TurnID == "" || identity.TurnID != activeTurn || json.Unmarshal(params, &value) != nil {
+			return
+		}
+		var step string
+		for _, item := range value.Plan {
+			if item.Status == "inProgress" {
+				step = progressExcerpt(item.Step)
+				break
+			}
+		}
+		sink.Emit(Event{Type: EventTurnProgress, activity: step})
 	case "item/agentMessage/delta":
 		var value struct {
 			Delta string `json:"delta"`
@@ -1163,6 +1185,7 @@ func (p *CodexProvider) emitCodexItem(method string, params json.RawMessage, sin
 			Type         string                 `json:"type"`
 			ID           string                 `json:"id"`
 			Text         string                 `json:"text"`
+			Phase        string                 `json:"phase"`
 			Command      string                 `json:"command"`
 			Tool         string                 `json:"tool"`
 			Server       string                 `json:"server"`
@@ -1179,25 +1202,33 @@ func (p *CodexProvider) emitCodexItem(method string, params json.RawMessage, sin
 	}
 	item := value.Item
 	if item.Type == "agentMessage" && method == "item/completed" {
-		sink.Emit(Event{Type: EventAssistantMessage, Text: item.Text})
+		event := Event{Type: EventAssistantMessage, Text: item.Text}
+		if item.Phase == "commentary" {
+			event.activity = progressExcerpt(item.Text)
+		}
+		sink.Emit(event)
 		return
 	}
 	if item.Type == "commandExecution" && method == "item/started" {
 		p.takeCodexCommandOutput(item.ID)
 	}
 
+	activity := "Using a tool"
 	name := item.Type
 	switch item.Type {
 	case "commandExecution":
 		name = item.Command
+		activity = "Running a command"
 	case "mcpToolCall":
 		name = item.Server + "/" + item.Tool
 	case "dynamicToolCall", "collabAgentToolCall":
 		name = item.Tool
 	case "webSearch":
 		name = "Web search: " + item.Query
+		activity = "Searching the web"
 	case "fileChange":
 		name = "File changes"
+		activity = "Editing files"
 	default:
 		return
 	}
@@ -1220,7 +1251,7 @@ func (p *CodexProvider) emitCodexItem(method string, params json.RawMessage, sin
 			}
 		}
 	}
-	sink.Emit(Event{Type: eventType, ToolID: item.ID, ToolName: name, Output: output, Status: status})
+	sink.Emit(Event{Type: eventType, activity: activity, ToolID: item.ID, ToolName: name, Output: output, Status: status})
 }
 
 func (p *CodexProvider) appendCodexCommandOutput(itemID, delta string) {

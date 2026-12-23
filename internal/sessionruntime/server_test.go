@@ -3521,9 +3521,9 @@ func TestCodexGoalKeepsInteractionOpenUntilTerminalTurnCompletes(t *testing.T) {
 		t.Fatal("completed Codex goal did not finish the interaction")
 	}
 	events := sink.snapshot()
-	if len(events) != 4 || events[0].Type != EventGoalUpdated || events[1].Type != EventTurnStarted ||
-		events[2].Type != EventGoalUpdated || events[2].Goal == nil || events[2].Goal.Status != "complete" ||
-		events[3].Type != EventTurnCompleted {
+	if len(events) != 5 || events[0].Type != EventGoalUpdated || events[1].Type != EventTurnProgress ||
+		events[2].Type != EventTurnStarted || events[3].Type != EventGoalUpdated || events[3].Goal == nil ||
+		events[3].Goal.Status != "complete" || events[4].Type != EventTurnCompleted {
 		t.Fatalf("Codex goal events = %#v", events)
 	}
 }

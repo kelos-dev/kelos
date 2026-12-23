@@ -425,9 +425,12 @@
 
       <footer class="composer-wrap">
         <div class="session-progress" id="session-progress" data-state="idle" role="status" aria-live="polite" hidden>
-          <span class="session-progress-dot" aria-hidden="true">•</span>
-          <span id="session-progress-label"></span>
-          <span id="session-progress-elapsed" aria-hidden="true"></span>
+          <span id="session-progress-task"></span>
+          <span class="session-progress-status">
+            <span class="session-progress-dot" aria-hidden="true">•</span>
+            <span id="session-progress-label"></span>
+            <span id="session-progress-elapsed" aria-hidden="true"></span>
+          </span>
         </div>
         <ul class="session-background-tasks" id="session-background-tasks" aria-label="Background tasks" hidden></ul>
         <div class="visually-hidden" id="session-background-tasks-status" role="status" aria-live="polite" aria-atomic="true"></div>

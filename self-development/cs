@@ -45,6 +45,7 @@ spec:
       secretRef:
         name: kelos-credentials
     podOverrides:
+      serviceAccountName: kelos-session-admin
       podSecurityContext:
         fsGroupChangePolicy: OnRootMismatch
       volumes:

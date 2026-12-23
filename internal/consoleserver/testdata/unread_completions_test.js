@@ -38,6 +38,7 @@ class Node {
 function harness(receipts = new Map()) {
   const frames = [];
   const requests = [];
+  const toasts = [];
   let renders = 0;
   const context = vm.createContext({
     document: {
@@ -47,6 +48,7 @@ function harness(receipts = new Map()) {
     window: {requestAnimationFrame: callback => frames.push(callback)},
     elements: {
       messages: new Node(), sidebar: new Node(), sessionsAttentionCount: new Node(), sessionsButton: new Node(),
+      markCompletedRead: new Node(),
     },
     state: {
       namespace: 'default', namespaceGeneration: 0, sessionListGeneration: 0, consoleView: 'sessions',
@@ -58,7 +60,8 @@ function harness(receipts = new Map()) {
       const payload = JSON.parse(options.body);
       receipts.set(payload.uid, payload.notificationId);
     },
-    renderSessions: () => { renders++; },
+    renderSessions: () => { renders++; context.renderSessionAttentionCount(); },
+    showToast: message => toasts.push(message),
     sessionDisplayStatus: () => 'Idle', createSessionTimestamp: () => new Node(),
     providerLabel: provider => provider, createPullRequestLink: () => null,
   });
@@ -66,7 +69,7 @@ function harness(receipts = new Map()) {
   vm.runInContext(slice('function viewingSession', 'function notifySessions'), context);
   vm.runInContext(slice('function createSessionListItem', 'function sessionActionsTarget'), context);
   return Object.assign(context, {
-    receipts, requests, renders: () => renders,
+    receipts, requests, toasts, renders: () => renders,
     flush: () => frames.splice(0).forEach(callback => callback()),
     refresh: session => {
       const current = {...session, readNotificationId: receipts.get(session.uid)};
@@ -130,6 +133,114 @@ function showResult(h, session, id = session.lastNotification.id) {
   h.renderSessionAttentionCount();
   assert.equal(h.elements.sessionsAttentionCount.hidden, true);
   assert.equal(h.elements.sessionsButton.attributes['aria-label'], 'Sessions');
+}
+
+{
+  const h = harness();
+  const suspended = completion('suspended', 'TurnCompleted', {
+    name: 'worker', uid: 'uid-2', phase: 'Suspended', userSuspended: true, alertsMuted: true, section: 'Reviews',
+  });
+  h.state.sessions = [
+    completion(), suspended, completion('failed', 'TurnFailed', {uid: 'failed'}),
+    completion('input', 'InputRequested', {uid: 'input'}),
+    completion('read', 'TurnCompleted', {uid: 'read', readNotificationId: 'read'}),
+    completion('reset', 'TurnCompleted', {uid: 'reset', resetting: true}),
+  ];
+  h.renderSessionAttentionCount();
+  assert.equal(h.elements.sessionsAttentionCount.textContent, '4');
+  assert.equal(h.elements.markCompletedRead.hidden, false);
+  assert.equal(h.requests.length, 0);
+  await h.markAllCompletedRead();
+  assert.deepEqual(h.requests, [
+    {url: '/api/sessions/default/session/read', method: 'POST', body: JSON.stringify({uid: 'uid-1', notificationId: 'result-1'})},
+    {url: '/api/sessions/default/worker/read', method: 'POST', body: JSON.stringify({uid: 'uid-2', notificationId: 'suspended'})},
+  ]);
+  assert.equal(h.elements.markCompletedRead.hidden, true);
+  assert.equal(h.elements.sessionsAttentionCount.textContent, '2');
+  assert.equal(h.sessionAttentionLabel(h.state.sessions[2]), 'Failed · Unread');
+  assert.equal(h.sessionAttentionLabel(h.state.sessions[3]), 'Input requested');
+  assert.deepEqual(h.toasts, ['Marked 2 completions as read']);
+  await h.markAllCompletedRead();
+  assert.equal(h.requests.length, 2);
+}
+
+{
+  const h = harness();
+  const send = h.api;
+  let refreshes = 0;
+  h.loadSessions = () => { refreshes++; };
+  h.state.sessions = [completion(), completion('denied', 'TurnCompleted', {name: 'private', uid: 'uid-2'})];
+  h.api = async (url, options) => {
+    if (url.endsWith('/private/read')) throw Object.assign(new Error('Denied'), {status: 403});
+    await send(url, options);
+  };
+  await h.markAllCompletedRead();
+  assert.deepEqual(h.toasts, ['Marked 1 of 2 as read. Retry any remaining completions.']);
+  assert.equal(refreshes, 1);
+  assert.equal(h.elements.sessionsAttentionCount.textContent, '1');
+  assert.equal(h.elements.markCompletedRead.disabled, false);
+  h.api = send;
+  h.syncCompletionReads(h.state.sessions);
+  assert.equal(h.requests.length, 1, 'bulk reads do not queue automatic retries');
+  await h.markAllCompletedRead();
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.receipts.get('uid-2'), 'denied');
+}
+
+{
+  const h = harness();
+  const send = h.api;
+  const pending = [];
+  h.api = async (url, options) => {
+    await new Promise(resolve => pending.push(resolve));
+    await send(url, options);
+  };
+  h.state.sessions = Array.from({length: 4}, (_, i) => completion('old', 'TurnCompleted', {name: 'work-' + i, uid: 'id-' + i}));
+  h.state.sessions.push(completion('foreign', 'TurnCompleted', {namespace: 'other'}));
+  const run = h.markAllCompletedRead();
+  assert.equal(h.elements.markCompletedRead.disabled, true);
+  await h.markAllCompletedRead();
+  assert.equal(pending.length, 3, 'limit parallel requests, even on a second click');
+  h.state.sessions[0] = completion('old', 'TurnCompleted', {name: 'work-0', uid: 'replacement'});
+  h.state.sessions[3].lastNotification.id = 'new';
+  pending.splice(0).forEach(resolve => resolve());
+  await new Promise(setImmediate);
+  assert.equal(pending.length, 1);
+  pending.shift()();
+  await run;
+  assert.deepEqual([...h.receipts.entries()], [['id-0', 'old'], ['id-1', 'old'], ['id-2', 'old'], ['id-3', 'old']]);
+  assert.equal(h.hasUnreadCompletion(h.state.sessions[0]), true);
+  assert.equal(h.hasUnreadCompletion(h.state.sessions[3]), true);
+}
+
+{
+  const h = harness();
+  showResult(h, completion());
+  h.markVisibleCompletionRead();
+  await h.markAllCompletedRead();
+  assert.equal(h.requests.length, 1, 'share the visible result acknowledgment');
+  assert.deepEqual(h.toasts, ['Marked 1 completion as read']);
+}
+
+{
+  const h = harness();
+  let finish;
+  const gate = new Promise(resolve => { finish = resolve; });
+  let attempts = 0;
+  h.api = () => { attempts++; return gate; };
+  h.state.sessions = Array.from({length: 5}, (_, i) => completion('ok', 'TurnCompleted', {name: 'work-' + i, uid: 'id-' + i}));
+  const run = h.markAllCompletedRead();
+  h.state.namespace = 'other';
+  h.state.namespaceGeneration++;
+  h.state.sessions = [completion('ok', 'TurnCompleted', {namespace: 'other'})];
+  h.renderSessionAttentionCount();
+  assert.equal(h.elements.markCompletedRead.disabled, false);
+  finish();
+  await run;
+  assert.equal(attempts, 3, 'switching namespaces stops queued requests');
+  assert.equal(h.hasUnreadCompletion(h.state.sessions[0]), true);
+  assert.equal(h.renders(), 0);
+  assert.deepEqual(h.toasts, []);
 }
 
 {

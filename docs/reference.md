@@ -1020,19 +1020,29 @@ Session form options, and credential options are loaded only from the active nam
 Sessions needing attention have a blue dot and bold title. Pending input requests
 show an **Input requested** label while the Session is Ready and has not been
 suspended by the user. Answering or cancelling the request clears its alert;
-opening the conversation does not. Completed and failed results show a
-**Completed · Unread** or **Failed · Unread** label until their turn ending is
-visible in the focused **Conversation** view. The **Sessions** navigation item
+opening the conversation does not. Viewing the end of a turn in the focused
+**Conversation** view clears its **Completed · Unread** or **Failed · Unread**
+label. The **Sessions** navigation item
 counts Sessions with input alerts or unread results in the active namespace.
 These markers track the latest retained notification for each Session,
 independently of browser notifications. Interrupted turns do not receive a marker.
+
+Choose **Mark all completed as read** beside **Conversations** to clear
+**Completed · Unread** across the active namespace, including suspended Sessions.
+This applies only to successful results known when you click. Failed results,
+pending input requests, and newer completions keep their markers. If some
+acknowledgments cannot be confirmed, the Console reports how many succeeded
+and refreshes the list. You can retry the remaining completions.
+
 Completion read state is shared across browsers and devices for the same signed-in username.
 With token authentication, all users share the read state. Other browsers pick up
 acknowledgments on the next Session refresh, normally within five seconds. Clearing
 browser storage does not restore unread markers. If saving an acknowledgment
-fails, the marker stays unread. Temporary failures retry on a later Session
-refresh; rejected requests (invalid request, access denied, or Session not found)
-stop retrying for that result until the page is reloaded.
+fails, the marker stays unread. When you view a turn, the Console retries
+temporary failures on a later Session refresh. Rejected requests (invalid
+request, access denied, or Session not found) stop automatic retries for that
+result until the page is reloaded.
+
 Open **Settings** using the gear icon in the sidebar footer, then enable
 **Browser notifications** to opt in. The Settings popover also shows permission
 or browser-support guidance when needed. Press Escape or click outside to close it.

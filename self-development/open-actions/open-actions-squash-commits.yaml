@@ -111,10 +111,20 @@ spec:
          - If the current commit message does not accurately describe the changes, amend it with a better message
          - Keep the commit message concise (one line, under 72 characters)
 
-      5. Force push the result:
+      5. Force-push only this PR's head branch with a lease. Verify that GitHub
+         reports the intended commit before continuing:
          ```
-         git push --force-with-lease origin HEAD
+         intended=$(git rev-parse HEAD) || exit 1
+         git push --force-with-lease origin HEAD || exit 1
+         for delay in 0 2 5; do
+           sleep "$delay"
+           remote=$(gh pr view {{.Number}} --json headRefOid --jq .headRefOid) || exit 1
+           if test -n "$intended" && test "$remote" = "$intended"; then exit 0; fi
+         done
+         exit 1
          ```
+         If the push or verification is denied or fails, stop and report the
+         blocker. Skip the edits, label, and completion comment below.
 
       6. Update the PR description if needed:
          - If the PR description does not accurately describe the changes, update it using `gh pr edit`

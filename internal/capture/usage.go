@@ -46,9 +46,10 @@ func newUsageAccumulator(agentType string) usageAccumulator {
 // final newline appended if the input did not end in one, matching what
 // `tee` produced previously), and returns the parsed token usage for the
 // given agent type. Returns nil usage for empty/unknown agent types or
-// when no usage data is present. For Claude Code, an incomplete final result
-// returns the parsed usage together with a non-nil error; a degenerate final
-// result additionally sets the "degenerate" key in the returned usage.
+// when no usage data is present. For Claude Code, a reported startup mode
+// other than auto or an incomplete final result returns the parsed usage
+// together with an error. A degenerate final result sets the "degenerate"
+// key in the returned usage.
 //
 // Bytes from r are forwarded to w exactly as read, in order — there is no
 // scanner buffer between us and r, so an arbitrarily long line is still
@@ -99,10 +100,12 @@ func StreamUsage(agentType string, r io.Reader, w io.Writer) (usage map[string]s
 		return nil, nil
 	}
 	usage = acc.result()
-	if agentType == "claude-code" {
-		lastResultAccumulator, ok := acc.(*lastResultAccumulator)
-		if ok && lastResultAccumulator.last != nil {
-			completion := extractClaudeCodeCompletion(lastResultAccumulator.last)
+	if claude, ok := acc.(*lastResultAccumulator); agentType == "claude-code" && ok {
+		if mode := claude.initialPermissionMode; mode != "" && mode != "auto" {
+			return usage, fmt.Errorf("Claude Code started in permission mode %q instead of auto", mode)
+		}
+		if claude.last != nil {
+			completion := extractClaudeCodeCompletion(claude.last)
 			status := completion.Status()
 			// Marked only when degeneracy is what makes the run
 			// incomplete. An explicit error result is a different
@@ -125,10 +128,10 @@ func StreamUsage(agentType string, r io.Reader, w io.Writer) (usage map[string]s
 	return usage, nil
 }
 
-// lastResultAccumulator keeps only the most recent line whose "type" is
-// "result" and runs extract on it at EOF. Used by claude-code, gemini, and
-// cursor whose totals live in the final result line.
+// lastResultAccumulator extracts totals from the final result line.
 type lastResultAccumulator struct {
+	initialPermissionMode string
+
 	last            map[string]any
 	extract         func(map[string]any) map[string]string
 	extractResponse func(map[string]any) string
@@ -139,6 +142,12 @@ func (a *lastResultAccumulator) addLine(line []byte) {
 	m := parseLine(line)
 	if m == nil {
 		return
+	}
+	if m["type"] == "system" && m["subtype"] == "init" && a.initialPermissionMode == "" {
+		parent, _ := m["parent_tool_use_id"].(string)
+		if parent == "" && m["owned_by_subagent"] != true {
+			a.initialPermissionMode, _ = m["permissionMode"].(string)
+		}
 	}
 	if m["type"] == "result" {
 		a.last = m

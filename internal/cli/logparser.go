@@ -13,10 +13,11 @@ import (
 
 // StreamEvent represents a single NDJSON event from claude-code --output-format stream-json.
 type StreamEvent struct {
+	claudecode.PermissionEvent
 	Type           string          `json:"type"`
 	Subtype        string          `json:"subtype,omitempty"`
 	Model          string          `json:"model,omitempty"`
-	Message        *MessagePayload `json:"message,omitempty"`
+	Message        json.RawMessage `json:"message,omitempty"`
 	Result         string          `json:"result,omitempty"`
 	IsError        bool            `json:"is_error,omitempty"`
 	StopReason     string          `json:"stop_reason,omitempty"`
@@ -70,14 +71,17 @@ func ParseAndFormatLogs(r io.Reader, stdout, stderr io.Writer) error {
 			continue
 		}
 
+		if warning := event.PermissionWarning(event.Type, event.Subtype); warning != "" {
+			fmt.Fprintf(stderr, "[warning] %s\n", warning)
+		}
 		switch event.Type {
 		case "system":
 			if event.Subtype == "init" && event.Model != "" {
 				fmt.Fprintf(stderr, "[init] model=%s\n", event.Model)
 			}
 		case "assistant":
-			msg := event.Message
-			if msg == nil {
+			var msg MessagePayload
+			if json.Unmarshal(event.Message, &msg) != nil {
 				lastMessageID = ""
 				continue
 			}

@@ -222,7 +222,7 @@ func TestClaudeEntrypointUsesPersistentSessionConfig(t *testing.T) {
 	assertPathMissing(t, filepath.Join(home, ".claude.json"))
 }
 
-func TestClaudeEntrypointPropagatesPipelineFailures(t *testing.T) {
+func TestClaudeTaskEntrypoint(t *testing.T) {
 	tests := []struct {
 		name            string
 		agentExitCode   string
@@ -242,7 +242,11 @@ func TestClaudeEntrypointPropagatesPipelineFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			writeFile(t, filepath.Join(tmp, "claude"), "#!/bin/bash\nprintf '%s\\n' '{\"type\":\"result\"}'\nexit \"$FAKE_AGENT_EXIT_CODE\"\n")
+			writeFile(t, filepath.Join(tmp, "claude"), `#!/bin/bash
+printf '%s\n' "$@" > "$HOME/args"
+printf '%s\n' '{"type":"result"}'
+exit "$FAKE_AGENT_EXIT_CODE"
+`)
 			if err := os.Chmod(filepath.Join(tmp, "claude"), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -275,6 +279,7 @@ func TestClaudeEntrypointPropagatesPipelineFailures(t *testing.T) {
 			if gotExitCode != tt.wantExitCode {
 				t.Fatalf("entrypoint exit code = %d, want %d: %v\n%s", gotExitCode, tt.wantExitCode, runErr, output)
 			}
+			assertFileContent(t, filepath.Join(home, "args"), "--permission-mode\nauto\n--permission-prompts\nnone\n--output-format\nstream-json\n--verbose\n-p\ntest prompt\n")
 		})
 	}
 }

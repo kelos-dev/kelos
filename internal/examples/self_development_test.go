@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -673,6 +674,62 @@ func TestDevelopmentCommandPatternsMatchCommandLines(t *testing.T) {
 			}
 			if !foundBodyPattern {
 				t.Fatalf("expected %s/%s to define a bodyPattern filter", tt.dir, tt.file)
+			}
+		})
+	}
+}
+
+func TestForcePushVerifiesPRHead(t *testing.T) {
+	const commands = `
+git() {
+  case "$*" in
+    "rev-parse HEAD") echo intended ;;
+    "$EXPECTED_PUSH") test "$PUSH" = allowed ;;
+    *) return 1 ;;
+  esac
+}
+sleep() {
+  if test "$REMOTE" = delayed && test "$1" != 0; then REMOTE=intended; fi
+}
+gh() {
+  test "$*" = "pr view 42 --json headRefOid --jq .headRefOid" && echo "$REMOTE"
+}
+`
+	for _, file := range []string{
+		"kelos-squash-commits.yaml", "agora/agora-squash-commits.yaml", "aloop/aloop-squash-commits.yaml",
+		"kanon/kanon-squash-commits.yaml", "open-actions/open-actions-squash-commits.yaml", "kelos-image-update.yaml",
+	} {
+		t.Run(file, func(t *testing.T) {
+			prompt := readSelfDevelopmentTaskSpawner(t, file).Spec.TaskTemplate.PromptTemplate
+			push := "push --force-with-lease origin HEAD"
+			followUp := "Squash complete."
+			if file == "kelos-image-update.yaml" {
+				push = "push --force-with-lease=refs/heads/image:original origin HEAD:refs/heads/image"
+				followUp = "gh pr edit"
+			}
+			start := strings.Index(prompt, "intended=$(git rev-parse HEAD)")
+			if start < 0 || start > strings.Index(prompt, followUp) {
+				t.Fatalf("expected push verification before %s", followUp)
+			}
+			script, _, ok := strings.Cut(prompt[start:], "```")
+			if !ok {
+				t.Fatal("missing end of push verification")
+			}
+			script = strings.NewReplacer("{{.Number}}", "42", "<pr-number>", "42", "<existing-branch>", "image", "<headRefOid>", "original").Replace(script)
+			for _, tt := range []struct {
+				push, remote string
+				wantSuccess  bool
+			}{
+				{"allowed", "intended", true},
+				{"allowed", "delayed", true},
+				{"allowed", "different", false},
+				{"denied", "intended", false},
+			} {
+				cmd := exec.Command("bash", "-c", commands+script)
+				cmd.Env = []string{"PATH=/nonexistent", "EXPECTED_PUSH=" + push, "PUSH=" + tt.push, "REMOTE=" + tt.remote}
+				if output, err := cmd.CombinedOutput(); (err == nil) != tt.wantSuccess {
+					t.Fatalf("push %s, remote %s: err = %v, output = %s", tt.push, tt.remote, err, output)
+				}
 			}
 		})
 	}

@@ -300,6 +300,29 @@ func TestRunClaudeCodeResultStatus(t *testing.T) {
 			unwantOutputs: []string{"degenerate: "},
 		},
 		{
+			name: "manual fallback fails even after a successful result",
+			input: `{"type":"system","subtype":"init","permissionMode":"default","parent_tool_use_id":null}
+{"type":"result","subtype":"success","total_cost_usd":0.01,"usage":{"input_tokens":42},"result":"Read the files"}` + "\n",
+			wantCode:    1,
+			wantStderr:  "kelos-capture: Claude Code started in permission mode \"default\" instead of auto\n",
+			wantOutputs: []string{"input-tokens: 42\n", "response: "},
+		},
+		{
+			name: "subagent modes and later changes are not startup failures",
+			input: `{"type":"system","subtype":"init","permissionMode":"default","parent_tool_use_id":"tool-1"}
+{"type":"system","subtype":"init","permissionMode":"default","owned_by_subagent":true}
+{"type":"system","subtype":"init","permissionMode":"auto"}
+{"type":"system","subtype":"status","permissionMode":"plan"}
+{"type":"result","subtype":"success","total_cost_usd":0.01}` + "\n",
+			wantCode: 0,
+		},
+		{
+			name:          "completed after a denied tool call",
+			input:         `{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","total_cost_usd":0.01,"permission_denials":[{"tool_name":"Bash"}]}` + "\n",
+			wantCode:      0,
+			unwantOutputs: []string{"degenerate: "},
+		},
+		{
 			name:          "incomplete result",
 			input:         `{"type":"result","subtype":"success","is_error":false,"stop_reason":"tool_use","result":"Starting the next tool","total_cost_usd":0.01}` + "\n",
 			wantCode:      1,

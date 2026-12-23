@@ -1320,6 +1320,41 @@ applies one `kelos.dev/v1alpha2` Session manifest in the active namespace. The
 manifest may include labels, annotations, `initialBranch`, `initialPrompt`, the complete
 `WorkerSpec`, and an optional persistent volume claim.
 
+### Reading Session history
+
+`GET /api/sessions/{namespace}/{name}/history` returns a snapshot of the
+main conversation of a ready Session. Use normal Console authentication.
+The request accepts no query parameters, body, or WebSocket upgrade. It
+does not wake the Session, acknowledge a resume, or mark results as read.
+
+For example, a successful response can contain
+
+```json
+{
+  "events": [
+    {"type": "user.message", "text": "What changed?"},
+    {"type": "assistant.message", "text": "I updated the tests."}
+  ],
+  "limited": false,
+  "historyState": {}
+}
+```
+
+`events` contains the latest projected display items in order, including
+tool activity. The page targets 20 items and 128 KiB. A single item may
+exceed the byte budget, and pending input requests are included separately.
+`limited` indicates that the page omitted older retained items.
+`historyState` can include `activeTurnId`, `activeTurnStarted`, `progress`,
+`turnInterrupting`, and a queued `pendingTurn`. When `waitingForInput` is
+true, the Session needs a response from the user.
+
+The Console returns `409` for a Session that is stopping or not ready and
+`502` if the snapshot cannot be read, including when the runtime stream
+exceeds 10 seconds, 1 MiB, or 64 history events. A `404` can mean the Session
+does not exist or the Console version lacks this route. Treat failures as
+unavailable history. Do not fall back to `/connect`, which can acknowledge
+a resume.
+
 ### Sending messages between agents
 
 Agent-to-agent messaging and `kelos session send` require a Console configured
@@ -1436,7 +1471,7 @@ namespace. Named reads and actions are checked against the exact resource name.
 | Suspend a Session | `get sessions` and `create sessions/suspend` |
 | Resume a Session | `get sessions` and `create sessions/resume` |
 | Send a message | `create sessions/messages` |
-| Chat, terminal connection, or workspace image preview | `get sessions` and `create sessions/connect` |
+| Chat, history snapshot, terminal connection, or workspace image preview | `get sessions` and `create sessions/connect` |
 | Upload an attachment | `get sessions` and `create sessions/attachments` |
 | Download an attachment | `get sessions` and `get sessions/attachments` |
 

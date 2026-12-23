@@ -559,6 +559,10 @@ func (s *Server) api(writer http.ResponseWriter, request *http.Request) {
 		s.connectSession(writer, request, namespace, name)
 		return
 	}
+	if len(parts) == 4 && parts[3] == "history" && request.Method == http.MethodGet {
+		s.getSessionHistory(writer, request, namespace, name)
+		return
+	}
 	if len(parts) == 4 && parts[3] == "attachments" && request.Method == http.MethodPost {
 		s.uploadSessionAttachment(writer, request, namespace, name)
 		return

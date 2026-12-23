@@ -60,6 +60,8 @@ button { color: inherit; }
 .console-nav button .attention-count { min-width: 20px; padding: 2px 6px; border-radius: 10px; background: #2563eb; color: #fff; font-size: 11px; font-weight: 600; }
 .attention-count[hidden] { display: none !important; }
 .session-sidebar-header { min-height: 42px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 2px 4px 10px; }
+#mark-completed-read { padding: 0; color: var(--attention); font-size: 11px; letter-spacing: -.02em; text-wrap: balance; }
+#mark-completed-read:disabled { cursor: wait; opacity: .65; }
 .session-search { position: sticky; top: 0; z-index: 3; display: flex; gap: 4px; padding: 2px 3px 8px; background: var(--panel); }
 .session-search input { flex: 1; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); color: var(--ink); font-size: 13px; }
 .session-search-result { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 9px; background: transparent; text-align: left; overflow-wrap: anywhere; font-size: 13px; cursor: pointer; }
@@ -745,6 +747,7 @@ a.graph-resource:hover, a.graph-resource:focus-visible { background: color-mix(i
   .console-nav button { min-height: 44px; padding: 8px 10px; font-size: 14px; }
   .console-nav button span { font-size: 17px; }
   .session-sidebar-header { min-height: 44px; padding: 0 4px 0 8px; }
+  #mark-completed-read { min-height: 44px; font-size: 12px; }
   .session-section-group + .session-section-group { margin-top: 8px; }
   .session-section-heading { min-height: 44px; padding: 0 8px; }
   .session-section-order-button { width: 44px; height: 44px; }

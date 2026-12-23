@@ -48,6 +48,7 @@
         overviewButton: document.querySelector('#console-overview'),
         sessionsButton: document.querySelector('#console-sessions'),
         sessionsAttentionCount: document.querySelector('#sessions-attention-count'),
+        markCompletedRead: document.querySelector('#mark-completed-read'),
         resourcesButton: document.querySelector('#console-resources'),
         adminButton: document.querySelector('#console-admin'),
         adminView: document.querySelector('#admin-view'),
@@ -2322,7 +2323,8 @@ ${specs[collection.resource]}`;
     }
     const pendingCompletionReads = new Map();
     const rejectedCompletionReads = new Map();
-    const completionReadsInFlight = new Set();
+    const completionReadsInFlight = new Map();
+    let bulkReadGeneration = null;
     let completionReadFrame = null;
     function hasUnreadCompletion(session) {
         const notification = session.lastNotification;
@@ -2351,7 +2353,7 @@ ${specs[collection.resource]}`;
             const key = sessionViewKey(session);
             const id = pendingCompletionReads.get(key);
             if (!id || session.resetting || session.lastNotification?.id !== id
-                || rejectedCompletionReads.get(key) === id || completionReadsInFlight.has(key))
+                || rejectedCompletionReads.get(key) === id)
                 continue;
             if (session.readNotificationId === id) {
                 pendingCompletionReads.delete(key);
@@ -2360,10 +2362,23 @@ ${specs[collection.resource]}`;
             void saveCompletionRead(session, id);
         }
     }
-    async function saveCompletionRead(session, notificationID) {
+    function saveCompletionRead(session, notificationID, { render = true } = {}) {
+        const key = `${sessionViewKey(session)}/${notificationID}`;
+        const existing = completionReadsInFlight.get(key);
+        if (existing)
+            return existing;
+        const request = postCompletionRead(session, notificationID).then(saved => {
+            completionReadsInFlight.delete(key);
+            if (saved && render)
+                renderSessions();
+            return saved;
+        });
+        completionReadsInFlight.set(key, request);
+        return request;
+    }
+    async function postCompletionRead(session, notificationID) {
         const key = sessionViewKey(session);
         const generation = state.namespaceGeneration;
-        completionReadsInFlight.add(key);
         try {
             await api(`/api/sessions/${encodeURIComponent(session.namespace)}/${encodeURIComponent(session.name)}/read`, {
                 method: 'POST', body: JSON.stringify({ uid: session.uid, notificationId: notificationID }),
@@ -2371,7 +2386,7 @@ ${specs[collection.resource]}`;
             if (pendingCompletionReads.get(key) === notificationID)
                 pendingCompletionReads.delete(key);
             if (generation !== state.namespaceGeneration)
-                return;
+                return false;
             // A list requested before the acknowledgment may still contain the unread state.
             state.sessionListGeneration++;
             for (const current of [...state.sessions, ...(state.selected ? [state.selected] : [])]) {
@@ -2379,7 +2394,7 @@ ${specs[collection.resource]}`;
                     current.readNotificationId = notificationID;
                 }
             }
-            renderSessions();
+            return true;
         }
         catch (error) {
             const status = error?.status;
@@ -2388,13 +2403,56 @@ ${specs[collection.resource]}`;
                 if (pendingCompletionReads.get(key) === notificationID)
                     pendingCompletionReads.delete(key);
             }
-            // Transient failures remain pending for the next Session refresh.
+            return false;
+        }
+    }
+    function hasUnreadSuccess(session) {
+        return session.namespace === state.namespace && !!session.uid && session.lastNotification?.type === 'TurnCompleted'
+            && hasUnreadCompletion(session);
+    }
+    async function markAllCompletedRead() {
+        const generation = state.namespaceGeneration;
+        if (bulkReadGeneration === generation)
+            return;
+        const targets = state.sessions.filter(hasUnreadSuccess).map(({ namespace, name, uid, lastNotification }) => ({ namespace, name, uid, notificationID: lastNotification.id }));
+        if (!targets.length)
+            return;
+        bulkReadGeneration = generation;
+        renderSessionAttentionCount();
+        let saved = 0;
+        const queue = targets.values();
+        async function worker() {
+            for (const target of queue) {
+                if (generation !== state.namespaceGeneration)
+                    return;
+                if (await saveCompletionRead(target, target.notificationID, { render: false }))
+                    saved++;
+            }
+        }
+        try {
+            await Promise.all(Array.from({ length: Math.min(3, targets.length) }, worker));
         }
         finally {
-            completionReadsInFlight.delete(key);
+            if (generation === state.namespaceGeneration) {
+                bulkReadGeneration = null;
+                renderSessions();
+            }
+        }
+        if (generation !== state.namespaceGeneration)
+            return;
+        if (saved === targets.length) {
+            showToast(`Marked ${saved} completion${saved === 1 ? '' : 's'} as read`);
+        }
+        else {
+            showToast(`Marked ${saved} of ${targets.length} as read. Retry any remaining completions.`);
+            void loadSessions({ quiet: true });
         }
     }
     function renderSessionAttentionCount() {
+        const marking = bulkReadGeneration === state.namespaceGeneration;
+        elements.markCompletedRead.hidden = !marking && !state.sessions.some(hasUnreadSuccess);
+        elements.markCompletedRead.disabled = marking;
+        elements.markCompletedRead.textContent = marking ? 'Marking as read…' : 'Mark all completed as read';
         const count = state.sessions.filter(sessionAttentionLabel).length;
         elements.sessionsAttentionCount.hidden = count === 0;
         elements.sessionsAttentionCount.textContent = String(count);
@@ -8401,6 +8459,7 @@ spec:
     });
     elements.browserAlerts.addEventListener('change', toggleBrowserAlerts);
     elements.browserAlertsTest.addEventListener('click', testBrowserNotification);
+    elements.markCompletedRead.addEventListener('click', markAllCompletedRead);
     window.addEventListener('focus', renderBrowserAlerts);
     window.addEventListener('focus', scheduleCompletionRead);
     window.addEventListener('resize', scheduleCompletionRead);

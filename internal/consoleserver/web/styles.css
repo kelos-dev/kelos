@@ -83,6 +83,15 @@ button { color: inherit; }
 .session-section-group.section-drop-before::before { top: -8px; }
 .session-section-group.section-drop-after::after { bottom: -8px; }
 .session-section-group.dragging, .session-item.dragging { opacity: .45; }
+.session-manager-label, .session-worker-label, .session-worker-heading { color: var(--muted); font-size: 11px; font-weight: 600; overflow-wrap: anywhere; }
+.session-manager-label, .session-worker-label { margin-top: 3px; }
+.session-worker-label { display: none; }
+.session-worker-heading { padding: 6px 8px 4px; }
+.session-workers { position: relative; padding-left: 16px; }
+.session-workers > :has(~ .session-item)::after { position: absolute; inset: 0 auto 0 -5px; border-left: 1px solid var(--faint); content: ''; }
+.session-workers > .session-item::before { position: absolute; top: 0; left: -5px; width: 9px; height: 16px; border: solid var(--faint); border-width: 0 0 1px 1px; border-bottom-left-radius: 6px; content: ''; }
+.session-workers .session-workers .session-workers { padding-left: 0; }
+.session-workers .session-workers .session-worker-label { display: block; }
 .session-item { position: relative; width: 100%; border-radius: 9px; background: transparent; transition: background .15s; }
 .session-item:hover { background: var(--line-soft); }
 .session-item.active { background: var(--line-soft); }

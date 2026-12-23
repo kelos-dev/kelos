@@ -921,6 +921,39 @@ func TestSessionSummaryIncludesUID(t *testing.T) {
 	}
 }
 
+func TestListSessionsIncludesManagerUID(t *testing.T) {
+	server := testServer(t)
+	for _, metadata := range []metav1.ObjectMeta{
+		{Name: "lead", Namespace: "default", UID: "lead-id"},
+		{Name: "worker", Namespace: "default", UID: "worker-id", Annotations: map[string]string{"kelos.dev/manager-uid": "lead-id"}},
+	} {
+		if err := server.client.Create(t.Context(), &kelos.Session{ObjectMeta: metadata}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	request.Header.Set("Authorization", "Bearer secret-token")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("list status = %d body = %s", response.Code, response.Body.String())
+	}
+	var sessions []map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &sessions); err != nil {
+		t.Fatal(err)
+	}
+	byName := make(map[string]map[string]any)
+	for _, session := range sessions {
+		byName[session["name"].(string)] = session
+	}
+	if byName["worker"]["uid"] != "worker-id" || byName["worker"]["managerUid"] != "lead-id" {
+		t.Fatalf("worker summary = %#v", byName["worker"])
+	}
+	if _, ok := byName["lead"]["managerUid"]; ok || byName["lead"]["uid"] != "lead-id" {
+		t.Fatalf("manager summary = %#v", byName["lead"])
+	}
+}
+
 func TestSessionSummaryIncludesCredentialName(t *testing.T) {
 	for _, tt := range []struct {
 		name        string

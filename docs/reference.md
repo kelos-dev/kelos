@@ -813,10 +813,36 @@ until they are reordered. Drag a Session onto a section heading to move it, or
 drag a heading to reorder sections. The arrow controls beside a heading provide
 the same ordering action without drag and drop. **Unsectioned** can be reordered
 like any named section and accepts dropped Sessions. Section order is stored in
-the browser separately for each namespace, while Sessions retain their activity
-order within a section. Assignments are stored in the
+the browser separately for each namespace. Assignments are stored in the
 `kelos.dev/session-section` annotation, so Session manifests can set the same
 annotation directly. New section names are trimmed and limited to 64 characters.
+
+To show a reporting relationship in the Console, set `kelos.dev/manager-uid`
+on the worker Session to the **immediate manager's** `metadata.uid` in the same
+namespace. A worker can manage other Sessions in turn. For example, in a chain
+of **Release lead → API lead → Checks**, set the API lead's annotation to the
+Release lead's UID. The following metadata on Checks identifies the API lead
+by its example UID.
+
+```yaml
+metadata:
+  name: checks
+  namespace: studio
+  annotations:
+    kelos.dev/manager-uid: "c517763a-e952-4f62-96b0-47b6352c2a01"
+```
+
+The sidebar nests workers under their manager and shows each manager's direct
+worker count across sections. Workers in another section stay there under a
+heading with the manager chain and the immediate manager's section. Each Session
+appears once. Siblings retain their activity order. Search results stay flat.
+
+The Console Session list exposes the annotation as optional `managerUid` alongside
+the worker's own `uid`. The sidebar ignores missing managers, cross-namespace
+references, self-references and links that form a cycle. Recreating a manager
+with the same name gives it a different UID, so update the annotation to link
+to the replacement. The annotation is descriptive only. It grants no access
+and does not affect ownership, lifecycle, notifications or read status.
 
 Web messages render safe Markdown: paragraphs and headings; emphasis,
 strong text, strikethrough, and inline code; ordered, unordered, and task lists;

@@ -23,6 +23,10 @@ class TestNode {
     this.children.push(...nodes);
   }
 
+  get childElementCount() {
+    return this.children.length;
+  }
+
   replaceChildren(...nodes) {
     this.children = [...nodes];
   }
@@ -123,7 +127,7 @@ function applicationSlice(start, end) {
 vm.runInThisContext(applicationSlice('function errorMessage', 'function requireElements'), {filename: 'app.js'});
 vm.runInThisContext(applicationSlice('function graphSVG', 'function renderConnectedResources'), {filename: 'app.js'});
 vm.runInThisContext(applicationSlice('function sessionKey', 'function selectedSubsession'), {filename: 'app.js'});
-vm.runInThisContext(applicationSlice('function createSessionListItem', 'function sectionLabel'), {filename: 'app.js'});
+vm.runInThisContext(applicationSlice('function renderSessions', 'function sectionOrderStorageKey'), {filename: 'app.js'});
 vm.runInThisContext(applicationSlice('async function requestSessionLifecycleAction', 'function createWelcome'), {filename: 'app.js'});
 vm.runInThisContext(applicationSlice('function closeSessionSectionEditor', 'function renderSelectedSessionSection'), {filename: 'app.js'});
 vm.runInThisContext(applicationSlice('async function deleteSession', 'elements.resumeButton.addEventListener'), {filename: 'app.js'});
@@ -139,6 +143,9 @@ global.createSessionTimestamp = (session, compact, className) => {
 global.providerLabel = provider => provider;
 global.createPullRequestLink = () => null;
 global.configureSessionDrag = () => {};
+global.configureSectionDrag = () => {};
+global.renderSessionAttentionCount = () => {};
+global.scheduleCompletionRead = () => {};
 global.appendSessionConversations = () => {};
 global.selectedSubsession = () => '';
 global.selectSession = () => {};
@@ -174,6 +181,70 @@ function resetHarness() {
     notificationUpdates: new Set(),
     sectionAssignments: new Set(),
   };
+}
+
+async function testSessionHierarchy() {
+  resetHarness();
+  global.orderedSessionSections = () => ['Delivery', 'Design', ''];
+  const lead = {namespace: 'team', name: 'release', displayName: 'Release lead', uid: 'a', section: 'Delivery'};
+  const manager = {namespace: 'team', name: 'api', uid: 'b', managerUid: 'a', section: 'Delivery'};
+  const worker = {namespace: 'team', name: 'checks', uid: 'c', managerUid: 'b', section: 'Delivery'};
+  const preview = {namespace: 'team', name: 'preview', uid: 'd', managerUid: 'b', section: 'Design', attention: 'Completed · Unread'};
+  const layout = {namespace: 'team', name: 'layout', uid: 'e', managerUid: 'b', section: 'Design'};
+  const plain = {namespace: 'team', name: 'notes', uid: 'f'};
+  state.sessions = [worker, preview, manager, layout, plain, lead];
+  state.selected = lead;
+  renderSessions();
+
+  const [delivery, design, other] = elements.list.children;
+  const names = node => node.querySelectorAll('.session-item-name').map(name => name.textContent);
+  assert.deepEqual(names(delivery), ['Release lead', 'api', 'checks']);
+  assert.deepEqual(names(design), ['preview', 'layout']);
+  assert.deepEqual(names(other), ['notes']);
+  assert.equal(other.querySelectorAll('.session-workers').length, 0);
+  const [team, nested] = delivery.querySelectorAll('.session-workers');
+  assert.equal(team.attributes.get('role'), 'group');
+  assert.equal(team.attributes.get('aria-label'), 'Workers of Release lead');
+  assert.deepEqual(names(team), ['api', 'checks']);
+  assert.equal(nested.attributes.get('aria-label'), 'Workers of api');
+  assert.deepEqual(names(nested), ['checks']);
+  assert.deepEqual(delivery.querySelectorAll('.session-manager-label').map(label => label.textContent),
+    ['Manager · 1 worker', 'Manager · 3 workers']);
+  assert.deepEqual(design.querySelectorAll('.session-worker-heading').map(label => label.textContent),
+    ['Managers · Release lead → api (Delivery)']);
+  assert.equal(design.querySelectorAll('.session-attention-label')[0].textContent, 'Completed · Unread');
+  assert.equal(state.selected, lead);
+  const button = nested.querySelectorAll('.session-item-select')[0];
+  assert.equal(button.draggable, true);
+  const select = global.selectSession;
+  const requests = [];
+  global.selectSession = (...args) => requests.push(args);
+  await button.dispatch('click');
+  global.selectSession = select;
+  assert.deepEqual(requests, [[worker, true, {subsessionID: ''}]]);
+
+  state.sessions = [worker, {...manager, uid: 'replacement'}, lead];
+  renderSessions();
+  assert.deepEqual(names(elements.list), ['checks', 'Release lead', 'api']);
+  assert.deepEqual(names(elements.list.querySelectorAll('.session-workers')[0]), ['api']);
+}
+
+function testInvalidSessionRelationships() {
+  resetHarness();
+  global.orderedSessionSections = () => [];
+  const session = (uid, managerUid) => ({namespace: 'team', name: uid, uid, managerUid});
+  state.sessions = [
+    session('worker', 'a'), session('a', 'b'), session('b', 'c'), session('c', 'a'),
+    session('self', 'self'), session('missing', 'deleted'), {...session('replacement'), name: 'deleted'},
+    {...session('foreign', 'a'), namespace: 'other'}, session('second'), session('child', 'second'),
+  ];
+  renderSessions();
+  assert.deepEqual(elements.list.querySelectorAll('.session-item-name').map(node => node.textContent),
+    ['a', 'worker', 'b', 'c', 'self', 'missing', 'deleted', 'foreign', 'second', 'child']);
+  assert.deepEqual(elements.list.querySelectorAll('.session-workers').map(group => group.attributes.get('aria-label')),
+    ['Workers of a', 'Workers of second']);
+  assert.deepEqual(elements.list.querySelectorAll('.session-worker-label').map(node => node.textContent),
+    ['Worker of a', 'Worker of second']);
 }
 
 async function testEverySessionRowHasActionsMenu() {
@@ -612,7 +683,9 @@ assert.match(application, /sessionActionSection\.addEventListener\('click'/);
 assert.match(application, /sessionActionNotifications\.addEventListener\('click'[^}]+runSessionMenuAction\(event, toggleSessionNotifications\)/);
 assert.match(application, /sessionActionsMenu\.addEventListener\('focusout'/);
 
-testEverySessionRowHasActionsMenu()
+testSessionHierarchy()
+  .then(testInvalidSessionRelationships)
+  .then(testEverySessionRowHasActionsMenu)
   .then(() => testSessionRowOpensMainConversation())
   .then(() => testSessionDragDoesNotCaptureActions())
   .then(testSessionNotifications)

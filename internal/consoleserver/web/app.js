@@ -3365,10 +3365,10 @@ ${specs[collection.resource]}`;
             syncSessionActionsMenu();
             return;
         }
+        const relationships = sessionRelationships(state.sessions);
         const sections = orderedSessionSections();
         if (!sections.length) {
-            for (const session of state.sessions)
-                elements.list.append(createSessionListItem(session));
+            appendSessionItems(elements.list, state.sessions, relationships);
             syncSessionActionsMenu();
             return;
         }
@@ -3417,15 +3417,80 @@ ${specs[collection.resource]}`;
             }
             heading.append(title, tools);
             group.append(heading);
-            for (const session of sectionSessions) {
-                group.append(createSessionListItem(session, true));
-            }
+            appendSessionItems(group, sectionSessions, relationships, true);
             configureSectionDrag(group, heading, title, section);
             elements.list.append(group);
         }
         syncSessionActionsMenu();
     }
-    function createSessionListItem(session, draggable = false) {
+    function sessionRelationships(sessions) {
+        const byUID = new Map(sessions.map(session => [session.uid, session]));
+        const managers = new Map();
+        for (const worker of sessions) {
+            if (!worker.uid || !worker.managerUid)
+                continue;
+            const manager = byUID.get(worker.managerUid);
+            if (manager && manager.namespace === worker.namespace)
+                managers.set(worker, manager);
+        }
+        // Drop only edges in a cycle. Other workers can still point to its members.
+        const visited = new Set();
+        for (const worker of managers.keys()) {
+            if (visited.has(worker))
+                continue;
+            const path = new Set();
+            let current = worker;
+            while (current && !visited.has(current)) {
+                path.add(current);
+                visited.add(current);
+                current = managers.get(current);
+            }
+            while (current && path.delete(current)) {
+                const manager = managers.get(current);
+                managers.delete(current);
+                current = manager;
+            }
+        }
+        const workerCounts = new Map();
+        for (const manager of managers.values())
+            workerCounts.set(manager, (workerCounts.get(manager) || 0) + 1);
+        return { managers, workerCounts };
+    }
+    function appendSessionItems(list, sessions, relationships, draggable = false) {
+        const { managers } = relationships;
+        // A worker can precede its manager in activity order.
+        const groups = new Map();
+        for (const session of sessions) {
+            const manager = managers.get(session);
+            if (!manager || groups.has(manager))
+                continue;
+            const group = document.createElement('div');
+            group.className = 'session-workers';
+            group.setAttribute('role', 'group');
+            group.setAttribute('aria-label', `Workers of ${sessionDisplayName(manager)}`);
+            groups.set(manager, group);
+        }
+        for (const session of sessions) {
+            const manager = managers.get(session);
+            const parent = manager ? groups.get(manager) : list;
+            if (manager && (manager.section || '') !== (session.section || '') && !parent.childElementCount) {
+                const chain = [sessionDisplayName(manager)];
+                for (let ancestor = managers.get(manager); ancestor; ancestor = managers.get(ancestor)) {
+                    chain.push(sessionDisplayName(ancestor));
+                }
+                const label = document.createElement('div');
+                label.className = 'session-worker-heading';
+                label.textContent = `${chain.length === 1 ? 'Manager' : 'Managers'} · ${chain.reverse().join(' → ')} (${sectionLabel(manager.section)})`;
+                label.title = sessionKey(manager);
+                list.append(label, parent);
+            }
+            parent.append(createSessionListItem(session, draggable, relationships));
+            const workers = groups.get(session);
+            if (workers)
+                parent.append(workers);
+        }
+    }
+    function createSessionListItem(session, draggable = false, relationships) {
         const item = document.createElement('div');
         const key = sessionKey(session);
         const assigningSection = state.sectionAssignments.has(key);
@@ -3491,6 +3556,20 @@ ${specs[collection.resource]}`;
         }
         meta.append(namespace, activity);
         text.append(titleRow, meta);
+        const manager = relationships?.managers.get(session);
+        if (manager) {
+            const label = document.createElement('div');
+            label.className = 'session-worker-label';
+            label.textContent = `Worker of ${sessionDisplayName(manager)}`;
+            text.append(label);
+        }
+        const workerCount = relationships?.workerCounts.get(session);
+        if (workerCount) {
+            const label = document.createElement('div');
+            label.className = 'session-manager-label';
+            label.textContent = `Manager · ${workerCount} worker${workerCount === 1 ? '' : 's'}`;
+            text.append(label);
+        }
         if (attentionLabel) {
             const label = document.createElement('div');
             label.className = 'session-attention-label';

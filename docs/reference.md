@@ -406,7 +406,7 @@ the Session resource and is visible through the Kubernetes API.
 | `status.phase` | Infrastructure phase: `Pending`, `Ready`, `Suspended`, or `Failed` | Output |
 | `status.podName` | Session Pod name | Output |
 | `status.podUID` | Identity of the Pod running the live conversation | Output |
-| `status.lastActivityTime` | When runtime activity was first reported or last changed; Pod replacement does not change it | Output |
+| `status.lastActivityTime` | When runtime activity was first reported or last changed. A resume acknowledgement or an expired resume's drain timeout also advances this timestamp. Pod replacement alone does not change it | Output |
 | `status.lastNotification` | Latest input request or turn outcome needing attention, with an opaque non-empty `id`, `type` (`InputRequested`, `TurnCompleted`, or `TurnFailed`), and `eventTime`. Answered or cancelled requests are excluded without restoring older outcomes; if no pending request or later outcome remains, the field is cleared. An interrupted turn or removal from retained history also clears it | Output |
 | `status.model` | Model reported by the live Session runtime; empty when the runtime does not report a model | Output |
 | `status.usage.inputTokens` | Cumulative input tokens reported for the main conversation and all subsessions | Output |
@@ -964,12 +964,37 @@ Session in the web interface or starting a terminal connection resumes it; an
 existing client's automatic reconnect does not. Kelos keeps the resume request
 active until the client receives the runtime's conversation history. A resume
 acknowledgement starts a fresh idle period and keeps the runtime protected for a
-five-second connection grace. A resume request that is not acknowledged within
-10 minutes expires and safely drains any running work before returning the
-Session to idle suspension, allowing its deletion deadline to proceed. When both
-idle actions are configured, `suspendAfterSeconds` must be less than
-`deleteAfterSeconds`; deletion still occurs at `deleteAfterSeconds`, including
-while the runtime is suspended.
+five-second connection grace.
+
+An unacknowledged resume request expires after 10 minutes. If the current
+Pod reports `Active=True`, Kelos clears the expired request and leaves the
+runtime running. Otherwise Kelos asks the runtime to drain. A `Draining`
+response for the current Pod and request also returns control to the normal
+idle policy. These signals protect ongoing work on a non-terminating Pod.
+They have no heartbeat, so a stalled runtime can still appear busy. A runtime
+that confirms it has drained can suspend immediately.
+
+Kelos waits up to one minute from the drain request for a response. For a Pod
+already terminating, the minute starts at resume expiry. A controller restart
+preserves the deadline. On timeout, Kelos emits a `SessionIdleResumeDrainTimeout`
+warning, returns the Session to idle suspension, and requests zero replicas.
+Scaling down can lose work the runtime could not report.
+
+The timeout starts a fresh idle period by advancing `status.lastActivityTime`.
+If you set `deleteAfterSeconds`, you have that full interval from the timeout
+to request another resume, even if deletion was already overdue. The interval
+runs while the Pod is terminating. Once it elapses, Kelos can delete the Session
+and its persistent workspace as soon as the runtime drains or the Pod is gone.
+
+You can request another resume. Kelos never force-deletes the Pod during this
+recovery. If the Pod remains stuck terminating, the Session can stay `Pending`
+with reason `PodTerminating` until Kubernetes finishes termination. A cluster
+operator may need to recover the node before Kubernetes can replace the Pod.
+
+When both idle actions are configured, `suspendAfterSeconds` must be less than
+`deleteAfterSeconds`. The deletion deadline still applies while the Session is
+suspended. Kelos waits for a surviving runtime to drain or its Pod to terminate
+before deleting the Session.
 
 When `spec.initialBranch` is set, workspace initialization fetches and checks
 out that branch from `origin`, or creates it from `Workspace.spec.ref` when the

@@ -22,6 +22,7 @@ const (
 	EventUserMessageUpdated = "user.message.updated"
 	EventUserMessageRemoved = "user.message.removed"
 	EventTurnStarted        = "turn.started"
+	EventTurnProgress       = "turn.progress"
 	EventTurnInterrupting   = "turn.interrupting"
 	EventAssistantDelta     = "assistant.delta"
 	EventAssistantMessage   = "assistant.message"
@@ -44,6 +45,7 @@ const (
 type Event struct {
 	// suggestionContextID identifies the provider turn or session to sample for a follow-up.
 	suggestionContextID string
+	activity            string
 	ID                  int64        `json:"id,omitempty"`
 	Type                string       `json:"type"`
 	SubsessionID        string       `json:"subsessionId,omitempty"`
@@ -73,6 +75,7 @@ type Event struct {
 	HistoryCursor  string            `json:"historyCursor,omitempty"`
 	HistoryState   *HistoryState     `json:"historyState,omitempty"`
 	Runtime        *RuntimeStatus    `json:"runtime,omitempty"`
+	Progress       *TurnProgress     `json:"progress,omitempty"`
 	Goal           *Goal             `json:"goal,omitempty"`
 	Attachments    []Attachment      `json:"attachments,omitempty"`
 	Prompts        []Prompt          `json:"prompts,omitempty"`
@@ -97,12 +100,19 @@ type Goal struct {
 	TimeUsedSeconds int64  `json:"timeUsedSeconds,omitempty"`
 }
 
+// TurnProgress is a display-only snapshot of the active task and activity.
+type TurnProgress struct {
+	Task     string `json:"task,omitempty"`
+	Activity string `json:"activity,omitempty"`
+}
+
 // HistoryState describes conversation state that is independent of transcript paging.
 type HistoryState struct {
 	ActiveTurnID      string              `json:"activeTurnId,omitempty"`
 	ActiveTurnStarted *time.Time          `json:"activeTurnStarted,omitempty"`
 	TurnInterrupting  bool                `json:"turnInterrupting,omitempty"`
 	WaitingForInput   bool                `json:"waitingForInput,omitempty"`
+	Progress          *TurnProgress       `json:"progress,omitempty"`
 	PendingTurn       *HistoryPendingTurn `json:"pendingTurn,omitempty"`
 }
 

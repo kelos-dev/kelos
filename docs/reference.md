@@ -713,6 +713,15 @@ provider conversation. Both clients can stream agent and tool activity, answer
 user-input requests, and interrupt active work without ending the provider
 conversation.
 
+For Codex, the Console shows a short excerpt of the request that started the
+turn or the active goal above the composer when available. Queued messages
+do not replace it. Beside the elapsed time, the Console shows the active plan
+step, a running tool category, or the latest public commentary marked **Last
+update**, in that order. With no activity detail it shows **Working**.
+Excerpts are limited to the first line and 80 characters. The Console can
+omit short or formatted text, commands, and potentially sensitive content.
+These filters cannot identify every secret. Keep credentials out of prompts.
+
 During an active agent turn, **Enter** (or the web send button) delivers a
 follow-up through the agent's native input mechanism. Claude Code receives it
 with `next` priority so running tools can finish. Codex can interrupt its

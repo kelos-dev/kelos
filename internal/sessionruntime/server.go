@@ -1278,6 +1278,9 @@ func (s *Server) submitClientMessage(ctx context.Context, request ClientRequest)
 			if err := s.journal.Append(Event{Type: EventUserMessage, RequestID: request.RequestID, Text: request.Text, SessionCommand: true}); err != nil {
 				return fmt.Errorf("recording Session goal command: %w", err)
 			}
+			if command.goal.action == goalCommandEdit {
+				return provider.ControlGoal(ctx, command.goal, s.events)
+			}
 			return provider.ControlGoal(ctx, command.goal, &turnSink{server: s})
 		}
 	}
@@ -1841,6 +1844,9 @@ func (s *Server) handleClient(ctx context.Context, connection net.Conn, decoder 
 			historyItems = min(historyItems, maxHistoryItemLimit)
 			historyBytes = min(historyBytes, maxHistoryByteLimit)
 			items, state, essential := projectHistory(retained)
+			if s.events != nil && state.ActiveTurnID != "" {
+				s.events.restoreProgress(&state)
+			}
 			var beforeEventID int64
 			retained, beforeEventID = historyItemsPage(items, 0, historyItems, historyBytes)
 			retained = append(retained, essential...)

@@ -179,6 +179,7 @@
         composerCommandHelp: document.querySelector('#composer-command-help'),
         runtimeStatus: document.querySelector('#session-runtime-status'),
         progress: document.querySelector('#session-progress'),
+        progressTask: document.querySelector('#session-progress-task'),
         progressLabel: document.querySelector('#session-progress-label'),
         progressElapsed: document.querySelector('#session-progress-elapsed'),
         backgroundTasks: document.querySelector('#session-background-tasks'),
@@ -2869,6 +2870,7 @@ ${specs[collection.resource]}`;
             view.fileChanges = state.fileChanges;
             view.workspaceChanges = state.workspaceChanges;
             view.pendingMessage = state.pendingMessage;
+            view.progress = undefined;
             view.activeTurn = false;
             view.activeTurnID = '';
             view.activeTurnStartedAt = 0;
@@ -2899,12 +2901,17 @@ ${specs[collection.resource]}`;
         if (!session || session.phase !== 'Ready' || session.resetting || session.userSuspended || (!state.activeTurn && !backgroundTasks)) {
             elements.progress.hidden = true;
             elements.progress.dataset.state = 'idle';
+            elements.progressTask.textContent = '';
             elements.progressLabel.textContent = '';
             elements.progressElapsed.textContent = '';
             renderBackgroundTaskProgress(now);
             return;
         }
-        let label = 'Working';
+        const progress = state.activeTurn && session.provider === 'codex' ? state.currentView?.progress : undefined;
+        const task = progress?.task ? `Task · ${progress.task}` : '';
+        if (elements.progressTask.textContent !== task)
+            elements.progressTask.textContent = task;
+        let label = progress?.activity || 'Working';
         let status = 'working';
         if (!state.activeTurn) {
             label = `${backgroundTasks} background task${backgroundTasks === 1 ? '' : 's'} running`;
@@ -5976,6 +5983,8 @@ spec:
             state.assistantSegmentByTurn.delete('current');
             state.assistantTextByTurn.delete('current');
         }
+        if (state.currentView)
+            state.currentView.progress = historyState.progress;
         state.activeTurn = Boolean(activeTurnID);
         state.activeTurnID = activeTurnID;
         const startedAt = Date.parse(historyState.activeTurnStarted || '');
@@ -6014,6 +6023,7 @@ spec:
         const page = document.createElement('div');
         const live = {
             promptSuggestion: state.promptSuggestion,
+            progress: state.currentView?.progress,
             activeTurn: state.activeTurn,
             activeTurnID: state.activeTurnID,
             activeTurnStartedAt: state.activeTurnStartedAt,
@@ -6040,6 +6050,8 @@ spec:
         const rendered = moveChildren(page);
         elements.messages = messages;
         state.promptSuggestion = live.promptSuggestion;
+        if (state.currentView)
+            state.currentView.progress = live.progress;
         state.activeTurn = live.activeTurn;
         state.activeTurnID = live.activeTurnID;
         state.activeTurnStartedAt = live.activeTurnStartedAt;
@@ -6290,6 +6302,10 @@ spec:
         }
         if (event.id)
             state.lastEventID = Math.max(state.lastEventID, event.id);
+        if (event.progress && state.currentView && state.activeTurn && event.turnId === state.activeTurnID) {
+            state.currentView.progress = event.progress;
+            renderSessionProgress();
+        }
         const recoveredCompletion = state.runtimeRecoveryActive && event.type === 'turn.completed' && event.status === 'interrupted';
         if (state.runtimeRecoveryActive && !isRuntimeRecoveryEvent(event))
             state.runtimeRecoveryActive = false;
@@ -6367,6 +6383,8 @@ spec:
                     const timestamp = Date.parse(event.timestamp || '');
                     state.activeTurnStartedAt = Number.isNaN(timestamp) ? (state.replayingHistory ? 0 : Date.now()) : timestamp;
                 }
+                if (state.currentView)
+                    state.currentView.progress = event.progress;
                 state.activeTurn = true;
                 state.activeTurnID = event.turnId || '';
                 state.waitingForInput = false;
@@ -7457,6 +7475,8 @@ spec:
         const elapsed = state.activeTurnStartedAt > 0 && matchingTurn && completedTimeKnown && !recoveredCompletion
             ? Math.max(0, (Number.isNaN(completedAt) ? Date.now() : completedAt) - state.activeTurnStartedAt)
             : null;
+        if (state.currentView)
+            state.currentView.progress = undefined;
         state.activeTurn = false;
         state.activeTurnID = '';
         state.activeTurnStartedAt = 0;

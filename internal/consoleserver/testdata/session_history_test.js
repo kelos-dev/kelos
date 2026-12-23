@@ -221,6 +221,7 @@ function resetHarness() {
     pendingAttachments: new TestNode('div'),
     send: new TestNode('button'),
     progress: new TestNode('div'),
+    progressTask: new TestNode('span'),
     progressLabel: new TestNode('span'),
     progressElapsed: new TestNode('span'),
     backgroundTasks: new TestNode('ul'),
@@ -803,6 +804,50 @@ function testSessionProgressLifecycle() {
   handleEvent({type: 'turn.completed', turnId: 'turn-1', status: 'completed'});
   assert.equal(elements.progress.hidden, true);
   assert.equal(state.progressTimer, null);
+}
+
+function testCodexProgress() {
+  resetHarness();
+  state.selected = {namespace: 'default', name: 'one', phase: 'Ready', provider: 'codex'};
+  const parent = createSessionView();
+  activateSessionView(parent);
+  const task = 'Fix session reconnect';
+  const turnId = 'first';
+  handleEvent({type: 'turn.started', turnId, progress: {task}, timestamp: '2026-07-23T12:00:00Z'});
+  handleEvent({type: 'user.message', turnId: 'next', text: 'Queued prompt'});
+  handleEvent({type: 'tool.started', turnId, toolId: 'a', toolName: 'hidden command', progress: {task, activity: 'Running a command'}});
+  renderSessionProgress(Date.parse('2026-07-23T12:01:05Z'));
+  assert.equal(elements.progressTask.textContent, 'Task · Fix session reconnect');
+  assert.equal(elements.progressLabel.textContent, 'Running a command');
+  assert.equal(elements.progressElapsed.textContent, '(1m 05s)');
+  handleEvent({type: 'turn.progress', turnId, progress: {task, activity: 'Check the retry logic'}});
+  handleEvent({type: 'turn.progress', turnId: 'other', progress: {task: 'Unrelated'}});
+  handleEvent({type: 'tool.completed', turnId, toolId: 'a', output: 'hidden output'});
+  assert.equal(elements.progressLabel.textContent, 'Check the retry logic');
+  handleEvent({type: 'input.requested', turnId, inputId: 'input'});
+  assert.equal(elements.progressLabel.textContent, 'Waiting for input');
+  handleEvent({type: 'input.resolved', turnId, inputId: 'input'});
+  assert.equal(elements.progressLabel.textContent, 'Check the retry logic');
+  saveCurrentSessionView();
+  activateSessionView(createSessionView());
+  handleEvent({type: 'turn.started', turnId});
+  assert.equal(elements.progressLabel.textContent, 'Working');
+  assert.equal(elements.progressTask.textContent, '');
+  activateSessionView(parent);
+  assert.equal(elements.progressLabel.textContent, 'Check the retry logic');
+
+  handleEvent({type: 'history.start', reset: true});
+  handleEvent({type: 'history.end', historyState: {activeTurnId: turnId, progress: {task, activity: 'Last update · Reading history'}}});
+  replayOlderHistoryPage([{type: 'turn.completed', status: 'completed'}]);
+  assert.equal(elements.progressTask.textContent, 'Task · Fix session reconnect');
+  assert.equal(elements.progressLabel.textContent, 'Last update · Reading history');
+  handleEvent({type: 'turn.progress', turnId, progress: {task}});
+  assert.equal(elements.progressLabel.textContent, 'Working');
+  handleEvent({type: 'turn.interrupting', turnId});
+  assert.equal(elements.progressLabel.textContent, 'Interrupting');
+  handleEvent({type: 'turn.completed', turnId, status: 'interrupted'});
+  assert.equal(elements.progressTask.textContent, '');
+  assert.equal(elements.progress.hidden, true);
 }
 
 function backgroundTaskRows() {
@@ -2696,6 +2741,7 @@ testWorkspaceChangesReportsBranchListTruncation();
 testSessionViewSaveAndRestore();
 testSessionViewReset();
 testSessionProgressLifecycle();
+testCodexProgress();
 testBackgroundTaskProgress();
 testBackgroundTaskProgressWithoutTiming();
 testBackgroundTaskAnnouncements();

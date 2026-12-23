@@ -408,7 +408,8 @@ Checks the following coding agents for updates:
 - **cursor** — binary download, version discovered from `https://cursor.com/install`
 
 Creates at most one PR per agent. Skips agents that are already up to date or
-already have an assigned open update PR.
+already have an assigned open update PR. Before editing an existing PR, the
+agent pushes with a lease on the observed PR head and verifies the remote commit.
 
 **Deploy:**
 ```bash
@@ -428,7 +429,7 @@ Rebases and squashes PR branch commits into a single clean commit when a maintai
 **Key features:**
 - Rebases the PR branch on `origin/main` and squashes all commits after the merge base into one
 - Amends the squashed commit message based on the linked issue and PR description when needed
-- Force-pushes with `--force-with-lease`
+- Force-pushes with `--force-with-lease` and checks the PR head against the intended commit before reporting completion
 - Updates the PR description to match the squashed change, preserving the `Closes #N` reference
 - Adds `kelos/needs-input` to the linked issue to signal the PR is ready for re-review
 - Does not start new development work or modify source code

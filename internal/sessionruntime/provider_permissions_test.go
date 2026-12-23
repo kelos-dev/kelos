@@ -1,20 +1,44 @@
 package sessionruntime
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 )
 
-func TestClaudeCommandArgsBypassPermissions(t *testing.T) {
-	args := claudeCommandArgs(ProviderConfig{}, "session-id", false)
-	if !slices.Contains(args, "--dangerously-skip-permissions") {
-		t.Fatalf("Claude Code arguments = %v, want --dangerously-skip-permissions", args)
+func TestClaudeCommandArgsAutoPermissions(t *testing.T) {
+	for _, resume := range []bool{false, true} {
+		args := claudeCommandArgs(ProviderConfig{}, "session-id", resume)
+		for flag, value := range map[string]string{"--permission-mode": "auto", "--permission-prompt-tool": "stdio"} {
+			if i := slices.Index(args, flag); i < 0 || i+1 >= len(args) || args[i+1] != value {
+				t.Fatalf("Claude Code arguments = %v, want %s %s", args, flag, value)
+			}
+		}
+		if slices.Contains(args, "--dangerously-skip-permissions") || slices.Contains(args, "--permission-prompts") {
+			t.Fatalf("Claude Code arguments = %v, want auto permissions with interactive questions", args)
+		}
 	}
-	if slices.Contains(args, "--permission-mode") {
-		t.Fatalf("Claude Code arguments = %v, want no interactive permission mode", args)
+}
+
+func TestClaudeDeniesToolApproval(t *testing.T) {
+	stdin := &channelWriteCloser{writes: make(chan []byte, 1)}
+	provider := ClaudeProvider{stdin: stdin, sessionID: "session-1"}
+	provider.handleControlRequest([]byte(`{"type":"control_request","request_id":"request-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"secret"}}}`))
+	var response struct {
+		Type     string `json:"type"`
+		Response struct {
+			Subtype   string            `json:"subtype"`
+			RequestID string            `json:"request_id"`
+			Response  map[string]string `json:"response"`
+		} `json:"response"`
 	}
-	if !slices.Contains(args, "--permission-prompt-tool") || !slices.Contains(args, "stdio") {
-		t.Fatalf("Claude Code arguments = %v, want the stdio prompt bridge", args)
+	if err := json.Unmarshal(<-stdin.writes, &response); err != nil {
+		t.Fatal(err)
+	}
+	reply := response.Response
+	if response.Type != "control_response" || reply.Subtype != "success" || reply.RequestID != "request-1" ||
+		reply.Response["behavior"] != "deny" || reply.Response["message"] != "Kelos Sessions cannot grant tool approvals" {
+		t.Fatalf("Claude Code control response = %+v", response)
 	}
 }
 

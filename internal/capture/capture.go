@@ -24,7 +24,8 @@ const (
 // Code returned an unusable final message) between markers on stdout. It is
 // intended to be the right-hand side of a pipe from the agent process so
 // that no on-disk copy of the stream is required. It returns non-zero when
-// the stream cannot be processed or Claude Code reports an incomplete result.
+// the stream cannot be processed or Claude Code reports a permission mode
+// mismatch at startup or an incomplete result.
 func Run() int {
 	return run(os.Getenv("KELOS_AGENT_TYPE"), os.Stdin, os.Stdout, os.Stderr, realRunner{})
 }

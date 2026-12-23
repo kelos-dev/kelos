@@ -53,6 +53,12 @@ container restarts. They survive Pod replacement only when
 `Session.spec.volumeClaimTemplate` is configured; an `emptyDir` workspace is
 discarded with the Pod.
 
+The Claude Code Task entrypoint uses `--permission-mode auto --permission-prompts none`.
+Custom images that reuse it need Claude Code v2.1.259 or later for
+[`--permission-prompts`](https://code.claude.com/docs/en/cli-reference).
+Sessions use `--permission-mode auto --permission-prompt-tool stdio` to support
+interactive questions. See [Claude Code permissions](reference.md#claude-code-permissions).
+
 For Claude Code Sessions, Kelos sets `CLAUDE_CONFIG_DIR` to the Session workspace
 so provider credentials and conversation state can be reused by a restarted
 runtime. Claude-compatible entrypoints must honor this variable.
@@ -323,6 +329,10 @@ entrypoint appends a `kelos.usage` event for each model to the stream sent to
 `kelos-capture` and removes the temporary usage file on exit.
 
 The Claude Code reference entrypoint also checks the capture process exit code.
+If the main Claude process reports a startup permission mode other than `auto`,
+`kelos-capture` preserves the usage and response but exits non-zero at the end
+of the stream. An omitted mode or a denied tool call alone does not fail capture.
+
 `kelos-capture` returns non-zero when Claude Code emits a terminal result that
 does not represent normal completion, such as `stop_reason: tool_use`. The
 entrypoint preserves Claude Code's own non-zero exit code when present;

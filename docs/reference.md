@@ -167,6 +167,39 @@ or Azure OpenAI). The deprecated `Task.spec.credentials.type` and
 these variables are consumed by agent containers, see
 [Agent Image Interface](agent-image-interface.md).
 
+### Claude Code permissions
+
+Bundled Claude Code Tasks and Sessions request
+[auto mode](https://code.claude.com/docs/en/permission-modes#eliminate-permission-prompts-with-auto-mode).
+Claude Code can block force pushes, merging a pull request without human approval,
+and production deployments by default. If you intend a sensitive action, specify
+the action and target in the prompt. Ordinary edits and pushes to the working
+repository can still run without approval. Limit Pod access and credentials to
+what the work needs.
+
+- Tasks run [without permission prompts](https://code.claude.com/docs/en/headless#turn-off-permission-prompts-in-unattended-runs).
+  Claude Code denies calls that still need approval and omits `AskUserQuestion`.
+- Sessions let you answer `AskUserQuestion` in the terminal or web console.
+  Kelos denies other tool approval requests that reach the Session.
+
+Auto mode supports Opus 4.6 or later, Sonnet 4.6 or later, Haiku 5.5, and
+Fable models. Check your provider's [model aliases](https://code.claude.com/docs/en/model-config)
+before upgrading. For example, `haiku` can select Haiku 4.5 on Bedrock, Google
+Cloud, and Foundry. In some Bedrock regions `sonnet` can select Sonnet 4.5.
+Pin a supported model with `Task.spec.worker.model` or `Session.spec.worker.model`
+if needed.
+
+If the model or organization settings prevent auto mode, Claude Code can fall back to Manual
+(`default`). A Task attempt fails if the main Claude process reports a startup
+mode other than `auto`, even if Claude finishes normally. Sessions stay open.
+Check `kelos logs <task-name>` or the Session transcript for warnings when
+Claude Code reports a different mode or blocked calls.
+The warnings omit tool arguments. Treat raw logs and tool output as sensitive.
+
+Claude can finish successfully after a denial. For workflows that require a
+remote change, verify the outcome before reporting success. For example,
+compare the pull request's head SHA with the commit you intended to push.
+
 ### GitHub Copilot CLI
 
 Use `copilot` for Tasks, WorkerPools, and interactive Sessions. Kelos runs

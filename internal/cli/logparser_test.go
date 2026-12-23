@@ -21,6 +21,18 @@ func TestParseAndFormatLogs(t *testing.T) {
 			wantStderr: "[init] model=claude-sonnet-4-20250514\n",
 		},
 		{
+			name: "permission warnings exclude denial details",
+			input: strings.Join([]string{
+				`{"type":"system","subtype":"init","permissionMode":"default"}`,
+				`{"type":"system","subtype":"permission_denied","tool_name":"Bash","message":"secret command","decision_reason":"secret reason"}`,
+				`{"type":"result","subtype":"success","is_error":false,"num_turns":2,"permission_denials":[{"tool_name":"Bash","tool_input":{"command":"secret command"}}]}`,
+			}, "\n"),
+			wantStderr: "[warning] Claude Code reported permission mode \"default\" instead of auto\n" +
+				"[warning] Claude Code blocked a call to \"Bash\"\n" +
+				"[warning] Claude Code reported blocked calls to \"Bash\". Verify that required actions completed\n" +
+				"\n[result] completed (2 turns, $0.0000)\n",
+		},
+		{
 			name:       "assistant text",
 			input:      `{"type":"assistant","message":{"content":[{"type":"text","text":"Hello world"}]}}`,
 			wantStdout: "Hello world\n",
@@ -141,14 +153,14 @@ func TestParseAndFormatLogs(t *testing.T) {
 		{
 			name: "mixed events sequence with tool inputs",
 			input: strings.Join([]string{
-				`{"type":"system","subtype":"init","model":"claude-sonnet-4-20250514"}`,
+				`{"type":"system","subtype":"init","model":"claude-sonnet-4-6","permissionMode":"auto"}`,
 				`{"type":"assistant","message":{"content":[{"type":"text","text":"I'll fix the bug."},{"type":"tool_use","name":"Read","input":{"file_path":"/src/main.go"}}]}}`,
 				`{"type":"user","message":{"content":[{"type":"tool_result"}]}}`,
 				`{"type":"assistant","message":{"content":[{"type":"text","text":"Done."},{"type":"tool_use","name":"Edit","input":{"file_path":"/src/main.go","old_string":"old","new_string":"new"}}]}}`,
 				`{"type":"result","subtype":"success","result":"done","is_error":false,"num_turns":2,"total_cost_usd":0.05}`,
 			}, "\n"),
 			wantStdout: "I'll fix the bug.\nDone.\n",
-			wantStderr: "[init] model=claude-sonnet-4-20250514\n\n--- Turn 1 ---\n[tool] Read: /src/main.go\n\n--- Turn 2 ---\n[tool] Edit: /src/main.go\n\n[result] completed (2 turns, $0.0500)\n",
+			wantStderr: "[init] model=claude-sonnet-4-6\n\n--- Turn 1 ---\n[tool] Read: /src/main.go\n\n--- Turn 2 ---\n[tool] Edit: /src/main.go\n\n[result] completed (2 turns, $0.0500)\n",
 		},
 		{
 			name:       "empty lines skipped",

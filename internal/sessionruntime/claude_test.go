@@ -11,6 +11,72 @@ import (
 	"time"
 )
 
+func TestClaudePermissionWarningsPreserveSuccessfulTurn(t *testing.T) {
+	provider := &ClaudeProvider{}
+	sink := newProviderTestSink(nil)
+	for _, line := range []string{
+		`{"type":"system","subtype":"init","permissionMode":"auto"}`,
+		`{"type":"system","subtype":"status","permissionMode":"default"}`,
+	} {
+		if _, err := provider.handleClaudeLine([]byte(line), sink); err != nil {
+			t.Fatal(err)
+		}
+	}
+	line := `{"type":"result","subtype":"success","is_error":false,"permission_denials":[{"tool_name":"AskUserQuestion"},{"tool_name":"Bash","tool_input":{"command":"secret"}}]}`
+	result, err := provider.handleClaudeLine([]byte(line), sink)
+	if err != nil || result == nil || result.error != "" {
+		t.Fatalf("Claude result = %#v, err = %v", result, err)
+	}
+	want := []Event{
+		{Type: EventAssistantMessage, Status: "warning", Text: `[Kelos warning] Claude Code reported permission mode "default" instead of auto`},
+		{Type: EventAssistantMessage, Status: "warning", Text: `[Kelos warning] Claude Code reported blocked calls to "Bash". Verify that required actions completed`},
+	}
+	if got := sink.snapshot(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Claude events = %#v, want %#v", got, want)
+	}
+}
+
+func TestClaudePermissionWarningWaitsForTextBlock(t *testing.T) {
+	provider := &ClaudeProvider{blockText: map[int]*strings.Builder{}}
+	sink := newProviderTestSink(nil)
+	for _, line := range []string{
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"PR "}}}`,
+		`{"type":"system","subtype":"permission_denied","tool_name":"Bash","message":"secret","parent_tool_use_id":"agent-1"}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"created"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_stop","index":0}}`,
+		`{"type":"result","subtype":"success","permission_denials":[{"tool_name":"AskUserQuestion"}]}`,
+	} {
+		if _, err := provider.handleClaudeLine([]byte(line), sink); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []Event{
+		{Type: EventAssistantDelta, Text: "PR "},
+		{Type: EventAssistantDelta, Text: "created"},
+		{Type: EventAssistantMessage, Text: "PR created"},
+		{Type: EventAssistantMessage, Status: "warning", Text: `[Kelos warning] Claude Code blocked a call to "Bash"`},
+	}
+	if got := sink.snapshot(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Claude events = %#v, want %#v", got, want)
+	}
+}
+
+func TestClaudePermissionWarningAfterInterruptedText(t *testing.T) {
+	provider := &ClaudeProvider{blockText: map[int]*strings.Builder{}}
+	sink := newProviderTestSink(nil)
+	provider.emitClaudeStreamEvent(json.RawMessage(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Checking"}}`), sink)
+	line := `{"type":"result","subtype":"success","terminal_reason":"aborted_streaming","permission_denials":[{"tool_name":"Bash"}]}`
+	if _, err := provider.handleClaudeLine([]byte(line), sink); err != nil {
+		t.Fatal(err)
+	}
+	events := sink.snapshot()
+	if len(events) != 3 || events[0].Type != EventAssistantDelta ||
+		events[1].Type != EventAssistantMessage || events[1].Text != "" ||
+		events[2].Type != EventAssistantMessage || events[2].Status != "warning" {
+		t.Fatalf("Claude events = %#v, want stream closure before warning", events)
+	}
+}
+
 func TestClaudeLoopCommandsPreserveNativeInputAndShellContext(t *testing.T) {
 	for _, text := range []string{"/loop", "/loop 5m Check CI", "/loop Check CI", "/loop 15m"} {
 		t.Run(text, func(t *testing.T) {

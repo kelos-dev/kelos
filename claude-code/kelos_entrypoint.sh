@@ -89,7 +89,8 @@ fi
 
 PROMPT="${1:?Prompt argument is required}"
 ARGS=(
-  "--dangerously-skip-permissions"
+  "--permission-mode" "auto"
+  "--permission-prompts" "none"
   "--output-format" "stream-json"
   "--verbose"
   "-p" "$PROMPT"

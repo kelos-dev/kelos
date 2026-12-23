@@ -107,7 +107,7 @@ spec:
       Then for each agent that has a newer version available:
       1. First check if an open PR already exists for updating that agent:
          ```
-         gh pr list --state open --label generated-by-kelos --search "update <agent-name> image" --json number,title,headRefName,assignees
+         gh pr list --state open --label generated-by-kelos --search "update <agent-name> image" --json number,title,headRefName,headRefOid,assignees
          ```
       2. If an open PR already exists:
          a. If the PR has assignees, treat it as ongoing: do not update the
@@ -125,10 +125,19 @@ spec:
                 ```
                 git commit -am "Update <agent-name> image to <latest-version>"
                 ```
-            iv. Force-push the updated branch:
+            iv. Force-push with the headRefOid from step 1 as the lease. Verify the PR head:
                 ```
-                git push --force origin <existing-branch>
+                intended=$(git rev-parse HEAD) || exit 1
+                git push --force-with-lease="refs/heads/<existing-branch>:<headRefOid>" origin "HEAD:refs/heads/<existing-branch>" || exit 1
+                for delay in 0 2 5; do
+                  sleep "$delay"
+                  remote=$(gh pr view <pr-number> --json headRefOid --jq .headRefOid) || exit 1
+                  if test -n "$intended" && test "$remote" = "$intended"; then exit 0; fi
+                done
+                exit 1
                 ```
+                If the push or verification is denied or fails, report the blocker
+                and skip this agent without editing the PR.
             v. Update the existing PR title and body:
                Write the updated body to a temp file first, then:
                ```

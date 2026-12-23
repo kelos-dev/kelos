@@ -95,8 +95,9 @@ type ClaudeProvider struct {
 	// event for that message.
 	countedMessages map[string]struct{}
 
-	done    chan struct{}
-	readErr error
+	pendingWarnings []string
+	done            chan struct{}
+	readErr         error
 }
 
 // NewClaudeProvider starts Claude Code in bidirectional stream-json mode.
@@ -157,7 +158,7 @@ func claudeCommandArgs(config ProviderConfig, sessionID string, resume bool) []s
 		"--include-partial-messages",
 		"--prompt-suggestions", strconv.FormatBool(config.PromptSuggestions),
 		"--replay-user-messages",
-		"--dangerously-skip-permissions",
+		"--permission-mode", "auto",
 		"--permission-prompt-tool", "stdio",
 		"--verbose",
 		"-p",
@@ -570,6 +571,7 @@ func newProviderScanner(reader io.Reader) *bufio.Scanner {
 
 func (p *ClaudeProvider) handleClaudeLine(line []byte, sink EventSink) (*claudeTurnResult, error) {
 	var envelope struct {
+		claudecode.PermissionEvent
 		Type           string                      `json:"type"`
 		Subtype        string                      `json:"subtype"`
 		IsError        bool                        `json:"is_error"`
@@ -606,11 +608,16 @@ func (p *ClaudeProvider) handleClaudeLine(line []byte, sink EventSink) (*claudeT
 		}
 	case "assistant":
 		p.recordClaudeUsage(envelope.Message, sink)
+	case "stream_event":
+		p.emitClaudeStreamEvent(envelope.Event, sink)
 	case "result":
 		p.recordClaudeResultUsage(envelope.Usage, envelope.ModelUsage, envelope.TotalCostUSD, sink)
 	}
 	if sink == nil && envelope.Type != "result" {
 		return nil, nil
+	}
+	if sink != nil {
+		p.emitPermissionWarnings(sink, envelope.PermissionWarning(envelope.Type, envelope.Subtype), envelope.Type == "result")
 	}
 
 	switch envelope.Type {
@@ -618,8 +625,6 @@ func (p *ClaudeProvider) handleClaudeLine(line []byte, sink EventSink) (*claudeT
 		if text := strings.TrimSpace(envelope.Suggestion); text != "" {
 			sink.Emit(Event{Type: EventPromptSuggestion, Text: text})
 		}
-	case "stream_event":
-		p.emitClaudeStreamEvent(envelope.Event, sink)
 	case "assistant", "user":
 		p.emitClaudeMessage(envelope.Type, envelope.Message, sink)
 	case "result":
@@ -642,6 +647,30 @@ func (p *ClaudeProvider) handleClaudeLine(line []byte, sink EventSink) (*claudeT
 		return result, nil
 	}
 	return nil, nil
+}
+
+func (p *ClaudeProvider) emitPermissionWarnings(sink EventSink, warning string, final bool) {
+	if warning != "" {
+		p.pendingWarnings = append(p.pendingWarnings, warning)
+	}
+	if len(p.pendingWarnings) == 0 {
+		return
+	}
+	// Clients treat an assistant message during a text block as its final text.
+	p.activeMu.Lock()
+	streaming := len(p.blockText) > 0
+	p.activeMu.Unlock()
+	if streaming {
+		if !final {
+			return
+		}
+		// An interrupted stream can end without a content_block_stop.
+		sink.Emit(Event{Type: EventAssistantMessage})
+	}
+	for _, text := range p.pendingWarnings {
+		sink.Emit(Event{Type: EventAssistantMessage, Status: "warning", Text: "[Kelos warning] " + text})
+	}
+	p.pendingWarnings = nil
 }
 
 type claudeModelUsage struct {
@@ -834,7 +863,10 @@ func (p *ClaudeProvider) handleControlRequest(line []byte) {
 		p.handleClaudeInputRequest(envelope)
 		return
 	}
-	_ = p.writeClaudeControlError(envelope.RequestID, "unsupported tool request: "+envelope.Request.ToolName)
+	_ = p.writeClaudeControlSuccess(envelope.RequestID, map[string]any{
+		"behavior": "deny",
+		"message":  "Kelos Sessions cannot grant tool approvals",
+	})
 }
 
 func (p *ClaudeProvider) handleClaudeInputRequest(envelope claudeControlRequestEnvelope) {

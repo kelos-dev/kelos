@@ -71,3 +71,4 @@ spec:
       agentConfigRefs:
         - name: base-agent
         - name: agora-session
+        - name: aloop-session

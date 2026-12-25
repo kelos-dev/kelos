@@ -18,7 +18,9 @@ they spawn operate on the Open Actions repository.
 
 Every spawner references the root [`base-agent`](../base-agent.yaml) for shared
 instructions and skills. The issue and PR pick-up SessionSpawners also use
-[`agora-session`](../README.md#agora-mailboxes) for messaging. TaskSpawners add repository- or role-specific
+[`agora-session`](../README.md#agora-mailboxes) for messaging and
+[`aloop-session`](../README.md#aloop-mcp) for Aloop MCP.
+TaskSpawners add repository- or role-specific
 instructions where needed: triage and squash-commits share `agentconfig.yaml`
 (`open-actions-dev-agent`), while the planner, the two reviewers, fake-user,
 and fake-strategist define their own AgentConfig inline.
@@ -62,6 +64,7 @@ meta-maintenance spawners (`open-actions-config-update`,
 > builds its own controller and runner images in-repo; there are no
 > coding-agent Dockerfiles to bump).
 
+Complete the [Aloop MCP prerequisites](../README.md#aloop-mcp).
 Apply the shared Workspaces and Session resources first, then the whole
 directory. The directory includes `agentconfig.yaml`, which defines the
 `open-actions-dev-agent` role instructions referenced by the triage and
@@ -72,6 +75,7 @@ kubectl apply -f self-development/workspaces.yaml
 kubectl apply -f self-development/session-workspaces.yaml
 kubectl apply -f self-development/base-agent.yaml
 kubectl apply -f self-development/agora-session.yaml
+kubectl apply -f self-development/aloop-session.yaml
 kubectl apply -f self-development/open-actions/
 ```
 

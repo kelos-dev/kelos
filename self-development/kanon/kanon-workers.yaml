@@ -67,6 +67,7 @@ spec:
       agentConfigRefs:
         - name: base-agent
         - name: agora-session
+        - name: aloop-session
     initialBranch: "kanon-task-{{.Number}}"
     initialPrompt: |
       Let's address {{.URL}}

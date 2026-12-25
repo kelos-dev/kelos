@@ -8,9 +8,9 @@ usage() {
   echo "Usage: cs [--aloop] NAME" >&2
 }
 
-aloop_namespace=""
+namespace=""
 if [[ ${1:-} == --aloop ]]; then
-  aloop_namespace=default
+  namespace=default
   shift
 fi
 
@@ -25,7 +25,17 @@ if [[ ${#name} -gt 253 || ! $name =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]]; then
   exit 2
 fi
 
-kubectl ${aloop_namespace:+-n "$aloop_namespace"} create -f - <<EOF
+if [[ -z $namespace ]]; then
+  namespace=$(kubectl config view --minify -o 'jsonpath={.contexts[0].context.namespace}')
+  namespace=${namespace:-default}
+fi
+
+aloop_ref=""
+if [[ $namespace == default ]]; then
+  aloop_ref="      - name: aloop-session"
+fi
+
+kubectl -n "$namespace" create -f - <<EOF
 apiVersion: kelos.dev/v1alpha2
 kind: Session
 metadata:
@@ -41,7 +51,7 @@ spec:
     agentConfigRefs:
       - name: base-agent
       - name: agora-session
-${aloop_namespace:+      - name: aloop-session}
+${aloop_ref}
     workspaceRef:
       name: kelos-session-agent
     model: opus
@@ -73,4 +83,4 @@ ${aloop_namespace:+      - name: aloop-session}
           value: "gjkim042@gmail.com"
 EOF
 
-echo "Connect with: kelos${aloop_namespace:+ -n $aloop_namespace} session connect $name"
+echo "Connect with: kelos -n $namespace session connect $name"

@@ -13,7 +13,9 @@ the Agora repository.
 
 Every spawner references the root [`base-agent`](../base-agent.yaml) for shared
 instructions and skills. The issue and PR pick-up SessionSpawners also use
-[`agora-session`](../README.md#agora-mailboxes) for messaging. TaskSpawners add repository- or role-specific
+[`agora-session`](../README.md#agora-mailboxes) for messaging and
+[`aloop-session`](../README.md#aloop-mcp) for Aloop MCP.
+TaskSpawners add repository- or role-specific
 instructions where needed: triage and squash-commits share `agentconfig.yaml`
 (`agora-dev-agent`), while planner, the reviewer, fake-user, and fake-strategist
 define their own AgentConfig inline.
@@ -55,6 +57,7 @@ maintain (`self-development/agora/*`) live in *this* repository, so they use the
 > Kubernetes CRDs to review) and `kelos-image-update` (it updates
 > coding-agent image versions, not service base images).
 
+Complete the [Aloop MCP prerequisites](../README.md#aloop-mcp).
 Apply the shared Workspaces and Session resources first, then the whole
 directory. The directory includes `agentconfig.yaml`, which defines the
 `agora-dev-agent` role instructions referenced by the triage and
@@ -65,6 +68,7 @@ kubectl apply -f self-development/workspaces.yaml
 kubectl apply -f self-development/session-workspaces.yaml
 kubectl apply -f self-development/base-agent.yaml
 kubectl apply -f self-development/agora-session.yaml
+kubectl apply -f self-development/aloop-session.yaml
 kubectl apply -f self-development/agora/
 ```
 

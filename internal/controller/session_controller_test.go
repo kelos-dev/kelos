@@ -2999,9 +2999,6 @@ func TestSessionReconcileDrainsSuspendsAndResumesIdleSession(t *testing.T) {
 	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
 		t.Fatalf("Reconcile() begin-resume error = %v", err)
 	}
-	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
-		t.Fatalf("Reconcile() start-runtime error = %v", err)
-	}
 	if err := cl.Get(context.Background(), request.NamespacedName, &session); err != nil {
 		t.Fatal(err)
 	}
@@ -3074,6 +3071,69 @@ func TestSessionReconcileDrainsSuspendsAndResumesIdleSession(t *testing.T) {
 	}
 	if session.Annotations[sessionupdate.IdleDrainRequestAnnotation] != "" {
 		t.Fatalf("idle drain restarted immediately after resume: %#v", session.Annotations)
+	}
+}
+
+func TestSessionReconcileIdleResumeWithoutPod(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{appsv1.AddToScheme, corev1.AddToScheme, rbacv1.AddToScheme, kelos.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	session := newIdleSuspendedSession("resume-without-pod",
+		&kelos.SessionIdlePolicy{SuspendAfterSeconds: ptr.To(int32(60))}, time.Now().Add(-time.Hour))
+	session.Annotations = map[string]string{
+		sessionsuspend.ResumeRequestAnnotation:     "resume",
+		sessionsuspend.ResumeRequestTimeAnnotation: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	statefulSet := testSessionStatefulSet(session)
+	statefulSet.Spec.Replicas = ptr.To(int32(0))
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&kelos.Session{}, &appsv1.StatefulSet{}).
+		WithObjects(session, statefulSet).
+		Build()
+	reconciler := testSessionReconciler(cl, scheme)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(session)}
+
+	result, err := reconciler.Reconcile(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RequeueAfter <= 0 || result.RequeueAfter > 2*time.Second {
+		t.Fatalf("RequeueAfter = %s, want a Pod check within two seconds", result.RequeueAfter)
+	}
+	if err := cl.Get(ctx, client.ObjectKeyFromObject(statefulSet), statefulSet); err != nil {
+		t.Fatal(err)
+	}
+	if ptr.Deref(statefulSet.Spec.Replicas, 0) != 1 {
+		t.Fatal("expected the resume transition to scale up the StatefulSet")
+	}
+	if err := cl.Get(ctx, request.NamespacedName, session); err != nil {
+		t.Fatal(err)
+	}
+	ready := apiMeta.FindStatusCondition(session.Status.Conditions, kelos.SessionConditionReady)
+	if session.Status.Phase != kelos.SessionPhasePending || ready == nil || ready.Reason != "PodStarting" {
+		t.Fatalf("Session status = %#v, want Pending with PodStarting", session.Status)
+	}
+
+	session.Annotations[sessionsuspend.ResumeRequestTimeAnnotation] = time.Now().Add(-idleResumeRequestTimeout).UTC().Format(time.RFC3339Nano)
+	if err := cl.Update(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(ctx, request); err != nil {
+		t.Fatalf("expiring resume request: %v", err)
+	}
+	if _, err := reconciler.Reconcile(ctx, request); err != nil {
+		t.Fatalf("refreshing idle suspension: %v", err)
+	}
+	if err := cl.Get(ctx, request.NamespacedName, session); err != nil {
+		t.Fatal(err)
+	}
+	if !sessionsuspend.IsIdlePolicySuspended(session) || !strings.Contains(session.Status.Message, "idle resume request expired") {
+		t.Fatalf("Session status = %#v, want idle suspension with resume expiry", session.Status)
 	}
 }
 

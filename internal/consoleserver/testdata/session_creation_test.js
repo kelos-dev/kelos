@@ -24,16 +24,16 @@ function harness() {
     'formFields', 'sessionSourcePicker', 'sessionSource', 'spawnerFields',
     'yamlPanel', 'yaml', 'formMode', 'yamlMode', 'spawnerMode', 'createButton',
     'sessionSpawner', 'sessionSpawnerName', 'sessionSpawnerValues', 'dialogError', 'namespace',
-    'sessionSourceStatus', 'sectionSelect', 'sectionCustom',
+    'sessionSourceStatus', 'sectionSelect', 'sectionCustom', 'agoraField', 'agora', 'provider', 'persistentVolume',
   ].map(key => [key, element()]));
   const state = {
     namespace: 'team-a', sourceGeneration: 0, sourceLoading: false,
     creatingSession: false, creationMode: 'form', loadedSource: null,
-    sessionSpawners: [], sessions: [],
+    sessionSpawners: [], sessions: [], options: {}, selectedAgentConfigs: [],
   };
   const calls = {closed: 0, reset: 0, selected: null, optionsLoaded: 0};
   elements.form = {
-    elements: {name: element()},
+    elements: Object.fromEntries(['name', 'model', 'initialBranch', 'initialPrompt', 'storageRequest', 'accessMode', 'storageClassName'].map(key => [key, element()])),
     addEventListener(type, callback) { assert.equal(type, 'submit'); calls.submit = callback; },
     reportValidity() { return elements.spawnerFields.disabled || Boolean(elements.sessionSpawner.value); },
     reset() { calls.reset++; elements.sessionSpawner.value = ''; elements.sessionSpawnerName.value = ''; elements.sessionSpawnerValues.value = ''; },
@@ -47,7 +47,11 @@ function harness() {
   const context = vm.createContext({
     elements, state,
     addOption(select, value, textContent) { select.options.push({value, textContent}); },
-    defaultSessionYAML: () => 'kind: Session',
+    setSourceCredential: noop, setSourceWorkspace: noop, renderSessionAgora: noop,
+    selectedWorkspaceName: () => '', selectedSectionPayload: () => ({}),
+    FormData: class {
+      get(name) { return {name: 'review', namespace: state.namespace, provider: 'codex', credentialType: 'none'}[name]; }
+    },
     errorMessage: error => error.message,
     validateCustomSectionField: noop, updateVolumeClaimFields: noop,
     renderSessionSourceOptions: noop, renderSectionOptions: noop,
@@ -59,10 +63,11 @@ function harness() {
     selectSession: session => { calls.selected = session; },
   });
   vm.runInContext('const configReady = Promise.resolve();', context);
-  vm.runInContext(slice('function setCreationMode(', 'function updateVolumeClaimFields('), context);
+  vm.runInContext(slice('function defaultSessionYAML(', 'function updateVolumeClaimFields('), context);
+  vm.runInContext(slice('function sourceFitsForm(', 'function resetSourceValues('), context);
   vm.runInContext(slice('function updateCreationBusyState(', 'async function loadSessionSource('), context);
   vm.runInContext(slice('async function openDialog()', 'elements.newSessionButton.addEventListener('), context);
-  vm.runInContext(slice("elements.form.addEventListener('submit'", 'function openDisplayNameDialog('), context);
+  vm.runInContext(slice('function formValue(', 'function openDisplayNameDialog('), context);
   return {context, elements, state, calls};
 }
 
@@ -204,6 +209,56 @@ async function testSpawnerOptionsErrorsAndNamespaceChanges() {
   assert.equal(e.dialogError.textContent, '');
 }
 
+async function testAgoraCreation() {
+  for (const [enabled, checked] of [[false, true], [true, false], [true, true]]) {
+    const {context: c, elements: e, calls} = harness();
+    vm.runInContext(slice('async function loadOptions(', 'function resetNamespaceReferences('), c);
+    c.api = async () => ({agoraEnabled: enabled});
+    await c.loadOptions();
+    assert.equal(e.agoraField.hidden, !enabled);
+    e.agora.checked = checked;
+    c.setCreationMode('yaml');
+    if (enabled) assert.ok(e.yaml.value.includes(checked ? '  agora: {}\n' : '  # agora: {}\n'));
+    else assert.doesNotMatch(e.yaml.value, /agora:/);
+    e.yaml.value = 'spec:\n  initialBranch: feature\n';
+    c.setCreationMode('form');
+    c.setCreationMode('yaml');
+    assert.equal(e.yaml.value, 'spec:\n  initialBranch: feature\n');
+    c.setCreationMode('form');
+    let payload;
+    c.api = async (path, options) => {
+      if (path === '/api/options?namespace=team-a') return {agoraEnabled: enabled};
+      assert.equal(path, '/api/sessions');
+      payload = JSON.parse(options.body);
+      return payload;
+    };
+    await calls.submit({preventDefault() {}});
+    assert.equal(calls.closed, 1);
+    assert.deepEqual(payload.agora, enabled && checked ? {} : undefined);
+  }
+}
+
+function testAgoraSource() {
+  const {context: c, elements: e, state} = harness();
+  state.options.agoraEnabled = true;
+  const spec = {worker: {type: 'codex'}, suspend: false, promptSuggestions: false, agora: {}};
+  const source = {name: 'source', namespace: 'team-a', manifest: {spec}, yaml: 'spec:\n  agora: {}\n'};
+  c.populateSessionSource(source);
+  assert.equal(e.formMode.disabled, false);
+  assert.equal(e.agora.checked, true);
+  assert.equal(e.yaml.value, source.yaml);
+  assert.equal(c.sourceFitsForm({spec: {...spec, promptSuggestions: true}}), false);
+  assert.equal(c.sourceFitsForm({spec: {...spec, idlePolicy: {deleteAfterSeconds: 60}}}), false);
+  c.populateSessionSource({...source, manifest: {spec: {worker: spec.worker}}});
+  assert.equal(e.agora.checked, false);
+  state.options.agoraEnabled = false;
+  c.populateSessionSource(source);
+  assert.equal(e.formMode.disabled, true);
+  assert.equal(state.creationMode, 'yaml');
+  assert.equal(e.yaml.value, source.yaml);
+  assert.match(e.sessionSourceStatus.textContent, /Remove spec\.agora/);
+}
+
 async function testCreateSessionFromSpawner(name = '') {
   const {context: c, elements: e, state, calls} = harness();
   c.setCreationMode('spawner');
@@ -264,7 +319,9 @@ async function testCreateSessionErrors() {
 
 testCreationModes();
 testCreationBusyControls();
+testAgoraSource();
 testSpawnerOptions()
+  .then(testAgoraCreation)
   .then(testOpeningDialogRefreshesOptionsAndFocuses)
   .then(testOpeningDialogDoesNotFocusAfterClosing)
   .then(testSpawnerOptionsErrorsAndNamespaceChanges)

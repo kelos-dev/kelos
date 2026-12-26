@@ -333,6 +333,7 @@
             <button class="session-display-name-button" id="session-display-name" type="button" disabled hidden>Rename</button>
           </div>
           <div class="session-meta" id="session-meta">Select an existing conversation or create one.</div>
+          <div class="session-agora" id="session-agora" hidden></div>
           <form class="session-section-control" id="session-section-form" hidden>
             <label for="session-section-choice">Section</label>
             <select id="session-section-choice" aria-label="Section" disabled>
@@ -615,6 +616,15 @@
           <div class="selected-options" id="selected-agent-configs" aria-live="polite"></div>
           <small>Select one at a time. The displayed order is the application order.</small>
         </div>
+          <div class="form-wide form-section" id="agora-field" hidden>
+            <label class="checkbox-field">
+              <input type="checkbox" name="agora" id="agora">
+              <span>
+                <strong>Agora mailbox</strong>
+                <small>Send messages through Agora. Incoming mail can start turns and use provider quota. This choice is fixed at creation.</small>
+              </span>
+            </label>
+          </div>
           <div class="form-wide form-section">
             <label class="checkbox-field">
               <input type="checkbox" name="persistentVolume" id="volume-claim-enabled">

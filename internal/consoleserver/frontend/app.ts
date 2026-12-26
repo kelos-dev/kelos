@@ -79,6 +79,8 @@ interface SessionSummary {
   provider: string;
   model?: string;
   credentialName?: string;
+  agoraEnabled?: boolean;
+  agoraHandle?: string;
   phase?: string;
   active?: boolean;
   waitingForInput?: boolean;
@@ -103,6 +105,7 @@ interface CredentialOption {
 }
 
 interface SessionOptions {
+  agoraEnabled?: boolean;
   credentials: CredentialOption[];
   workspaces: string[];
   agentConfigs: string[];
@@ -209,6 +212,8 @@ interface VolumeClaimTemplate {
 
 interface SessionSpec {
   worker: SessionWorker;
+  agora?: Record<string, never>;
+  promptSuggestions?: boolean;
   suspend?: boolean;
   initialBranch?: string;
   initialPrompt?: string;
@@ -226,14 +231,10 @@ interface SessionSourceDetail {
   yaml: string;
 }
 
-interface SessionCreateRequest {
+interface SessionCreateRequest extends SessionSpec {
   name: string;
   namespace: string;
   section?: string;
-  worker: SessionWorker;
-  initialBranch?: string;
-  initialPrompt?: string;
-  volumeClaimTemplate?: VolumeClaimTemplate;
 }
 
 interface Attachment {
@@ -443,6 +444,7 @@ const elements = requireElements({
   list: document.querySelector('#session-list'),
   title: document.querySelector('#session-title'),
   meta: document.querySelector('#session-meta'),
+  sessionAgora: document.querySelector('#session-agora'),
   displayNameButton: document.querySelector('#session-display-name'),
   displayNameDialog: document.querySelector('#display-name-dialog'),
   displayNameForm: document.querySelector('#display-name-form'),
@@ -630,6 +632,8 @@ const elements = requireElements({
   sessionSpawnerValues: document.querySelector('#session-spawner-values'),
   yamlPanel: document.querySelector('#session-yaml-panel'),
   yaml: document.querySelector('#session-yaml'),
+  agoraField: document.querySelector('#agora-field'),
+  agora: document.querySelector('#agora'),
   persistentVolume: document.querySelector('#volume-claim-enabled'),
   volumeClaimFields: document.querySelector('#volume-claim-fields'),
   createButton: document.querySelector('#create-session'),
@@ -2433,10 +2437,18 @@ function renderResourceDetailSummary() {
   const focusedRelationship = elements.resourceDetailRelationships.contains(document.activeElement)
     ? (document.activeElement as HTMLElement).dataset.relationshipKey : undefined;
   elements.resourceDetailSummary.replaceChildren();
-  for (const [label, value] of [
+  const fields = [
     ['Kind', collection.kind], ['Namespace', item.namespace], ['Name', item.name],
     ['Status', resourceStatus(item)], ['Created', item.createdAt ? new Date(item.createdAt).toLocaleString() : '—'],
-  ]) {
+  ];
+  if (collection.resource === 'sessions') {
+    const session = state.sessions.find(s => s.namespace === item.namespace && s.name === item.name);
+    if (session && (state.options.agoraEnabled || session.agoraEnabled)) {
+      fields.push(['Agora', session.agoraEnabled ? 'On' : 'Off']);
+      if (session.agoraHandle) fields.push(['Agora handle', session.agoraHandle]);
+    }
+  }
+  for (const [label, value] of fields) {
     const term = document.createElement('dt');
     term.textContent = label;
     const description = document.createElement('dd');
@@ -4442,12 +4454,13 @@ function refreshNamespaces(): Promise<void> {
 }
 
 function defaultSessionYAML() {
+  const agora = state.options.agoraEnabled ? `\n  ${elements.agora.checked ? '' : '# '}agora: {}` : '';
   return `apiVersion: kelos.dev/v1alpha2
 kind: Session
 metadata:
   name: my-session
   namespace: ${state.namespace}
-spec:
+spec:${agora}
   worker:
     type: claude-code
     credentials:
@@ -4524,6 +4537,9 @@ async function loadOptions() {
   }
   if (generation !== state.namespaceGeneration) return;
   state.options = options;
+  elements.agoraField.hidden = !options.agoraEnabled;
+  if (!options.agoraEnabled) elements.agora.checked = false;
+  renderSessionAgora();
   renderSessionSourceOptions();
   renderCredentialOptions();
   renderWorkspaceOptions();
@@ -4531,6 +4547,8 @@ async function loadOptions() {
 }
 
 function resetNamespaceReferences() {
+  elements.agoraField.hidden = true;
+  elements.agora.checked = false;
   state.sessionSpawners = [];
   renderSessionSpawnerOptions();
   state.selectedAgentConfigs = [];
@@ -4769,8 +4787,10 @@ function setSourceWorkspace(workspaceRef?: {name: string}) {
 }
 
 function sourceFitsForm(manifest: SessionManifest) {
-  const allowedSpecFields = new Set<string>(['worker', 'suspend', 'initialBranch', 'initialPrompt', 'volumeClaimTemplate']);
+  const allowedSpecFields = new Set<string>(['worker', 'agora', 'promptSuggestions', 'suspend', 'initialBranch', 'initialPrompt', 'volumeClaimTemplate']);
   if (Object.keys(manifest.spec).some(key => !allowedSpecFields.has(key))) return false;
+  if (manifest.spec.agora && !state.options.agoraEnabled) return false;
+  if (manifest.spec.promptSuggestions) return false;
   if (manifest.spec.suspend === true) return false;
   const worker = manifest.spec.worker;
   const allowedWorkerFields = new Set<string>(['type', 'credentials', 'model', 'workspaceRef', 'agentConfigRefs']);
@@ -4815,6 +4835,7 @@ function populateSessionSource(detail: SessionSourceDetail) {
   elements.form.elements.model.value = worker.model || '';
   elements.form.elements.initialBranch.value = manifest.spec.initialBranch || '';
   elements.form.elements.initialPrompt.value = manifest.spec.initialPrompt || '';
+  elements.agora.checked = Boolean(manifest.spec.agora && state.options.agoraEnabled);
   setSourceCredential(worker.credentials);
   setSourceWorkspace(worker.workspaceRef);
   state.selectedAgentConfigs = (worker.agentConfigRefs || []).map(reference => reference.name);
@@ -4832,7 +4853,9 @@ function populateSessionSource(detail: SessionSourceDetail) {
   elements.sessionSourceStatus.textContent =
     `Loaded reusable settings from Session ${detail.namespace}/${detail.name}. Enter a name for the new Session.` +
     describeSourceReferences(manifest) +
-    (formCompatible ? '' : ' YAML mode is required to preserve settings that the form cannot represent.');
+    (manifest.spec.agora && !state.options.agoraEnabled
+      ? ' Agora is unavailable. Remove spec.agora from the YAML to create a Session without a mailbox.'
+      : formCompatible ? '' : ' YAML mode is required to preserve settings that the form cannot represent.');
   elements.sessionSourceStatus.hidden = false;
   state.loadedSource = {name: detail.name, namespace: detail.namespace, formCompatible};
   elements.formMode.disabled = !formCompatible;
@@ -5056,6 +5079,7 @@ function createWelcome() {
 
 function renderHeader() {
   renderSubsessionForm();
+  renderSessionAgora();
   const session = state.selected;
   const child = Boolean(selectedSubsession());
   refreshSessionProgress();
@@ -5121,6 +5145,20 @@ function renderHeader() {
     setComposer(!session.phase || session.phase === 'Pending');
   }
   renderRuntimeStatus();
+}
+
+function renderSessionAgora() {
+  const session = state.selected;
+  const field = elements.sessionAgora;
+  field.hidden = !session || Boolean(selectedSubsession()) || (!session.agoraEnabled && !state.options.agoraEnabled);
+  field.textContent = '';
+  if (!session || field.hidden) return;
+  field.textContent = session.agoraEnabled ? 'Agora on' : 'Agora off';
+  if (session.agoraHandle) {
+    const handle = document.createElement('code');
+    handle.textContent = session.agoraHandle;
+    field.append(' ', handle);
+  }
 }
 
 function setConnection(status: string, label: string) {
@@ -8176,6 +8214,7 @@ elements.form.addEventListener('submit', async event => {
         worker,
       };
       Object.assign(payload, selectedSectionPayload(elements.sectionSelect, elements.sectionCustom));
+      if (state.options.agoraEnabled && elements.agora.checked) payload.agora = {};
       const initialBranch = formValue(values, 'initialBranch').trim();
       if (initialBranch) payload.initialBranch = initialBranch;
       const initialPrompt = formValue(values, 'initialPrompt');

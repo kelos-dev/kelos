@@ -867,7 +867,7 @@ func TestSessionSourceJavaScriptPreservesSelectedSource(t *testing.T) {
 		"explicit StorageClass tracking":          "state.sourceStorageClassNamePresent = Boolean(claim && 'storageClassName' in claim);",
 		"explicit empty StorageClass copy":        "if (storageClassName || state.sourceStorageClassNamePresent) {\n                        payload.volumeClaimTemplate.storageClassName = storageClassName;\n                    }",
 		"advanced reference warning":              "in YAML for additional namespace-scoped references.",
-		"unsupported spec field YAML requirement": "const allowedSpecFields = new Set(['worker', 'suspend', 'initialBranch', 'initialPrompt', 'volumeClaimTemplate']);\n        if (Object.keys(manifest.spec).some(key => !allowedSpecFields.has(key)))\n            return false;",
+		"unsupported spec field YAML requirement": "if (Object.keys(manifest.spec).some(key => !allowedSpecFields.has(key)))\n            return false;",
 		"suspended source YAML requirement":       "if (manifest.spec.suspend === true)\n            return false;",
 		"source initial branch population":        "elements.form.elements.initialBranch.value = manifest.spec.initialBranch || '';",
 		"source initial prompt population":        "elements.form.elements.initialPrompt.value = manifest.spec.initialPrompt || '';",
@@ -1357,6 +1357,66 @@ func TestApplicationSessionHeaderBehavior(t *testing.T) {
 	command := exec.Command(node, "testdata/session_header_test.js")
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("Session header behavior tests failed: %v\n%s", err, output)
+	}
+}
+
+func TestSessionAgoraCreation(t *testing.T) {
+	for _, test := range []struct {
+		name, path, body string
+		status           int
+	}{
+		{"form", "/api/sessions", `{"name":"review","namespace":"team-a","agora":{},"worker":{"type":"codex","credentials":{"type":"none"}}}`, http.StatusCreated},
+		{"YAML", "/api/sessions/apply?namespace=team-a", `apiVersion: kelos.dev/v1alpha2
+kind: Session
+metadata:
+  name: review
+spec:
+  agora: {}
+  worker:
+    type: codex
+    credentials:
+      type: none
+`, http.StatusOK},
+		{"spawner", "/api/resources/sessionspawners/team-a/webhook/run", `{"name":"review"}`, http.StatusCreated},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := testServer(t)
+			if test.name == "spawner" {
+				spawner := consoleTestSessionSpawner()
+				spawner.Spec.SessionTemplate.Agora = &kelos.SessionAgora{}
+				if err := server.client.Create(t.Context(), spawner); err != nil {
+					t.Fatal(err)
+				}
+			}
+			submit := func() *httptest.ResponseRecorder {
+				request := httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(test.body))
+				request.Header.Set("Authorization", "Bearer secret-token")
+				response := httptest.NewRecorder()
+				server.ServeHTTP(response, request)
+				return response
+			}
+			response := submit()
+			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "Agora is not enabled") {
+				t.Fatalf("disabled status = %d body = %s", response.Code, response.Body.String())
+			}
+			key := client.ObjectKey{Namespace: "team-a", Name: "review"}
+			var session kelos.Session
+			if err := server.client.Get(t.Context(), key, &session); !apierrors.IsNotFound(err) {
+				t.Fatalf("expected no Session while disabled, got %v", err)
+			}
+			server.agoraEnabled = true
+			response = submit()
+			if response.Code != test.status {
+				t.Fatalf("enabled status = %d body = %s", response.Code, response.Body.String())
+			}
+			var created sessionSummary
+			if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil || !created.AgoraEnabled || created.AgoraHandle != "" {
+				t.Fatalf("created Session = %s, error = %v", response.Body.String(), err)
+			}
+			if err := server.client.Get(t.Context(), key, &session); err != nil || session.Spec.Agora == nil {
+				t.Fatalf("stored Session agora = %v, error = %v", session.Spec.Agora, err)
+			}
+		})
 	}
 }
 
@@ -2922,6 +2982,9 @@ func TestSessionOptionsAPI(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &options); err != nil {
 		t.Fatal(err)
 	}
+	if options.AgoraEnabled {
+		t.Error("Agora is enabled by default")
+	}
 	wantCredentials := []credentialOption{
 		{Name: "claude-credentials", Type: kelos.CredentialTypeAPIKey, Provider: "claude-code"},
 		{Name: "codex-credentials", Type: kelos.CredentialTypeOAuth, Provider: "codex"},
@@ -2944,6 +3007,7 @@ func TestSessionOptionsAPI(t *testing.T) {
 		t.Errorf("Session options = %q, want %q", got, "claude,codex,codex-duplicate,none")
 	}
 
+	server.agoraEnabled = true
 	request = httptest.NewRequest(http.MethodGet, "/api/options?namespace=team-a", nil)
 	request.Header.Set("Authorization", "Bearer secret-token")
 	response = httptest.NewRecorder()
@@ -2953,6 +3017,9 @@ func TestSessionOptionsAPI(t *testing.T) {
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &options); err != nil {
 		t.Fatal(err)
+	}
+	if !options.AgoraEnabled {
+		t.Error("Agora is missing from options when enabled")
 	}
 	if len(options.Credentials) != 1 || options.Credentials[0].Name != "other-credentials" {
 		t.Errorf("team-a credential options = %#v", options.Credentials)
@@ -2979,6 +3046,7 @@ func TestSessionSourceAPIReturnsReusableSpec(t *testing.T) {
 			Annotations: map[string]string{"owner": "platform"},
 		},
 		Spec: kelos.SessionSpec{
+			Agora:         &kelos.SessionAgora{},
 			InitialBranch: "feature/codex-review",
 			InitialPrompt: "Investigate the issue interactively",
 			IdlePolicy: &kelos.SessionIdlePolicy{
@@ -3008,7 +3076,10 @@ func TestSessionSourceAPIReturnsReusableSpec(t *testing.T) {
 				}},
 			},
 		},
-		Status: kelos.SessionStatus{Phase: kelos.SessionPhaseReady, PodName: "codex-review-0"},
+		Status: kelos.SessionStatus{Phase: kelos.SessionPhaseReady, PodName: "codex-review-0", AgoraHandle: "agent-example"},
+	}
+	if summary := summarize(source); !summary.AgoraEnabled || summary.AgoraHandle != "agent-example" {
+		t.Fatalf("Session summary = %#v", summary)
 	}
 	if err := server.client.Create(t.Context(), source); err != nil {
 		t.Fatal(err)
@@ -3029,6 +3100,9 @@ func TestSessionSourceAPIReturnsReusableSpec(t *testing.T) {
 		t.Fatalf("source Session identity = %s/%s", detail.Namespace, detail.Name)
 	}
 	manifest := detail.Manifest
+	if manifest.Spec.Agora == nil {
+		t.Error("Session source lost the Agora opt-in")
+	}
 	if manifest.Metadata.Name != "" || manifest.Metadata.Namespace != "team-a" {
 		t.Fatalf("Session manifest identity = %s/%s", manifest.Metadata.Namespace, manifest.Metadata.Name)
 	}
@@ -3065,6 +3139,7 @@ func TestSessionSourceAPIReturnsReusableSpec(t *testing.T) {
 		"apiVersion: kelos.dev/v1alpha2",
 		"kind: Session",
 		`name: ""`,
+		"agora: {}",
 		"namespace: team-a",
 		"name: codex-credentials",
 		"effort: high",
@@ -3080,7 +3155,7 @@ func TestSessionSourceAPIReturnsReusableSpec(t *testing.T) {
 			t.Errorf("generated Session YAML does not contain %q:\n%s", expected, detail.YAML)
 		}
 	}
-	for _, unexpected := range []string{"codex-review-0", "purpose: review", "owner: platform", "status:"} {
+	for _, unexpected := range []string{"codex-review-0", "agent-example", "purpose: review", "owner: platform", "status:"} {
 		if strings.Contains(detail.YAML, unexpected) {
 			t.Errorf("generated Session YAML contains source runtime data %q:\n%s", unexpected, detail.YAML)
 		}

@@ -8,30 +8,37 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	markerStart    = "---KELOS_OUTPUTS_START---"
-	markerEnd      = "---KELOS_OUTPUTS_END---"
-	commandTimeout = 30 * time.Second
+	markerStart               = "---KELOS_OUTPUTS_START---"
+	markerEnd                 = "---KELOS_OUTPUTS_END---"
+	detectDegenerateOutputEnv = "KELOS_CLAUDE_CODE_DETECT_DEGENERATE_OUTPUT"
+	commandTimeout            = 30 * time.Second
 )
 
-// Run streams the agent's JSON output from stdin to stdout, accumulating
-// per-agent token usage in memory, then emits deterministic outputs
-// (branch, commit, PRs, token usage, and a degenerate marker when Claude
-// Code returned an unusable final message) between markers on stdout. It is
-// intended to be the right-hand side of a pipe from the agent process so
-// that no on-disk copy of the stream is required. It returns non-zero when
-// the stream cannot be processed or Claude Code reports a permission mode
-// mismatch at startup or an incomplete result.
+// Run forwards the agent's JSON stream to stdout and appends captured Task
+// outputs between markers. It returns non-zero on stream errors, a Claude Code
+// startup permission mode mismatch, an unsuccessful Claude Code result, or a
+// failed opt-in short-response check.
 func Run() int {
-	return run(os.Getenv("KELOS_AGENT_TYPE"), os.Stdin, os.Stdout, os.Stderr, realRunner{})
+	return run(os.Getenv("KELOS_AGENT_TYPE"), os.Getenv(detectDegenerateOutputEnv), os.Stdin, os.Stdout, os.Stderr, realRunner{})
 }
 
-func run(agentType string, input io.Reader, stdout, stderr io.Writer, commandRunner runner) int {
-	usage, err := StreamUsage(agentType, input, stdout)
+func run(agentType, detectDegenerateOutputValue string, input io.Reader, stdout, stderr io.Writer, commandRunner runner) int {
+	var detectDegenerateOutput bool
+	if agentType == "claude-code" && detectDegenerateOutputValue != "" {
+		var err error
+		detectDegenerateOutput, err = strconv.ParseBool(detectDegenerateOutputValue)
+		if err != nil {
+			fmt.Fprintf(stderr, "kelos-capture: %s must be a boolean\n", detectDegenerateOutputEnv)
+			return 1
+		}
+	}
+	usage, err := StreamUsage(agentType, detectDegenerateOutput, input, stdout)
 	exitCode := 0
 	if err != nil {
 		fmt.Fprintf(stderr, "kelos-capture: %v\n", err)

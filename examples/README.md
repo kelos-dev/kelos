@@ -30,6 +30,7 @@ Ready-to-use patterns and YAML manifests for orchestrating AI agents with Kelos.
 | [17-taskspawner-ci-remediation](17-taskspawner-ci-remediation/) | Auto-fix failing CI checks via `check_run` webhooks, filtered by conclusion and check name |
 | [18-webhookgateway](18-webhookgateway/) | Authenticate and route webhook deliveries through named gateways, including multiple GitHub instances |
 | [19-agora-mcp](19-agora-mcp/) | Let each Session register and reuse its own Agora mailbox over stdio MCP |
+| [20-agora-session](20-agora-session/) | Provision a native Session mailbox with Agora tools and incoming delivery |
 
 ## Additional Guides
 

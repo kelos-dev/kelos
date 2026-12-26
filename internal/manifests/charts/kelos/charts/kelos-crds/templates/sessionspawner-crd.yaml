@@ -105,6 +105,14 @@ spec:
                   The initialPrompt and initialBranch fields are Go text/templates rendered
                   with the matching GitHub webhook context.
                 properties:
+                  agora:
+                    description: |-
+                      Agora adds messaging tools and instructions. Incoming mail from other
+                      Agora users can start turns in the main conversation while the Pod runs.
+                      Startup requires controller provisioning and deletion waits for retirement.
+                      Set to an empty object ({}) to enable. Omitted or null disables it.
+                      Immutable on Sessions.
+                    type: object
                   idlePolicy:
                     description: |-
                       IdlePolicy configures automatic lifecycle actions taken after a Session has

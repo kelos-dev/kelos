@@ -21,6 +21,7 @@ func TestBuildRendersSessionTemplateAndOwnership(t *testing.T) {
 	}
 	template := &kelos.SessionTemplate{
 		SessionSpec: kelos.SessionSpec{
+			Agora: &kelos.SessionAgora{},
 			Worker: kelos.WorkerSpec{
 				Type: "codex",
 				Credentials: &kelos.Credentials{
@@ -49,6 +50,9 @@ func TestBuildRendersSessionTemplateAndOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if session.Spec.Agora == nil {
+		t.Fatal("spawned Session did not inherit Agora")
+	}
 	if session.Spec.InitialBranch != "kelos-task-1520" {
 		t.Fatalf("initialBranch = %q, want %q", session.Spec.InitialBranch, "kelos-task-1520")
 	}

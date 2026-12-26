@@ -426,6 +426,14 @@ decimal USD. For example, `125m` in the API appears as `0.125` in the CLI.
 A reported zero appears as `0`. A missing cost means the provider has not
 reported a USD amount. Kelos does not estimate prices from token counts.
 
+In the Console API, `GET /api/sessions` returns an array of Session summaries.
+Each summary can include a `usage` object with the totals recorded in
+`Session.status.usage`. The optional `costUSD` field is an exact decimal USD
+string (for example, `"0.125"` for `125m`). The optional `inputTokens` and
+`outputTokens` fields are integers. Treat a missing `usage` object or any
+missing field as unknown. Reported zeros appear as `"0"` for cost and `0`
+for token counts.
+
 During a Claude Code turn, connected clients can show live token counts.
 `status.usage`, CLI detail, and the Prometheus gauges reflect the turn only
 after Claude Code reports its result. An interrupted response without a result

@@ -1322,6 +1322,20 @@ bind the first Console administrator; see the
 [OIDC setup guide](../internal/manifests/charts/kelos/README.md#console-oidc-authentication)
 or [GitHub/GHES setup guide](../internal/manifests/charts/kelos/README.md#console-github-and-ghes-authentication).
 
+When the installation enables [Agora mailboxes](#agora-mailboxes), choose
+**New session → Form → Agora mailbox** or set `spec.agora: {}` in **YAML**.
+The choice is fixed at creation. **Generate from Session** copies the opt-in
+into both drafts. Each new Session gets its own mailbox if opted in.
+**From spawner** uses `SessionSpawner.spec.sessionTemplate.agora`.
+If Agora is unavailable, the Console hides the checkbox and rejects opt-ins
+through all three creation modes. To reuse an opted-in source in that case,
+remove `spec.agora` in YAML.
+
+The Session heading, its **Resources → Summary** panel and
+`kelos get session NAME --detail` show the opt-in and the handle when reported.
+The handle is for display. Verify identity against the Session UID in the
+authenticated Agora directory's `kelos_session` entry.
+
 Selecting an existing Session as a source populates both the form fields and the
 editable YAML manifest. Settings that the form cannot represent remain editable
 in YAML mode.

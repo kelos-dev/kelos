@@ -434,6 +434,10 @@ func printSessionDetail(w io.Writer, session *kelos.Session) {
 	printField(w, "Namespace", session.Namespace)
 	printField(w, "Type", session.Spec.Worker.Type)
 	printField(w, "Phase", string(session.Status.Phase))
+	printField(w, "Agora Enabled", fmt.Sprint(session.Spec.Agora != nil))
+	if session.Status.AgoraHandle != "" {
+		printField(w, "Agora Handle", session.Status.AgoraHandle)
+	}
 	if condition := apiMeta.FindStatusCondition(session.Status.Conditions, kelos.SessionConditionActive); condition != nil {
 		printField(w, "Active", string(condition.Status))
 	}

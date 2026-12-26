@@ -35,6 +35,36 @@ func TestPrintSessionDetailIncludesActivity(t *testing.T) {
 	}
 }
 
+func TestPrintSessionDetailAgora(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		agora  *kelos.SessionAgora
+		handle string
+		want   string
+	}{
+		{"off", nil, "", "false"},
+		{"opted in", &kelos.SessionAgora{}, "", "true"},
+		{"provisioned", &kelos.SessionAgora{}, "agent-example", "true"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var output bytes.Buffer
+			printSessionDetail(&output, &kelos.Session{
+				Spec:   kelos.SessionSpec{Agora: test.agora},
+				Status: kelos.SessionStatus{AgoraHandle: test.handle},
+			})
+			if !regexp.MustCompile(`(?m)^Agora Enabled:\s+` + test.want + `$`).Match(output.Bytes()) {
+				t.Fatalf("wrong Agora setting:\n%s", output.String())
+			}
+			if test.handle == "" && strings.Contains(output.String(), "Agora Handle:") {
+				t.Fatalf("unexpected handle:\n%s", output.String())
+			}
+			if test.handle != "" && !regexp.MustCompile(`(?m)^Agora Handle:\s+agent-example$`).Match(output.Bytes()) {
+				t.Fatalf("missing handle:\n%s", output.String())
+			}
+		})
+	}
+}
+
 func TestPrintSessionDetailUsage(t *testing.T) {
 	session := &kelos.Session{Status: kelos.SessionStatus{Usage: &kelos.TaskUsage{
 		InputTokens: ptr.To[int64](125), OutputTokens: ptr.To[int64](14),

@@ -254,6 +254,7 @@ function resetHarness() {
     changesTab: new TestNode('button'),
     title: new TestNode('h1'),
     meta: new TestNode('div'),
+    sessionAgora: new TestNode('div'),
     connection: new TestNode('div'),
     welcome: null,
   };
@@ -263,6 +264,7 @@ function resetHarness() {
   elements.connection.append(new TestNode('span'), new TestNode('span'));
   global.state = {
     sessions: [],
+    options: {},
     selected: null,
     currentView: null,
     sessionViews: new Map(),

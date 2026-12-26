@@ -98,6 +98,9 @@ func (s *Server) runSessionSpawner(writer http.ResponseWriter, request *http.Req
 		writeError(writer, http.StatusBadRequest, fmt.Sprintf("running SessionSpawner %q: %v", name, err))
 		return
 	}
+	if !s.allowSessionAgora(writer, session) {
+		return
+	}
 	session.Annotations["kelos.dev/trigger-type"] = "manual"
 	session.Annotations["kelos.dev/trigger-time"] = now
 	if err := s.client.Create(request.Context(), session); err != nil {

@@ -55,6 +55,7 @@ const (
 	sessionWorkloadNameMaxLength   = 52
 	idleResumeAcknowledgementGrace = 5 * time.Second
 	idleResumeRequestTimeout       = 10 * time.Minute
+	idleResumeDrainTimeout         = time.Minute
 )
 
 // SessionReconciler reconciles a Session object.
@@ -208,9 +209,9 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 			protectionEndsAt = requestedAt.Add(idleResumeRequestTimeout)
 			if !time.Now().Before(protectionEndsAt) {
 				if statefulSetMissing {
-					return r.expireSessionIdleResumeRequest(ctx, &session, nil)
+					return r.expireSessionIdleResumeRequest(ctx, &session, nil, protectionEndsAt)
 				}
-				return r.expireSessionIdleResumeRequest(ctx, &session, &statefulSet)
+				return r.expireSessionIdleResumeRequest(ctx, &session, &statefulSet, protectionEndsAt)
 			}
 		}
 		defer func() {
@@ -254,21 +255,22 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		// reapIdleSession handles any status change since the fetch above.
 		if expired, _ := sessionIdleExpired(&session); expired {
 			if idleSuspended {
-				return r.reapIdleSession(ctx, &session)
+				return r.reapSuspendedSession(ctx, &session, nil)
 			}
 			return r.reapMissingWorkloadIdleSession(ctx, &session, workloadName)
 		}
-		// Drop any idle-drain request before re-creating a runtime that must accept
-		// turns while the controller re-evaluates its activity.
-		if err := r.clearSessionIdleDrainRequest(ctx, &session); err != nil {
-			return ctrl.Result{}, err
+		// Only a runtime being started should resume accepting turns.
+		if !idleSuspended {
+			if err := r.clearSessionIdleDrainRequest(ctx, &session); err != nil {
+				return ctrl.Result{}, err
+			}
 		}
 		return r.createSessionStatefulSet(ctx, &session)
 	}
 	if statefulSet.DeletionTimestamp != nil {
 		if idleSuspended {
 			if expired, _ := sessionIdleExpired(&session); expired {
-				return r.reapIdleSession(ctx, &session)
+				return r.reapSuspendedSession(ctx, &session, &statefulSet)
 			}
 			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 		}
@@ -285,7 +287,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 	}
 	if idleSuspended {
 		if expired, _ := sessionIdleExpired(&session); expired {
-			return r.reapIdleSession(ctx, &session)
+			return r.reapSuspendedSession(ctx, &session, &statefulSet)
 		}
 	}
 	runtimeStopped := statefulSet.Spec.Replicas != nil && *statefulSet.Spec.Replicas == 0
@@ -359,7 +361,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		if idleSuspended {
 			deleteExpired, deleteRemaining := sessionIdleExpired(&session)
 			if deleteExpired {
-				return r.reapIdleSession(ctx, &session)
+				return r.reapSuspendedSession(ctx, &session, &statefulSet)
 			}
 			err := r.updateSessionStatus(ctx, &session, nil, kelos.SessionPhaseSuspended, "Session runtime is suspended after exceeding its idle policy", sessionsuspend.IdlePolicyReason)
 			if err != nil {
@@ -446,33 +448,80 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 	return result, nil
 }
 
+// sessionPodToDrain finds a Pod whose runtime may still have work in flight.
+func (r *SessionReconciler) sessionPodToDrain(ctx context.Context, session *kelos.Session, statefulSet *appsv1.StatefulSet) (*corev1.Pod, error) {
+	var pod corev1.Pod
+	err := r.Get(ctx, client.ObjectKey{Namespace: session.Namespace, Name: sessionWorkloadName(session) + "-0"}, &pod)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting Pod before idle drain for Session %q: %w", session.Name, err)
+	}
+	if (statefulSet == nil || !metav1.IsControlledBy(&pod, statefulSet)) && pod.Annotations[sessionNameAnnotation] != session.Name {
+		return nil, nil
+	}
+	if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodRunning || pod.Status.Phase == corev1.PodUnknown {
+		return &pod, nil
+	}
+	return nil, nil
+}
+
 func (r *SessionReconciler) expireSessionIdleResumeRequest(
 	ctx context.Context,
 	session *kelos.Session,
 	statefulSet *appsv1.StatefulSet,
+	expiredAt time.Time,
 ) (ctrl.Result, error) {
-	var pod corev1.Pod
-	err := r.Get(ctx, client.ObjectKey{Namespace: session.Namespace, Name: sessionWorkloadName(session) + "-0"}, &pod)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return ctrl.Result{}, fmt.Errorf("getting Session Pod before expiring resume request for Session %q: %w", session.Name, err)
+	pod, err := r.sessionPodToDrain(ctx, session, statefulSet)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-	podIsOurs := err == nil && (statefulSet != nil || pod.Annotations[sessionNameAnnotation] == session.Name)
-	if podIsOurs {
-		if pod.DeletionTimestamp != nil {
-			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
-		}
-		if pod.Status.Phase == corev1.PodRunning || pod.Status.Phase == corev1.PodUnknown {
-			drained, err := r.ensureSessionIdleDrained(
+	timedOut := false
+	if pod != nil {
+		active := pod.DeletionTimestamp == nil && session.Status.PodUID == pod.UID &&
+			apiMeta.IsStatusConditionTrue(session.Status.Conditions, kelos.SessionConditionActive)
+		var request sessionupdate.Request
+		var phase sessionupdate.Phase
+		if !active {
+			request, phase, err = r.reconcileSessionIdleDrain(
 				ctx,
 				session,
-				&pod,
+				pod,
 				"Waiting for Session Pod %s to drain after its idle resume request expired",
 			)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
-			if !drained {
-				return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		}
+		// A runtime can still be finishing work or publishing its status
+		// even when the controller has not observed Active=True.
+		if active || (pod.DeletionTimestamp == nil && phase == sessionupdate.PhaseDraining) {
+			if err := r.clearSessionIdleResumeRequest(ctx, session); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{Requeue: true}, nil
+		}
+		if phase != sessionupdate.PhaseDrained {
+			// A Pod already terminating at expiry has no drain request.
+			start := request.RequestedAt
+			if start.IsZero() {
+				start = expiredAt
+			}
+			deadline := start.Add(idleResumeDrainTimeout)
+			if remaining := time.Until(deadline); remaining > 0 {
+				return ctrl.Result{RequeueAfter: min(2*time.Second, remaining)}, nil
+			}
+			timedOut = true
+			// An undrained Pod may have unpublished activity in its journal.
+			// Persist a full recovery period before clearing the resume request.
+			// Compare at status timestamp precision so retries keep the same deadline.
+			if last := session.Status.LastActivityTime; last == nil || last.Time.Before(deadline.Truncate(time.Second)) {
+				now := metav1.Now()
+				session.Status.LastActivityTime = &now
+				if err := r.Status().Update(ctx, session); err != nil {
+					return ctrl.Result{}, fmt.Errorf("starting idle period after drain timeout for Session %q: %w", session.Name, err)
+				}
 			}
 		}
 	}
@@ -488,8 +537,24 @@ func (r *SessionReconciler) expireSessionIdleResumeRequest(
 			return ctrl.Result{}, err
 		}
 	}
+	if timedOut && r.Recorder != nil {
+		r.Recorder.Eventf(session, corev1.EventTypeWarning, "SessionIdleResumeDrainTimeout", "Suspended Session after timing out waiting for Pod %s to drain or terminate", pod.Name)
+	}
 	log.FromContext(ctx).Info("Expired idle Session resume request", "session", session.Name)
 	return ctrl.Result{Requeue: true}, nil
+}
+
+// Resume expiry can suspend a Session before its Pod has finished draining.
+// Confirm the runtime is safe to reap before deleting the Session and its workspace.
+func (r *SessionReconciler) reapSuspendedSession(ctx context.Context, session *kelos.Session, statefulSet *appsv1.StatefulSet) (ctrl.Result, error) {
+	pod, err := r.sessionPodToDrain(ctx, session, statefulSet)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if pod == nil {
+		return r.reapIdleSession(ctx, session)
+	}
+	return r.reconcileIdleReap(ctx, session, pod)
 }
 
 // reapMissingWorkloadIdleSession reaps an idle Session whose StatefulSet has
@@ -549,7 +614,7 @@ func (r *SessionReconciler) reapMissingWorkloadIdleSession(ctx context.Context, 
 // lost. It sets an idle-drain request and waits for the runtime to acknowledge
 // that no turn is in flight and it is no longer accepting turns, then deletes.
 func (r *SessionReconciler) reconcileIdleReap(ctx context.Context, session *kelos.Session, pod *corev1.Pod) (ctrl.Result, error) {
-	drained, err := r.ensureSessionIdleDrained(
+	_, phase, err := r.reconcileSessionIdleDrain(
 		ctx,
 		session,
 		pod,
@@ -558,7 +623,7 @@ func (r *SessionReconciler) reconcileIdleReap(ctx context.Context, session *kelo
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if !drained {
+	if phase != sessionupdate.PhaseDrained {
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 	}
 	return r.reapIdleSession(ctx, session)
@@ -570,7 +635,7 @@ func (r *SessionReconciler) reconcileIdleSuspend(
 	statefulSet *appsv1.StatefulSet,
 	pod *corev1.Pod,
 ) (ctrl.Result, error) {
-	drained, err := r.ensureSessionIdleDrained(
+	_, phase, err := r.reconcileSessionIdleDrain(
 		ctx,
 		session,
 		pod,
@@ -579,7 +644,7 @@ func (r *SessionReconciler) reconcileIdleSuspend(
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if !drained {
+	if phase != sessionupdate.PhaseDrained {
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 	}
 	if err := r.updateSessionStatus(
@@ -602,35 +667,39 @@ func (r *SessionReconciler) reconcileIdleSuspend(
 	return ctrl.Result{Requeue: true}, nil
 }
 
-func (r *SessionReconciler) ensureSessionIdleDrained(
+// reconcileSessionIdleDrain returns the current Pod's request and matching
+// report phase. An empty phase means the runtime has not acknowledged the request.
+func (r *SessionReconciler) reconcileSessionIdleDrain(
 	ctx context.Context,
 	session *kelos.Session,
 	pod *corev1.Pod,
 	eventMessage string,
-) (bool, error) {
-	if pod.UID == "" {
-		return false, nil
-	}
+) (sessionupdate.Request, sessionupdate.Phase, error) {
 	request, installed := installedSessionIdleDrainRequest(session, pod)
-	if !installed {
-		request = newSessionIdleDrainRequest(pod)
-		encoded, err := sessionupdate.Encode(request)
-		if err != nil {
-			return false, err
-		}
-		if err := r.setSessionIdleDrainRequest(ctx, session, encoded); err != nil {
-			return false, err
-		}
-		if r.Recorder != nil {
-			r.Recorder.Eventf(session, corev1.EventTypeNormal, "SessionIdleDraining", eventMessage, pod.Name)
-		}
-		return false, nil
+	if installed {
+		phase, err := sessionIdleDrainPhase(session, request)
+		return request, phase, err
 	}
-	drained, err := sessionIdleDrainComplete(session, request, pod)
+	if pod.DeletionTimestamp != nil || pod.UID == "" {
+		return sessionupdate.Request{}, "", nil
+	}
+
+	request = newSessionIdleDrainRequest(pod)
+	if sessionsuspend.ResumeRequested(session) {
+		// A delayed reconcile must still give the runtime time to respond.
+		request.RequestedAt = time.Now().UTC()
+	}
+	encoded, err := sessionupdate.Encode(request)
 	if err != nil {
-		return false, err
+		return request, "", err
 	}
-	return drained, nil
+	if err := r.setSessionIdleDrainRequest(ctx, session, encoded); err != nil {
+		return request, "", err
+	}
+	if r.Recorder != nil {
+		r.Recorder.Eventf(session, corev1.EventTypeNormal, "SessionIdleDraining", eventMessage, pod.Name)
+	}
+	return request, "", nil
 }
 
 func (r *SessionReconciler) setSessionIdleDrainRequest(ctx context.Context, session *kelos.Session, value string) error {
@@ -643,7 +712,7 @@ func (r *SessionReconciler) setSessionIdleDrainRequest(ctx context.Context, sess
 	// acknowledgement cannot satisfy this newly installed request before the
 	// runtime has observed it and stopped accepting turns.
 	delete(session.Annotations, sessionupdate.IdleDrainReportAnnotation)
-	if err := r.Patch(ctx, session, client.MergeFrom(original)); err != nil {
+	if err := r.Patch(ctx, session, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("requesting idle drain for Session %q: %w", session.Name, err)
 	}
 	return nil
@@ -666,18 +735,19 @@ func (r *SessionReconciler) clearSessionIdleDrainRequest(ctx context.Context, se
 	return nil
 }
 
-// sessionIdleDrainComplete reports whether the runtime has acknowledged the
-// idle-drain request for the current Pod with a Drained phase.
-func sessionIdleDrainComplete(session *kelos.Session, request sessionupdate.Request, pod *corev1.Pod) (bool, error) {
+func sessionIdleDrainPhase(session *kelos.Session, request sessionupdate.Request) (sessionupdate.Phase, error) {
 	value := session.Annotations[sessionupdate.IdleDrainReportAnnotation]
 	if value == "" {
-		return false, nil
+		return "", nil
 	}
 	report, err := sessionupdate.DecodeReport(value)
 	if err != nil {
-		return false, fmt.Errorf("reading idle drain report for Session %q: %w", session.Name, err)
+		return "", fmt.Errorf("reading idle drain report for Session %q: %w", session.Name, err)
 	}
-	return report.RequestID == request.ID && report.PodUID == pod.UID && report.Phase == sessionupdate.PhaseDrained, nil
+	if report.RequestID != request.ID || report.PodUID != request.PodUID {
+		return "", nil
+	}
+	return report.Phase, nil
 }
 
 // reapIdleSession deletes a Session that has exceeded its idle delete policy.

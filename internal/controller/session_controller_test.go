@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -2792,7 +2793,7 @@ func TestSessionIdleExpired(t *testing.T) {
 // Active=False since idleSince, backed by a matching StatefulSet and ready Pod,
 // so that Reconcile validates the idle condition against the current Pod before
 // evaluating its idle policy.
-func newReadyIdleSessionFixture(t *testing.T, policy *kelos.SessionIdlePolicy, idleSince time.Time) (client.Client, *SessionReconciler, ctrl.Request) {
+func newReadyIdleSessionFixture(t *testing.T, policy *kelos.SessionIdlePolicy, idleSince time.Time) (client.WithWatch, *SessionReconciler, ctrl.Request) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{appsv1.AddToScheme, corev1.AddToScheme, rbacv1.AddToScheme, kelos.AddToScheme} {
@@ -3207,6 +3208,272 @@ func TestSessionReconcileDrainsBeforeExpiringIdleResumeRequest(t *testing.T) {
 	}
 }
 
+func TestSessionReconcileBoundsExpiredIdleResumeDrain(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		phase       corev1.PodPhase
+		terminating bool
+		stale       bool
+		podExits    bool
+	}{
+		{name: "silent runtime", phase: corev1.PodRunning},
+		{name: "unknown", phase: corev1.PodUnknown},
+		{name: "Pod exits on scale-down", phase: corev1.PodRunning, podExits: true},
+		{name: "activity from a different Pod and drain", phase: corev1.PodRunning, stale: true},
+		{name: "terminating", phase: corev1.PodRunning, terminating: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				cl, reconciler, request := newReadyIdleSessionFixture(t, &kelos.SessionIdlePolicy{
+					SuspendAfterSeconds: ptr.To(int32(30)),
+					DeleteAfterSeconds:  ptr.To(int32(60)),
+				}, time.Now().Add(-time.Hour))
+				var session kelos.Session
+				if err := cl.Get(ctx, request.NamespacedName, &session); err != nil {
+					t.Fatal(err)
+				}
+				session.Annotations = map[string]string{sessionsuspend.ResumeRequestAnnotation: "expired-request"}
+				if err := cl.Update(ctx, &session); err != nil {
+					t.Fatal(err)
+				}
+				workloadKey := client.ObjectKey{Namespace: session.Namespace, Name: sessionWorkloadName(&session)}
+				var pod corev1.Pod
+				if err := cl.Get(ctx, client.ObjectKey{Namespace: session.Namespace, Name: workloadKey.Name + "-0"}, &pod); err != nil {
+					t.Fatal(err)
+				}
+				pod.Status.Phase = tc.phase
+				if err := cl.Status().Update(ctx, &pod); err != nil {
+					t.Fatal(err)
+				}
+				if tc.terminating {
+					pod.Finalizers = []string{"test.kelos.dev/terminating"}
+					if err := cl.Update(ctx, &pod); err != nil {
+						t.Fatal(err)
+					}
+					if err := cl.Delete(ctx, &pod); err != nil {
+						t.Fatal(err)
+					}
+				}
+				reconcile := func() ctrl.Result {
+					t.Helper()
+					result, err := reconciler.Reconcile(ctx, request)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return result
+				}
+				checkReplicas := func(want int32) {
+					t.Helper()
+					var sts appsv1.StatefulSet
+					if err := cl.Get(ctx, workloadKey, &sts); err != nil {
+						t.Fatal(err)
+					}
+					if got := ptr.Deref(sts.Spec.Replicas, -1); got != want {
+						t.Fatalf("StatefulSet replicas = %d, want %d", got, want)
+					}
+				}
+
+				reconcile()
+				time.Sleep(idleResumeRequestTimeout)
+				if !tc.terminating {
+					// Even a delayed first drain must allow a full response window.
+					time.Sleep(time.Hour)
+				}
+				if result := reconcile(); result.RequeueAfter <= 0 {
+					t.Fatalf("expected to wait for Pod during expiry grace, got %+v", result)
+				}
+				checkReplicas(1)
+
+				if tc.stale {
+					if err := cl.Get(ctx, request.NamespacedName, &session); err != nil {
+						t.Fatal(err)
+					}
+					session.Status.PodUID = "previous-pod"
+					apiMeta.FindStatusCondition(session.Status.Conditions, kelos.SessionConditionActive).Status = metav1.ConditionTrue
+					if err := cl.Status().Update(ctx, &session); err != nil {
+						t.Fatal(err)
+					}
+					report, err := sessionupdate.EncodeReport(sessionupdate.Report{
+						RequestID: "different-request", PodUID: pod.UID, Phase: sessionupdate.PhaseDraining,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					session.Annotations[sessionupdate.IdleDrainReportAnnotation] = report
+					if err := cl.Update(ctx, &session); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				time.Sleep(idleResumeDrainTimeout - time.Second)
+				reconciler = testSessionReconciler(cl, cl.Scheme())
+				if result := reconcile(); result.RequeueAfter != time.Second {
+					t.Fatalf("expected a requeue at the deadline, got %+v", result)
+				}
+				time.Sleep(time.Second)
+				wantRemaining := time.Minute
+				if tc.podExits {
+					// Restart between persisting the timeout and clearing the request.
+					reconciler.Client = interceptor.NewClient(cl, interceptor.Funcs{
+						Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+							return apierrors.NewServiceUnavailable("resume cleanup unavailable")
+						},
+					})
+					if _, err := reconciler.Reconcile(ctx, request); !apierrors.IsServiceUnavailable(err) {
+						t.Fatalf("clearing expired resume = %v, want ServiceUnavailable", err)
+					}
+					time.Sleep(time.Second)
+					wantRemaining -= time.Second
+					reconciler = testSessionReconciler(cl, cl.Scheme())
+				}
+				recorder := record.NewFakeRecorder(10)
+				reconciler.Recorder = recorder
+				reconcile()
+				if err := cl.Get(ctx, request.NamespacedName, &session); err != nil {
+					t.Fatal(err)
+				}
+				if sessionsuspend.ResumeRequested(&session) {
+					t.Fatal("expired resume request still present")
+				}
+				checkReplicas(0)
+				if !sessionsuspend.IsIdlePolicySuspended(&session) {
+					t.Fatalf("expected idle suspension, got %+v", session.Status)
+				}
+				select {
+				case event := <-recorder.Events:
+					if !strings.Contains(event, "Warning SessionIdleResumeDrainTimeout") {
+						t.Fatalf("unexpected expiry event %q", event)
+					}
+				default:
+					t.Fatal("missing expiry warning")
+				}
+				if err := cl.Get(ctx, client.ObjectKeyFromObject(&pod), &pod); err != nil {
+					t.Fatalf("expected Pod to survive expiry: %v", err)
+				}
+
+				if expired, remaining := sessionIdleExpired(&session); expired || remaining != wantRemaining {
+					t.Fatalf("idle delete after timeout = (%t, %s), want %s remaining", expired, remaining, wantRemaining)
+				}
+				if tc.podExits {
+					if err := cl.Delete(ctx, &pod); err != nil {
+						t.Fatal(err)
+					}
+					time.Sleep(wantRemaining - time.Second)
+					reconciler = testSessionReconciler(cl, cl.Scheme())
+					if result := reconcile(); result.RequeueAfter != time.Second {
+						t.Fatalf("expected the original recovery deadline after restart, got %+v", result)
+					}
+					time.Sleep(time.Second)
+					reconcile()
+					if err := cl.Get(ctx, request.NamespacedName, &session); !apierrors.IsNotFound(err) {
+						t.Fatalf("Session after recovery interval = %v, want NotFound", err)
+					}
+					return
+				}
+				time.Sleep(time.Minute)
+				// The deletion deadline has passed, but the Pod is still present.
+				reconcile()
+				if _, requested, err := sessionsuspend.RequestResume(ctx, cl, request.NamespacedName); err != nil || !requested {
+					t.Fatalf("RequestResume() after expiry = %t, %v", requested, err)
+				}
+				for range 4 {
+					if !reconcile().Requeue {
+						break
+					}
+				}
+				checkReplicas(1)
+				if err := cl.Get(ctx, request.NamespacedName, &session); err != nil {
+					t.Fatal(err)
+				}
+				if session.Annotations[sessionupdate.IdleDrainRequestAnnotation] != "" || !sessionsuspend.ResumeRequested(&session) {
+					t.Fatalf("expected a fresh resume with no drain request, got %v", session.Annotations)
+				}
+				if tc.terminating {
+					ready := apiMeta.FindStatusCondition(session.Status.Conditions, kelos.SessionConditionReady)
+					if session.Status.Phase != kelos.SessionPhasePending || ready == nil || ready.Reason != "PodTerminating" {
+						t.Fatalf("expected resume to wait for the terminating Pod, got %+v", session.Status)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestSessionReconcileExpiresIdleResumeWithoutStoppingBusyPod(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		active bool
+	}{
+		{name: "active turn", active: true},
+		{name: "draining runtime"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			cl, reconciler, request := newReadyIdleSessionFixture(t,
+				&kelos.SessionIdlePolicy{SuspendAfterSeconds: ptr.To(int32(30))}, time.Now().Add(-time.Hour))
+			var session kelos.Session
+			if err := cl.Get(ctx, request.NamespacedName, &session); err != nil {
+				t.Fatal(err)
+			}
+			if tc.active {
+				apiMeta.FindStatusCondition(session.Status.Conditions, kelos.SessionConditionActive).Status = metav1.ConditionTrue
+				if err := cl.Status().Update(ctx, &session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			session.Annotations = map[string]string{
+				sessionsuspend.ResumeRequestAnnotation:     "expired-request",
+				sessionsuspend.ResumeRequestTimeAnnotation: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano),
+			}
+			if !tc.active {
+				drain := sessionupdate.Request{ID: "drain", PodUID: session.Status.PodUID}
+				encoded, err := sessionupdate.Encode(drain)
+				if err != nil {
+					t.Fatal(err)
+				}
+				session.Annotations[sessionupdate.IdleDrainRequestAnnotation] = encoded
+				report, err := sessionupdate.EncodeReport(sessionupdate.Report{
+					RequestID: drain.ID, PodUID: drain.PodUID, Phase: sessionupdate.PhaseDraining,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				session.Annotations[sessionupdate.IdleDrainReportAnnotation] = report
+			}
+			if err := cl.Update(ctx, &session); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := reconciler.Reconcile(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			if err := cl.Get(ctx, request.NamespacedName, &session); err != nil {
+				t.Fatal(err)
+			}
+			if tc.active && session.Annotations[sessionupdate.IdleDrainRequestAnnotation] != "" {
+				t.Fatal("requested a drain on an active Session")
+			}
+			if _, err := reconciler.Reconcile(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			if err := cl.Get(ctx, request.NamespacedName, &session); err != nil {
+				t.Fatal(err)
+			}
+			if sessionsuspend.ResumeRequested(&session) || session.Status.Phase != kelos.SessionPhaseReady {
+				t.Fatalf("expected a ready Session with no resume request, got %+v, %v", session.Status, session.Annotations)
+			}
+			var sts appsv1.StatefulSet
+			if err := cl.Get(ctx, client.ObjectKey{Namespace: session.Namespace, Name: sessionWorkloadName(&session)}, &sts); err != nil {
+				t.Fatal(err)
+			}
+			if ptr.Deref(sts.Spec.Replicas, 0) != 1 {
+				t.Fatal("busy runtime was scaled down")
+			}
+		})
+	}
+}
+
 func TestSessionReconcileDrainsSurvivingPodBeforeExpiringIdleResumeRequest(t *testing.T) {
 	cl, reconciler, request := newReadyIdleSessionFixture(t,
 		&kelos.SessionIdlePolicy{SuspendAfterSeconds: ptr.To(int32(30))},
@@ -3497,6 +3764,87 @@ func TestSessionReconcilePreservesIdleSuspensionAcrossStatefulSetRecreation(t *t
 			}
 		})
 	}
+}
+
+func TestSessionReconcileKeepsSuspendedPodDrainingWithoutStatefulSet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		scheme := runtime.NewScheme()
+		for _, add := range []func(*runtime.Scheme) error{appsv1.AddToScheme, corev1.AddToScheme, rbacv1.AddToScheme, kelos.AddToScheme} {
+			if err := add(scheme); err != nil {
+				t.Fatal(err)
+			}
+		}
+		session := newIdleSuspendedSession("idle-orphan", &kelos.SessionIdlePolicy{
+			SuspendAfterSeconds: ptr.To(int32(30)),
+			DeleteAfterSeconds:  ptr.To(int32(60)),
+		}, time.Now())
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        sessionWorkloadName(session) + "-0",
+				Namespace:   session.Namespace,
+				UID:         "pod-uid",
+				Annotations: map[string]string{sessionNameAnnotation: session.Name},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		}
+		drain := newSessionIdleDrainRequest(pod)
+		encoded, err := sessionupdate.Encode(drain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session.Annotations = map[string]string{sessionupdate.IdleDrainRequestAnnotation: encoded}
+		cl := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(&kelos.Session{}, &appsv1.StatefulSet{}, &corev1.Pod{}).
+			WithObjects(session, pod).
+			Build()
+		reconciler := testSessionReconciler(cl, scheme)
+		request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(session)}
+		checkDraining := func() {
+			t.Helper()
+			if _, err := reconciler.Reconcile(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			if err := cl.Get(ctx, request.NamespacedName, session); err != nil {
+				t.Fatalf("expected Session to survive until the Pod drains: %v", err)
+			}
+			if session.Annotations[sessionupdate.IdleDrainRequestAnnotation] != encoded {
+				t.Fatal("lost the surviving Pod's drain request")
+			}
+		}
+
+		checkDraining()
+		var sts appsv1.StatefulSet
+		if err := cl.Get(ctx, client.ObjectKey{Namespace: session.Namespace, Name: sessionWorkloadName(session)}, &sts); err != nil {
+			t.Fatal(err)
+		}
+		if ptr.Deref(sts.Spec.Replicas, 1) != 0 {
+			t.Fatal("recreated StatefulSet should remain scaled down")
+		}
+		if err := cl.Delete(ctx, &sts); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		checkDraining()
+
+		report, err := sessionupdate.EncodeReport(sessionupdate.Report{
+			RequestID: drain.ID, PodUID: pod.UID, Phase: sessionupdate.PhaseDrained,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		session.Annotations[sessionupdate.IdleDrainReportAnnotation] = report
+		if err := cl.Update(ctx, session); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reconciler.Reconcile(ctx, request); err != nil {
+			t.Fatal(err)
+		}
+		if err := cl.Get(ctx, request.NamespacedName, session); !apierrors.IsNotFound(err) {
+			t.Fatalf("Session after drain = %v, want NotFound", err)
+		}
+	})
 }
 
 func TestSessionReconcilePreservesIdleSuspensionWhileRecreationWaitsForDependency(t *testing.T) {
@@ -3981,11 +4329,11 @@ func TestSessionIdleDrainRequestIsUniquePerEpisode(t *testing.T) {
 		t.Fatal(err)
 	}
 	session.Annotations[sessionupdate.IdleDrainReportAnnotation] = report
-	done, err := sessionIdleDrainComplete(session, requestTwo, pod)
+	phase, err := sessionIdleDrainPhase(session, requestTwo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if done {
+	if phase != "" {
 		t.Fatal("a stale Drained report from a previous episode must not complete the current drain")
 	}
 }

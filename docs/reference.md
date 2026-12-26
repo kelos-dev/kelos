@@ -1322,6 +1322,20 @@ bind the first Console administrator; see the
 [OIDC setup guide](../internal/manifests/charts/kelos/README.md#console-oidc-authentication)
 or [GitHub/GHES setup guide](../internal/manifests/charts/kelos/README.md#console-github-and-ghes-authentication).
 
+When the installation enables [Agora mailboxes](#agora-mailboxes), choose
+**New session → Form → Agora mailbox** or set `spec.agora: {}` in **YAML**.
+The choice is fixed at creation. **Generate from Session** copies the opt-in
+into both drafts. Each new Session gets its own mailbox if opted in.
+**From spawner** uses `SessionSpawner.spec.sessionTemplate.agora`.
+If Agora is unavailable, the Console hides the checkbox and rejects new opt-ins
+through all three creation modes. Keep `spec.agora` when updating an opted-in
+Session in YAML. Remove it when copying that Session to create one without a mailbox.
+
+The Session heading, its **Resources → Summary** panel and
+`kelos get session NAME --detail` show the opt-in and the handle when reported.
+The handle is for display. Verify identity against the Session UID in the
+authenticated Agora directory's `kelos_session` entry.
+
 Selecting an existing Session as a source populates both the form fields and the
 editable YAML manifest. Settings that the form cannot represent remain editable
 in YAML mode.
@@ -1416,6 +1430,10 @@ and successful provisioning before the Pod can start.
      url: https://agora.example.org
      provisioningSecretName: agora-provisioning
    ```
+
+   The chart passes `--agora-enabled` to the Console when `agora.enabled` is true.
+   If you run `kelos-console-server` separately, pass `--agora-enabled` to offer
+   mailboxes. The Console needs no Agora credentials.
 
    For a standalone controller use `--agora-url` and supply
    `KELOS_AGORA_PROVISIONING_TOKEN` from the Secret. Restart the controller

@@ -220,7 +220,7 @@ func TestInstallDryRunDoesNotGenerateWebPushKeys(t *testing.T) {
 	}
 }
 
-func TestDevInstallPreparesConsoleWebPush(t *testing.T) {
+func TestDevInstallWithAgoraAndConsoleWebPush(t *testing.T) {
 	data, err := os.ReadFile("../../.github/workflows/deploy-dev.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -241,13 +241,16 @@ func TestDevInstallPreparesConsoleWebPush(t *testing.T) {
 		if step.Name != "Install kelos" {
 			continue
 		}
-		_, after, found := strings.Cut(step.Run, "cat > /tmp/kelos-dev-values.yaml <<'EOF'\n")
-		if !found {
-			t.Fatal("dev Helm values not found")
-		}
-		valuesText, _, found = strings.Cut(after, "\nEOF\n")
-		if !found {
-			t.Fatal("dev Helm values terminator not found")
+		for _, redirect := range []string{">", ">>"} {
+			_, after, found := strings.Cut(step.Run, "cat "+redirect+" /tmp/kelos-dev-values.yaml <<'EOF'\n")
+			if !found {
+				t.Fatalf("dev Helm values for %s not found", redirect)
+			}
+			block, _, found := strings.Cut(after, "\nEOF\n")
+			if !found {
+				t.Fatal("dev Helm values terminator not found")
+			}
+			valuesText += block + "\n"
 		}
 	}
 	var values map[string]interface{}
@@ -257,6 +260,9 @@ func TestDevInstallPreparesConsoleWebPush(t *testing.T) {
 	manifest, err := helmchart.Render(manifests.ChartFS, values)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(string(manifest), "--agora-url=https://aloop-agora.aloop.svc") || !strings.Contains(string(manifest), `name: "agora-provisioning"`) {
+		t.Fatal("dev install with the provisioning Secret must enable native Agora")
 	}
 	config, err := consoleWebPushInstallSettings(manifest)
 	if err != nil || config == nil {

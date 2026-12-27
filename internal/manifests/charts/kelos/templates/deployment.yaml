@@ -52,6 +52,12 @@ spec:
                 secretKeyRef:
                   name: {{ required "agora.provisioningSecretName is required" .Values.agora.provisioningSecretName | quote }}
                   key: token
+            - name: KELOS_AGORA_CA_CRT
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.agora.provisioningSecretName | quote }}
+                  key: ca.crt
+                  optional: true
           {{- end }}
           args:
             - --leader-elect

@@ -177,9 +177,13 @@ func main() {
 	flag.StringVar(&agoraURL, "agora-url", "", "Enable native Session mailboxes at this HTTPS Agora base URL.")
 	flag.Parse()
 	var agora *controller.AgoraProvisioner
-	if token := os.Getenv("KELOS_AGORA_PROVISIONING_TOKEN"); agoraURL != "" || token != "" {
+	var agoraCA []byte
+	if ca, ok := os.LookupEnv("KELOS_AGORA_CA_CRT"); ok {
+		agoraCA = []byte(ca)
+	}
+	if token := os.Getenv("KELOS_AGORA_PROVISIONING_TOKEN"); agoraURL != "" || token != "" || agoraCA != nil {
 		var err error
-		agora, err = controller.NewAgoraProvisioner(agoraURL, token)
+		agora, err = controller.NewAgoraProvisioner(agoraURL, token, agoraCA)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

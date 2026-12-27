@@ -3,6 +3,7 @@ package sessionruntime
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"encoding/xml"
 	"net/http"
 	"net/http/httptest"
@@ -53,7 +54,8 @@ func TestAgoraDelivery(t *testing.T) {
 		}
 	}))
 	defer ts.Close()
-	m, err := NewAgoraMailbox(ts.URL, "synthetic-mailbox", ts.Client().Transport)
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw})
+	m, err := NewAgoraMailbox(ts.URL, "synthetic-mailbox", ca)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +111,8 @@ func TestAgoraMCP(t *testing.T) {
 		h.ServeHTTP(w, r)
 	}))
 	defer ts.Close()
-	m, err := NewAgoraMailbox(ts.URL, "synthetic-mailbox", ts.Client().Transport)
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw})
+	m, err := NewAgoraMailbox(ts.URL, "synthetic-mailbox", ca)
 	if err != nil {
 		t.Fatal(err)
 	}

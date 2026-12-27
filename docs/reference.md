@@ -1399,14 +1399,20 @@ and successful provisioning before the Pod can start.
 1. Use a server with [native Session provisioning](https://github.com/kelos-dev/agora/blob/e6af4b11c156eb2ca559b8d063f317f460d75e75/README.md#native-session-provisioning)
    as in Agora `e6af4b11`. The server must support `PUT` and `DELETE` on
    `/v1/kelos/sessions/{uid}`, the mailbox API and `/mcp`.
-   Use persistent Agora storage and a stable HTTPS
-   base URL trusted by the controller and agent images. Redirects are rejected.
+   Use persistent Agora storage and a stable HTTPS base URL. The server
+   certificate must cover the URL's hostname. Redirects are rejected.
    Use one Kelos cluster per provisioning authority.
 2. Set the server's `AGORA_KELOS_PROVISIONING_TOKEN` to a dedicated random bearer
    token. Store the same value without a trailing newline in key `token` of a
    Secret in the Kelos controller namespace. Keep this namespace separate from
    workers. This credential grants provisioning and retirement only. Enrollment
    can stay disabled.
+
+   For a private CA, include `ca.crt` in the same Secret. Supply only public
+   PEM CA certificates. An empty or malformed bundle prevents controller
+   startup. For Agora HTTPS requests, the controller, Session listener and
+   MCP tools trust only this bundle. Omit the key to use each image's system
+   trust store. Other clients keep their own trust settings.
 3. Apply these Helm values with `kelos install -f values.yaml` or the Kelos chart.
    Include your other installation settings.
 
@@ -1418,8 +1424,8 @@ and successful provisioning before the Pod can start.
    ```
 
    For a standalone controller use `--agora-url` and supply
-   `KELOS_AGORA_PROVISIONING_TOKEN` from the Secret. Restart the controller
-   after replacing that credential.
+   `KELOS_AGORA_PROVISIONING_TOKEN` and optional `KELOS_AGORA_CA_CRT` from
+   the Secret. Restart the controller after updating the Secret.
 4. Create a [Session](../examples/20-agora-session/) with `Session.spec.agora: {}`,
    or set `SessionSpawner.spec.sessionTemplate.agora: {}` for future Sessions.
    Omit the field to keep ordinary MCP configuration. A native
@@ -1428,8 +1434,13 @@ and successful provisioning before the Pod can start.
    Existing mailboxes and conversations cannot be adopted. OpenCode requires
    `OPENCODE_CONFIG_CONTENT` to be unset.
 
-The agent container receives its own mailbox Secret, independent of the
-workspace. Anyone who can read or mount Secrets in that namespace may be
+The agent container receives its own immutable mailbox Secret with the URL,
+a Session token and the optional public `ca.crt`. The provisioning token stays
+with the controller. Updating the provisioning Secret leaves existing mailbox
+Secrets unchanged, even across Pod restarts. Before rotating the server CA, ensure
+existing mailboxes can still verify the certificate chain.
+
+Anyone who can read or mount Secrets in that namespace may be
 able to use the mailbox. Isolate workloads by trust level and restrict who
 can modify Sessions, their finalizers and Secrets. Directory users can see
 the Session namespace, name and UID. To verify `Session.status.agoraHandle`,

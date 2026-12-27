@@ -12,6 +12,8 @@ import (
 
 	"github.com/kelos-dev/agora"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kelos-dev/kelos/internal/agoratls"
 )
 
 // AgoraMailbox uses only the Session's own credential for both tools and delivery.
@@ -21,9 +23,13 @@ type AgoraMailbox struct {
 	http     *http.Client
 }
 
-func NewAgoraMailbox(endpoint, token string, transport http.RoundTripper) (*AgoraMailbox, error) {
-	if !strings.HasPrefix(endpoint, "https://") || transport == nil {
-		return nil, errors.New("Agora requires HTTPS and an HTTP transport")
+func NewAgoraMailbox(endpoint, token string, ca []byte) (*AgoraMailbox, error) {
+	if !strings.HasPrefix(endpoint, "https://") {
+		return nil, errors.New("Agora requires HTTPS")
+	}
+	transport, err := agoratls.NewTransport(ca)
+	if err != nil {
+		return nil, err
 	}
 	hc := &http.Client{Timeout: 45 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	client, err := agora.NewClient(endpoint, token, hc)

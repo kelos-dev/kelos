@@ -376,9 +376,12 @@ If `CODEX_AUTH_JSON` does not include `client_id` (top-level or `tokens.client_i
 To allow Sessions to opt in with `spec.agora: {}`, set `agora.enabled: true`,
 `agora.url` to the HTTPS base URL, and `agora.provisioningSecretName` to a
 Secret in the release namespace. Its `token` key must match the Agora server's
-dedicated `AGORA_KELOS_PROVISIONING_TOKEN`. Keep workers outside the release
-namespace. Provisioning defaults to disabled. Delete opted-in Sessions while
-Agora remains reachable before disabling the integration or uninstalling.
+dedicated `AGORA_KELOS_PROVISIONING_TOKEN`. For a private CA, add the public
+PEM CA bundle as `ca.crt` in that Secret. The controller and newly provisioned
+mailboxes use it for Agora HTTPS only. Omit the key for system trust.
+Keep workers outside the release namespace. Provisioning defaults to disabled.
+Delete opted-in Sessions while Agora remains reachable before disabling the
+integration or uninstalling.
 See [setup and recovery](https://github.com/kelos-dev/kelos/blob/main/docs/reference.md#agora-mailboxes).
 
 ## Kelos Console

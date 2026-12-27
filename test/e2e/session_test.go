@@ -470,7 +470,7 @@ var _ = Describe("Session remote control", func() {
 		waitForPVCDeletion(f, f.Namespace, oldClaimName)
 	})
 
-	It("waits for active work before applying mutable Session runtime configuration", func() {
+	It("interrupts active work and runs the queued command with the updated Session configuration", func() {
 		token := os.Getenv(sessionWebTokenEnv)
 		if token == "" {
 			Skip(sessionWebTokenEnv + " not set")
@@ -567,6 +567,13 @@ var _ = Describe("Session remote control", func() {
 		})
 		Expect(input.Questions).To(HaveLen(1))
 
+		By("queuing a command that identifies the runtime configuration")
+		sendSessionRequest(connection, sessionruntime.ClientRequest{Type: "message", Text: `!printf '%s' "$KELOS_MODEL"`})
+		queued := waitForSessionEvent(connection, func(event sessionruntime.Event) bool {
+			return event.Type == sessionruntime.EventUserMessage
+		})
+		Expect(queued.TurnID).NotTo(Equal(input.TurnID))
+
 		By("updating the Session AgentConfig references, credentials, model, and Pod overrides")
 		Eventually(func() error {
 			currentSession, getErr := f.KelosClientset.ApiV1alpha2().Sessions(f.Namespace).Get(context.TODO(), sessionName, metav1.GetOptions{})
@@ -588,7 +595,7 @@ var _ = Describe("Session remote control", func() {
 			return updateErr
 		}, time.Minute, time.Second).Should(Succeed())
 
-		By("observing the runtime drain while the current Pod stays in place")
+		By("replacing the Pod without answering the pending question")
 		Eventually(func(g Gomega) {
 			currentStatefulSet, getErr := f.Clientset.AppsV1().StatefulSets(f.Namespace).Get(context.TODO(), statefulSet.Name, metav1.GetOptions{})
 			g.Expect(getErr).NotTo(HaveOccurred())
@@ -596,49 +603,6 @@ var _ = Describe("Session remote control", func() {
 			g.Expect(currentStatefulSet.Status.UpdateRevision).NotTo(Equal(originalRevision))
 			g.Expect(currentStatefulSet.Labels).To(HaveKeyWithValue(runtimeVersionLabel, updatedVersion))
 			g.Expect(currentStatefulSet.Spec.Template.Labels).To(HaveKeyWithValue(runtimeVersionLabel, updatedVersion))
-			session, getErr := f.KelosClientset.ApiV1alpha2().Sessions(f.Namespace).Get(context.TODO(), sessionName, metav1.GetOptions{})
-			g.Expect(getErr).NotTo(HaveOccurred())
-			report, decodeErr := sessionupdate.DecodeReport(session.Annotations[sessionupdate.ReportAnnotation])
-			g.Expect(decodeErr).NotTo(HaveOccurred())
-			g.Expect(report.PodUID).To(Equal(podUID))
-			g.Expect(report.Phase).To(Equal(sessionupdate.PhaseDraining))
-			binding, getErr := f.Clientset.RbacV1().RoleBindings(f.Namespace).Get(context.TODO(), pod.Spec.ServiceAccountName, metav1.GetOptions{})
-			g.Expect(getErr).NotTo(HaveOccurred())
-			g.Expect(binding.Subjects).To(ConsistOf(
-				rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: f.Namespace, Name: pod.Spec.ServiceAccountName},
-				rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: f.Namespace, Name: serviceAccountName},
-			))
-		}, time.Minute, 200*time.Millisecond).Should(Succeed())
-		Consistently(func() bool {
-			currentStatefulSet, getErr := f.Clientset.AppsV1().StatefulSets(f.Namespace).Get(context.TODO(), statefulSet.Name, metav1.GetOptions{})
-			if getErr != nil {
-				return false
-			}
-			currentPod, getErr := f.Clientset.CoreV1().Pods(f.Namespace).Get(context.TODO(), pod.Name, metav1.GetOptions{})
-			if getErr != nil {
-				return false
-			}
-			session, getErr := f.KelosClientset.ApiV1alpha2().Sessions(f.Namespace).Get(context.TODO(), sessionName, metav1.GetOptions{})
-			return getErr == nil &&
-				sessionRuntimeImage(currentStatefulSet) == originalRuntimeImage &&
-				currentStatefulSet.Labels[runtimeVersionLabel] == updatedVersion &&
-				currentStatefulSet.Spec.Template.Labels[runtimeVersionLabel] == updatedVersion &&
-				currentStatefulSet.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType &&
-				currentPod.UID == podUID && podSessionRuntimeImage(currentPod) == originalRuntimeImage &&
-				currentPod.Labels[appsv1.StatefulSetRevisionLabel] == originalRevision &&
-				currentPod.Labels[runtimeVersionLabel] == "" &&
-				session.Status.PodUID == podUID
-		}, 5*time.Second, 200*time.Millisecond).Should(BeTrue())
-
-		By("answering the input and allowing the drained runtime update to proceed")
-		sendSessionRequest(connection, sessionruntime.ClientRequest{
-			Type:    "input",
-			InputID: input.InputID,
-			Answers: map[string][]string{input.Questions[0].ID: {"PostgreSQL"}},
-		})
-		Eventually(func(g Gomega) {
-			currentStatefulSet, getErr := f.Clientset.AppsV1().StatefulSets(f.Namespace).Get(context.TODO(), statefulSet.Name, metav1.GetOptions{})
-			g.Expect(getErr).NotTo(HaveOccurred())
 			g.Expect(sessionRuntimeImage(currentStatefulSet)).To(Equal(originalRuntimeImage))
 			g.Expect(currentStatefulSet.Spec.UpdateStrategy.Type).To(Equal(appsv1.OnDeleteStatefulSetStrategyType))
 			session, getErr := f.KelosClientset.ApiV1alpha2().Sessions(f.Namespace).Get(context.TODO(), sessionName, metav1.GetOptions{})
@@ -676,16 +640,26 @@ var _ = Describe("Session remote control", func() {
 			g.Expect(session.Annotations).NotTo(HaveKey(sessionupdate.ForceUpdateAnnotation))
 		}, 2*time.Minute, time.Second).Should(Succeed())
 
-		By("replaying the completed turn from the replacement Pod")
+		By("checking the interruption and queued command on the replacement Pod")
 		resumed := connectSessionWebSocket(webClient, baseURL, f.Namespace, sessionName)
 		DeferCleanup(func() { _ = resumed.Close() })
 		sendSessionRequest(resumed, sessionruntime.ClientRequest{Type: "subscribe"})
+		cancelled := waitForSessionEvent(resumed, func(event sessionruntime.Event) bool {
+			return event.Type == sessionruntime.EventInputResolved || event.Type == sessionruntime.EventHistoryEnd
+		})
+		Expect(cancelled.InputID).To(Equal(input.InputID))
+		Expect(cancelled.Status).To(Equal("cancelled"))
 		completion := waitForSessionEvent(resumed, func(event sessionruntime.Event) bool {
 			return event.Type == sessionruntime.EventTurnCompleted || event.Type == sessionruntime.EventHistoryEnd
 		})
-		Expect(completion.Type).To(Equal(sessionruntime.EventTurnCompleted))
 		Expect(completion.TurnID).To(Equal(input.TurnID))
-		Expect(completion.Status).To(Equal("completed"))
+		Expect(completion.Status).To(Equal("interrupted"))
+		output := waitForSessionEvent(resumed, func(event sessionruntime.Event) bool {
+			return event.Type == sessionruntime.EventToolCompleted
+		})
+		Expect(output.TurnID).To(Equal(queued.TurnID))
+		Expect(output.Output).To(Equal(updatedModel))
+		waitForTurnCompletion(resumed, "completed")
 	})
 
 	It("round-trips initial branch and initial prompt through Session web creation", func() {

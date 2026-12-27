@@ -33,15 +33,24 @@ func (s *Server) suggestionsEnabled() bool {
 }
 
 func (s *Server) initializeSessionUpdate(ctx context.Context) error {
+	if s.config.SessionClient != nil {
+		session, err := s.config.SessionClient.Get(ctx, s.config.SessionName, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("getting Session %q update request: %w", s.config.SessionName, err)
+		}
+		if err := s.observeSessionUpdate(session); err != nil {
+			return err
+		}
+	}
+	// Restoring a child starts its turn worker. Install the update gate first,
+	// then include every restored conversation in the initial report.
+	if g := s.subsessions; g != nil && g.root == s {
+		if err := g.restore(); err != nil {
+			return err
+		}
+	}
 	if s.config.SessionClient == nil {
 		return nil
-	}
-	session, err := s.config.SessionClient.Get(ctx, s.config.SessionName, metav1.GetOptions{})
-	if err != nil {
-		return fmt.Errorf("getting Session %q update request: %w", s.config.SessionName, err)
-	}
-	if err := s.observeSessionUpdate(session); err != nil {
-		return err
 	}
 	if err := s.reportSessionUpdate(ctx); err != nil {
 		return fmt.Errorf("reporting Session %q runtime update state: %w", s.config.SessionName, err)
@@ -111,10 +120,11 @@ func (s *Server) observeSessionUpdate(session *kelos.Session) error {
 	s.submitMu.Lock()
 	enabled := ptr.Deref(session.Spec.PromptSuggestions, false)
 	suggestionsChanged := s.promptSuggestions.Swap(enabled) != enabled
-	changed := !reflect.DeepEqual(s.updateRequest, request) || !reflect.DeepEqual(s.idleDrainRequest, idleDrain)
-	if changed {
-		s.updateRequest = request
-		s.idleDrainRequest = idleDrain
+	updateChanged := !reflect.DeepEqual(s.updateRequest, request)
+	changed := updateChanged || !reflect.DeepEqual(s.idleDrainRequest, idleDrain)
+	s.idleDrainRequest = idleDrain
+	if updateChanged {
+		s.setRuntimeUpdateLocked(request, session.Spec.VolumeClaimTemplate != nil)
 	}
 	s.submitMu.Unlock()
 	if changed {
@@ -135,6 +145,73 @@ func (s *Server) observeSessionUpdate(session *kelos.Session) error {
 		s.reevaluateSessionUpdate()
 	}
 	return nil
+}
+
+func (s *Server) setRuntimeUpdateLocked(request *sessionupdate.Request, persistent bool) {
+	s.updateRequest = request
+	if request == nil {
+		if s.resumeTurns != nil {
+			close(s.resumeTurns)
+			s.resumeTurns = nil
+		}
+		return
+	}
+
+	// Only a persistent workspace can carry unstarted turns to the next Pod.
+	if persistent && s.resumeTurns == nil {
+		s.resumeTurns = make(chan struct{})
+	}
+	s.interruptActiveForUpdateLocked()
+	if g := s.subsessions; g != nil {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for _, child := range g.children {
+			child.interruptActiveForUpdateLocked()
+		}
+	}
+}
+
+// Capture the target before releasing the root's submission lock. Count the
+// handoff until the provider call returns even if the turn finishes first.
+func (s *Server) interruptActiveForUpdateLocked() {
+	root := s.rootServer()
+	request := root.updateRequest
+	if request == nil {
+		return
+	}
+	s.activeMu.Lock()
+	turnID := s.activeTurn
+	s.activeMu.Unlock()
+	if turnID != "" {
+		root.outstanding++
+		go func() {
+			defer root.finishTurn()
+			s.interruptForUpdate(request, turnID)
+		}()
+	}
+}
+
+func (s *Server) interruptForUpdate(request *sessionupdate.Request, turnID string) {
+	s.events.mu.Lock()
+	target, ctx := s.events.turn, s.events.ctx
+	active := target != nil && target.sink.turnID == turnID && target.completion == nil
+	s.events.mu.Unlock()
+	if !active || target.waitReady(ctx) != nil {
+		return
+	}
+
+	s.interruptMu.Lock()
+	defer s.interruptMu.Unlock()
+	root := s.rootServer()
+	root.submitMu.Lock()
+	current := root.updateRequest == request
+	root.submitMu.Unlock()
+	if !current || ctx.Err() != nil {
+		return
+	}
+	if err := s.interruptTurnLocked(ctx, "", turnID); err != nil && ctx.Err() == nil {
+		log.Printf("Interrupting Session turn for runtime update failed turnID=%s error=%v", turnID, err)
+	}
 }
 
 // requestForPod decodes the drain request stored in annotation, returning it
@@ -159,11 +236,8 @@ func (s *Server) finishTurn() {
 	if s.outstanding > 0 {
 		s.outstanding--
 	}
-	turnsComplete := s.outstanding == 0
 	s.submitMu.Unlock()
-	if turnsComplete {
-		s.reevaluateSessionUpdate()
-	}
+	s.reevaluateSessionUpdate()
 }
 
 func (s *Server) signalSessionUpdateReport() {
@@ -232,9 +306,7 @@ func encodeDrainReport(report *sessionupdate.Report) (any, error) {
 // sessionDrainReports returns the acknowledgement for each pending drain request
 // (runtime update and idle drain), or nil for a request that is not pending.
 //
-// A runtime-update report is Drained once no submitted or autonomous turn remains.
-// The Pod is replaced and recovers from the journal, so an unpublished activity
-// transition is not lost.
+// A runtime update can leave unstarted work in a persistent journal.
 //
 // An idle-drain report additionally requires reported background tasks to finish
 // and every queued activity status update to be durably published, because a
@@ -246,11 +318,22 @@ func encodeDrainReport(report *sessionupdate.Report) (any, error) {
 func (s *Server) sessionDrainReports() (updateReport, idleDrainReport *sessionupdate.Report) {
 	s.submitMu.Lock()
 	defer s.submitMu.Unlock()
-	updatesDrained := s.outstanding == 0
+	updatesDrained := s.updateDrainedLocked()
 	if s.subsessions != nil {
 		updatesDrained = updatesDrained && s.subsessions.childrenDrained(false)
 	}
 	return s.drainReportLocked(s.updateRequest, updatesDrained), s.drainReportLocked(s.idleDrainRequest, s.idleDrainedLocked())
+}
+
+func (s *Server) updateDrainedLocked() bool {
+	remaining := s.outstanding
+	if s.rootServer().resumeTurns != nil && s.pendingTurn != nil {
+		remaining--
+	}
+	if s.recoveredGoalTurn != nil {
+		remaining--
+	}
+	return remaining == 0
 }
 
 func (s *Server) idleDrainedLocked() bool {
@@ -259,8 +342,8 @@ func (s *Server) idleDrainedLocked() bool {
 }
 
 func (s *Server) reevaluateSessionUpdate() {
-	if s.subsessions != nil && s != s.subsessions.root {
-		s.subsessions.root.reevaluateSessionUpdate()
+	if root := s.rootServer(); root != s {
+		root.reevaluateSessionUpdate()
 		return
 	}
 	s.submitMu.Lock()

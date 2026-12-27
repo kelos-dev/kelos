@@ -888,12 +888,21 @@ supported Kubernetes versions—the governing Service name, selector, Pod
 management policy, volume claim templates, and revision history limit—remain as
 originally created.
 
-When reconciliation changes the Pod template of an active Session, Kelos stops
-accepting new turns and waits for accepted turns to finish before replacing the
-Pod. Pending user input delays the update until it is answered or interrupted.
-Background tasks do not delay Pod replacement and stop when the runtime is replaced.
-Rejected turns are not retried automatically; submit them again after the
-Session reconnects. Suspended Sessions remain at zero replicas while their
+When the Pod template of a running Session changes, Kelos stops accepting new
+turns and requests an interruption in each active conversation, including
+subsessions. Interruption stops running shell commands and cancels unanswered
+questions. When interrupting a Codex goal, Kelos asks Codex to pause it.
+Kelos waits for interruption to finish before replacing the Pod. Background
+tasks do not delay replacement and stop with the runtime.
+
+With `spec.volumeClaimTemplate`, accepted messages and commands that have not
+started run on the replacement Pod with the updated configuration. With
+`emptyDir`, queued work runs on the current Pod first and can delay replacement.
+Kelos does not replay interrupted turns or follow-ups delivered to them. Check
+for partial results before resubmitting work. Submit rejected messages again
+after the Session reconnects.
+
+Suspended Sessions remain at zero replicas while their
 StatefulSet is updated and use the updated template when resumed. Changes to
 `spec.worker.credentials`, `spec.worker.model`, `spec.worker.agentConfigRefs`, and
 fields under `spec.worker.podOverrides` follow this process. Session Pods that

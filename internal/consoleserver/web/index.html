@@ -32,7 +32,13 @@
         </form>
         <nav class="console-nav" aria-label="Console">
           <button id="console-overview" type="button" aria-current="page"><span aria-hidden="true">⌂</span> Overview</button>
-          <button id="console-sessions" type="button"><span aria-hidden="true">◌</span> Sessions <span class="attention-count" id="sessions-attention-count" aria-hidden="true" hidden></span></button>
+          <div class="session-nav" role="group" aria-label="Sessions">
+            <button id="console-sessions" type="button"><span aria-hidden="true">◌</span> Sessions <span class="attention-count" id="sessions-attention-count" aria-hidden="true" hidden></span></button>
+            <button id="console-session-graph" type="button" aria-label="Session graph">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 2h6v5H7zM2 13h6v5H2zM12 13h6v5h-6zM10 7v3M5 13v-3h10v3"/></svg>
+              Graph
+            </button>
+          </div>
           <button id="console-resources" type="button"><span aria-hidden="true">◇</span> Resources</button>
           <button id="console-admin" type="button"><span aria-hidden="true">⚙</span> Admin</button>
         </nav>
@@ -318,6 +324,65 @@
         </div>
       </form>
     </dialog>
+
+    <main class="console-page" id="session-graph-view" hidden>
+      <header class="console-page-header">
+        <button class="icon-button mobile-only open-sidebar-button" type="button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">☰</button>
+        <div>
+          <h1>Session graph</h1>
+          <p>Sessions in <span class="console-namespace">default</span></p>
+        </div>
+        <button class="secondary-button" id="session-list-button" type="button">← List</button>
+      </header>
+      <section class="console-page-body">
+        <div class="resource-diagram-heading">
+          <div>
+            <h2>Managers and workers</h2>
+            <p id="session-graph-count" role="status"></p>
+            <label class="session-graph-current"><input type="checkbox" id="session-graph-current"> Active, waiting or failed Sessions and their managers</label>
+            <div class="session-graph-flow-tools">
+              <label><input type="checkbox" id="session-graph-flows"> Show Agora message flows</label>
+              <button id="session-graph-refresh" class="quiet-button" type="button" hidden>Refresh counts</button>
+              <span id="session-graph-coverage" role="status" hidden></span>
+            </div>
+            <p id="session-graph-flow-key" hidden>Arrow width · Average retained deliveries/hour since the later Session was created, including idle time</p>
+            <button class="quiet-button" id="session-graph-clear" type="button" hidden>Clear Session search</button>
+          </div>
+          <label class="resource-relationship-focus">
+            <span>Team</span>
+            <select id="session-graph-team"></select>
+          </label>
+        </div>
+        <div class="resource-diagram session-canvas">
+          <div class="session-graph-tools">
+            <div>
+              <strong id="session-graph-rates"></strong>
+              <span id="session-graph-hint">Drag to pan · Scroll or pinch to zoom</span>
+            </div>
+            <div role="group" aria-label="Graph zoom">
+              <button id="session-zoom-out" type="button" aria-label="Zoom out">−</button>
+              <output id="session-zoom"></output>
+              <button id="session-zoom-in" type="button" aria-label="Zoom in">+</button>
+              <button id="session-zoom-fit" type="button">Fit</button>
+            </div>
+          </div>
+          <svg id="session-graph" role="group" aria-label="Session relationships" tabindex="0" aria-describedby="session-graph-keys">
+            <defs>
+              <marker id="session-arrow" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+                <path d="M0 0 L8 4 L0 8 Z"></path>
+              </marker>
+              <marker id="flow-arrow" viewBox="0 0 8 8" refX="6" refY="4" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" orient="auto">
+                <path d="M0 0 L8 4 L0 8 Z"></path>
+              </marker>
+            </defs>
+            <g id="session-graph-content"></g>
+          </svg>
+          <span class="visually-hidden" id="session-graph-keys">Use arrow keys to pan, plus and minus to zoom, and zero to fit. Select a node to inspect it.</span>
+          <p id="session-graph-empty" hidden></p>
+          <div id="session-graph-details" hidden></div>
+        </div>
+      </section>
+    </main>
 
     <main class="conversation" id="sessions-view" hidden>
       <header class="conversation-header">

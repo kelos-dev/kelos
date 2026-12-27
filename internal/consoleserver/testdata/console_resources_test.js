@@ -57,12 +57,14 @@ function testReturningToSessionsRefreshesCurrentRequest() {
   global.elements = {
     overviewView: {hidden: false},
     sessionsView: {hidden: true},
+    sessionGraphView: {hidden: true},
     resourcesView: {hidden: true},
     resourceDetailPanel: {hidden: true},
     adminView: {hidden: true},
     sessionSidebar: {hidden: true},
     overviewButton: navigationButton(),
     sessionsButton: navigationButton(),
+    sessionGraphButton: navigationButton(),
     resourcesButton: navigationButton(),
     adminButton: navigationButton(),
   };
@@ -268,7 +270,7 @@ function setupResourceInspector() {
     resourceDetail: null, resourceDetailGeneration: 0, resourceDetailLogGeneration: 0,
   };
   global.elements = Object.fromEntries([
-    'overviewView', 'sessionsView', 'resourcesView', 'adminView', 'sessionSidebar',
+    'overviewView', 'sessionsView', 'sessionGraphView', 'sessionGraphButton', 'resourcesView', 'adminView', 'sessionSidebar',
     'overviewButton', 'sessionsButton', 'resourcesButton', 'adminButton', 'backToResources',
     'resourceKind', 'resourceTypeList', 'resourceListTitle', 'resourceListCount', 'resourceListSummary',
     'resourceSearch', 'resourceStatus', 'resourceSort', 'resourceList',
@@ -286,6 +288,244 @@ function setupResourceInspector() {
   elements.resourceDetailPanel.append(elements.resourceDetailTitle, elements.resourceDetailTabs, elements.resourceDetailRelationships, elements.refreshResourceLogs);
   elements.resourceSort.value = 'created-desc';
   elements.resourceDiagramPanel.hidden = true;
+}
+
+function testSessionGraphRates({sessionGraphRates}) {
+  const now = Date.parse('2026-04-02T02:00:00Z');
+  const createdAt = '2026-04-02T00:00:00Z';
+  const busy = {createdAt, lastActivityAt: '2026-04-02T01:59:00Z', usage: {costUSD: '2.5', inputTokens: 100, outputTokens: 50}};
+  const small = {createdAt, usage: {costUSD: '0.625'}};
+  const zero = {createdAt, usage: {costUSD: '0', inputTokens: 0, outputTokens: 0}};
+  const tiny = {createdAt, usage: {costUSD: '0.00000012'}};
+  const invalid = [undefined, 'invalid', '2026-04-02T02:00:00Z', '2026-04-03T00:00:00Z'].map(createdAt => ({createdAt}));
+  const usd = sessionGraphRates([busy, small, zero, tiny, ...invalid], now);
+  assert.equal(usd.unit, 'USD/hour');
+  assert.equal(usd.nodes.get(busy).label, '1.25 USD/hour');
+  assert.equal(usd.nodes.get(zero).label, '0 USD/hour');
+  assert.equal(usd.nodes.get(tiny).label, '0.00000006 USD/hour');
+  const area = session => usd.nodes.get(session).diameter ** 2;
+  assert.ok(Math.abs((area(small) - area(zero)) / (area(busy) - area(zero)) - 0.25) < 1e-8);
+  for (const session of invalid) assert.equal(usd.nodes.get(session).label, 'Rate unavailable');
+
+  const missing = {createdAt, usage: {inputTokens: 0}};
+  const tokens = sessionGraphRates([busy, zero, missing, small], now);
+  assert.equal(tokens.unit, 'tokens/hour');
+  assert.equal(tokens.nodes.get(busy).label, '75 tokens/hour');
+  assert.equal(tokens.nodes.get(zero).label, '0 tokens/hour');
+  for (const session of [small, missing]) assert.equal(tokens.nodes.get(session).label, 'Rate unavailable');
+}
+
+async function testSessionGraph() {
+  global.document = {...resourceElement(), createElement: resourceElement, createElementNS: (_, tag) => resourceElement(tag)};
+  const elements = Object.fromEntries([
+    'sessionGraph', 'sessionGraphTeam', 'sessionGraphCurrent', 'sessionGraphClear', 'sessionGraphCount',
+    'sessionGraphContent', 'sessionGraphZoom', 'sessionGraphDetails', 'sessionGraphEmpty',
+    'sessionGraphRates', 'sessionGraphFlows', 'sessionGraphRefresh', 'sessionGraphCoverage', 'sessionGraphFlowKey',
+  ].map(name => [name, resourceElement()]));
+  const session = (name, managerUID, fields) => ({
+    namespace: 'demo', name, uid: name + '-id', managerUID, phase: 'Ready', active: false, provider: 'codex',
+    createdAt: '2025-01-01T00:00:00Z', ...fields,
+  });
+  const manager = session('parent', undefined, {displayName: 'Manager'});
+  const worker = session('worker', manager.uid, {active: true, usage: {costUSD: '0.000000123', inputTokens: 0}});
+  const child = session('child', worker.uid, {
+    createdAt: '2025-01-01T00:30:00Z',
+    active: true, waitingForInput: true, usage: {costUSD: '0', outputTokens: 0},
+    pullRequest: {url: 'https://github.com/example/demo/pull/12', state: 'Open'},
+  });
+  const failed = session('failed', manager.uid, {lastNotification: {type: 'TurnFailed'}});
+  const suspended = session('suspended', manager.uid, {phase: 'Suspended', lastNotification: {type: 'TurnFailed'}});
+  const idle = session('idle', manager.uid);
+  const b = session('b', 'c-id'), valid = session('valid', b.uid);
+  const sessions = [manager, worker, child, failed, suspended, idle, session('other'),
+    session('unrelated', 'parent', {section: 'Manager', pullRequest: child.pullRequest}),
+    session('missing', ' parent-id'), session('self', 'self-id'), session('a', 'b-id'),
+    b, session('c', 'a-id'), valid, session('no-uid', '', {uid: undefined}),
+    session('outside', manager.uid, {namespace: 'another'})];
+  const state = {sessions, namespace: 'demo', namespaceGeneration: 1, selected: manager, consoleView: 'sessionGraph'};
+  const actions = [];
+  let now = Date.parse('2025-01-01T01:00:00Z');
+  const context = vm.createContext({
+    URL, window: {location: {origin: 'https://console.example'}}, document,
+    state, elements, addOption, sessionPagePath, dagre, graphSVG, AbortController, setTimeout, clearTimeout,
+    Date: class extends Date { static now() { return now; } },
+    requiredElement: () => resourceElement(),
+    ResizeObserver: class { observe() {} },
+    selectSession: (target, resume, options) => actions.push([target, resume, options.subsessionID]),
+    setConsoleView: view => actions.push(view),
+  });
+  for (const [start, end] of [
+    ['function sessionKey', 'function selectedSubsession'],
+    ['function hasUnreadCompletion', 'function syncCompletionReads'],
+    ['function formatSessionRuntimeTokens', 'function sessionRuntimeStatusText'],
+    ['function providerLabel', 'function clearSessionSearch'],
+  ]) vm.runInContext(applicationSlice(start, end), context);
+  testSessionGraphRates(context);
+  const graph = elements.sessionGraph;
+  graph.clientWidth = 1000;
+  graph.clientHeight = 600;
+  graph.append(elements.sessionGraphContent);
+  const names = () => graph.querySelectorAll('strong').map(title => title.textContent).sort();
+  const links = () => elements.sessionGraphDetails.querySelectorAll('a');
+  const inspect = session => graph.querySelectorAll('button').find(button => button.dataset.node === context.sessionViewKey(session)).click();
+  context.bindSessionGraph();
+  context.renderSessionGraph();
+  assert.match(elements.sessionGraphRates.textContent, /tokens\/hour since creation/);
+  assert.deepEqual(names(), ['Manager', 'worker', 'child', 'failed', 'suspended', 'idle', 'b', 'valid',
+    'other', 'unrelated', 'missing', 'self', 'a', 'c', 'no-uid'].sort());
+  assert.deepEqual(elements.sessionGraphTeam.options.map(option => option.textContent).sort(),
+    ['All Sessions', 'Manager (parent)', 'worker', 'b'].sort());
+  const edges = graph.querySelectorAll('path').filter(node => node.attributes['data-source']);
+  assert.deepEqual(edges.map(edge => [edge.attributes['data-source'], edge.attributes['data-target']]).sort(),
+    [[manager, worker], [manager, failed], [manager, suspended], [manager, idle], [worker, child], [b, valid]]
+      .map(pair => pair.map(context.sessionViewKey)).sort());
+  assert.equal(elements.sessionGraphCount.textContent, '15 of 15 Sessions · 1 active · 1 waiting · 2 failed');
+  for (const [target, expected] of [
+    [manager, 'Tokens — in / — out · Cost —'], [worker, 'Tokens 0 in / — out · Cost $0.000000123'],
+    [child, 'Tokens — in / 0 out · Cost $0'],
+    [suspended, 'Codex · Last turn failed · Suspended · Created 1 hour ago · Rate unavailable'],
+  ]) {
+    inspect(target);
+    assert.ok(elements.sessionGraphDetails.querySelectorAll('div').some(item => item.textContent === expected), expected);
+  }
+  elements.sessionGraphCurrent.checked = true;
+  context.renderSessionGraph();
+  assert.deepEqual(names(), ['Manager', 'child', 'failed', 'suspended', 'worker']);
+  elements.sessionGraphTeam.value = context.sessionViewKey(worker);
+  context.renderSessionGraph();
+  assert.deepEqual(names(), ['child', 'worker']);
+  assert.match(elements.sessionGraphRates.textContent, /USD\/hour since creation/);
+  inspect(child);
+  const original = elements.sessionGraphContent.attributes.transform;
+  graph.getBoundingClientRect = () => ({left: 0, top: 0});
+  graph.setPointerCapture = id => assert.equal(id, 1);
+  const pointer = {pointerId: 1, button: 0, target: {closest: () => null}, clientX: 40, clientY: 20};
+  graph.handlers.pointerdown(pointer);
+  graph.handlers.pointermove({...pointer, clientX: 92});
+  document.handlers.lostpointercapture(pointer);
+  const moved = elements.sessionGraphContent.attributes.transform;
+  assert.notEqual(moved, original);
+  graph.handlers.pointermove({...pointer, clientX: 180});
+  assert.equal(elements.sessionGraphContent.attributes.transform, moved);
+  graph.handlers.keydown({key: 'ArrowRight', preventDefault() {}});
+  assert.notEqual(elements.sessionGraphContent.attributes.transform, moved);
+  graph.handlers.keydown({key: '+', preventDefault() {}});
+  assert.equal(elements.sessionGraphZoom.textContent, '125%');
+  const zoomed = elements.sessionGraphContent.attributes.transform;
+  const chat = links().find(link => link.href === '/namespaces/demo/sessions/child');
+  chat.focus();
+  worker.active = false;
+  context.renderSessionGraph();
+  assert.equal(context.document.activeElement.href, chat.href);
+  assert.equal(elements.sessionGraphContent.attributes.transform, zoomed);
+  graph.querySelectorAll('button')[0].focus();
+  const focused = document.activeElement.dataset.node;
+  document.createElement = tag => {
+    const element = resourceElement(tag);
+    if (tag === 'button') {
+      element.getBoundingClientRect = () => ({left: -200, top: -300, width: 192, height: 104});
+      element.focus = () => {
+        document.activeElement = element;
+        graph.handlers.focusin({target: element});
+      };
+    }
+    return element;
+  };
+  graph.clientHeight = 520;
+  worker.active = true;
+  context.renderSessionGraph();
+  assert.equal(document.activeElement.dataset.node, focused);
+  assert.equal(elements.sessionGraphContent.attributes.transform, zoomed);
+  graph.clientHeight = 600;
+  graph.handlers.keydown({key: '0', preventDefault() {}});
+  assert.equal(elements.sessionGraphContent.attributes.transform, original);
+  assert.equal(links().find(link => link.textContent === 'PR #12 · Open').href, child.pullRequest.url);
+  const counts = {
+    uids: [manager.uid, worker.uid, child.uid, 'outside-id'],
+    pairs: [
+      {sender: worker.uid, recipient: child.uid, count: 7},
+      {sender: child.uid, recipient: worker.uid, count: 2},
+      {sender: 'outside-id', recipient: child.uid, count: 12},
+    ],
+  };
+  let requests = 0;
+  context.fetch = async (url, options) => {
+    requests++;
+    assert.equal(url, '/api/session-message-counts/demo');
+    assert.equal(options.cache, 'no-store');
+    return {ok: true, json: () => counts};
+  };
+  const flows = () => graph.querySelectorAll('path').filter(path => path.attributes.class === 'session-flow');
+  elements.sessionGraphFlows.checked = true;
+  await elements.sessionGraphFlows.handlers.change();
+  assert.equal(elements.sessionGraphContent.attributes.transform, original);
+  assert.deepEqual(flows().map(path => [path.dataset.source, path.dataset.target, path.attributes['marker-end']]).sort(),
+    [[worker, child], [child, worker]].map(([a, b]) => [context.sessionViewKey(a), context.sessionViewKey(b), 'url(#flow-arrow)']).sort());
+  assert.deepEqual(graph.querySelectorAll('text').map(label => label.attributes['aria-label']).sort(),
+    ['child to worker: 2 retained Agora deliveries, 4 per hour on average',
+      'worker to child: 7 retained Agora deliveries, 14 per hour on average']);
+  const width = sender => Number(flows().find(path => path.dataset.source === context.sessionViewKey(sender)).attributes['stroke-width']);
+  assert.ok(width(worker) > width(child) && width(child) > 0);
+  assert.equal(width(worker), 6, 'Only visible pairs set the maximum width');
+  assert.equal(elements.sessionGraphFlowKey.hidden, false);
+  const labels = () => graph.querySelectorAll('tspan').map(label => label.textContent).sort();
+  assert.deepEqual(labels(), ['14/h', '4/h']);
+  now += 30 * 60000;
+  context.renderSessionGraph();
+  assert.deepEqual(labels(), ['14/h', '4/h'], 'List refreshes keep the snapshot time');
+  assert.match(elements.sessionGraphCoverage.textContent, /9 retained deliveries/);
+  assert.equal(graph.querySelectorAll('path').filter(path => path.attributes.class === 'session-edge').length, 1);
+  child.managerUID = undefined;
+  context.renderSessionGraph();
+  assert.equal(elements.sessionGraphTeam.value, '');
+  graph.handlers.keydown({key: '+', preventDefault() {}});
+  const allZoomed = elements.sessionGraphContent.attributes.transform;
+  child.managerUID = worker.uid;
+  context.renderSessionGraph();
+  assert.equal(elements.sessionGraphContent.attributes.transform, allZoomed);
+  assert.match(elements.sessionGraphCoverage.textContent, /Partial coverage \(3\/5 Sessions\)/);
+  inspect(manager);
+  assert.match(elements.sessionGraphDetails.querySelectorAll('div').at(-1).textContent, /0 sent · 0 received/);
+  inspect(failed);
+  assert.equal(elements.sessionGraphDetails.querySelectorAll('div').at(-1).textContent, 'Agora counts unavailable');
+  assert.equal(requests, 1);
+  const refreshCounts = elements.sessionGraphRefresh;
+  await refreshCounts.click();
+  assert.deepEqual(labels(), ['2/h', '7/h']);
+  for (const createdAt of [undefined, 'invalid', '2025-01-01T01:30:00Z', '2025-01-02T00:00:00Z']) {
+    child.createdAt = createdAt;
+    context.renderSessionGraph();
+    assert.deepEqual(labels(), ['—/h', '—/h']);
+    assert.deepEqual(graph.querySelectorAll('text').map(label => label.textContent).sort(), ['2', '7']);
+    assert.ok(width(worker) > 0 && Number.isFinite(width(worker)));
+  }
+  for (const response of [{ok: false, status: 404}, {ok: true, json: () => ({uids: [], pairs: []})},
+    {ok: true, json: () => ({uids: [worker.uid], pairs: counts.pairs})}]) {
+    context.fetch = async () => response;
+    await refreshCounts.click();
+    assert.equal(flows().length, 0);
+    assert.equal(elements.sessionGraphFlowKey.hidden, true);
+    assert.match(elements.sessionGraphCoverage.textContent, /unavailable/);
+  }
+  let finish;
+  context.fetch = () => new Promise(resolve => { finish = resolve; });
+  const pending = refreshCounts.click();
+  assert.ok(refreshCounts.disabled);
+  state.namespaceGeneration++;
+  context.renderSessionGraph();
+  finish({ok: true, json: () => counts});
+  await pending;
+  assert.equal(flows().length, 0);
+  assert.equal(elements.sessionGraphFlows.checked, false);
+  assert.equal(elements.sessionGraphCoverage.hidden, true);
+  state.sessionSearch = {matches: new Map([[context.sessionViewKey(child), [{id: ''}]]]), pending: false};
+  context.renderSessionGraph();
+  assert.deepEqual(names(), ['child']);
+  assert.equal(elements.sessionGraphTeam.value, '');
+  assert.equal(state.selected, manager);
+  assert.deepEqual(actions, []);
+  links().find(link => link.textContent === 'Open chat').click();
+  assert.deepEqual(actions, [[child, true, ''], 'sessions']);
 }
 
 function testNamespaceMapScope() {
@@ -838,4 +1078,5 @@ testResourceDetailsIgnoreStaleResponses()
   .then(() => testRefreshReportsOptionFailures())
   .then(() => testResourceInspectorSummaryRelationshipsAndClose())
   .then(() => testResourceDetailTabsSupportKeyboardNavigation())
+  .then(() => testSessionGraph())
   .then(() => process.stdout.write('Console resources tests passed\n'));

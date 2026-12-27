@@ -278,6 +278,7 @@ for (const [name, hide] of [
   ['background tab', h => { h.document.visibilityState = 'hidden'; }],
   ['unfocused window', h => { h.document.hasFocus = () => false; }],
   ['overview', h => { h.state.consoleView = 'overview'; }],
+  ['Session graph', h => { h.state.consoleView = 'sessionGraph'; }],
   ['another conversation view', h => { h.elements.messages.hidden = true; }],
   ['history replay', h => { h.state.replayingHistory = true; }],
   ['history not loaded', h => { h.state.currentView.historyLoaded = false; }],

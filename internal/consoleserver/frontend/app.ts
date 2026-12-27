@@ -76,6 +76,7 @@ interface SessionSummary {
   displayName?: string;
   namespace: string;
   uid?: string;
+  managerUID?: string;
   provider: string;
   model?: string;
   credentialName?: string;
@@ -84,6 +85,7 @@ interface SessionSummary {
   waitingForInput?: boolean;
   createdAt?: string;
   lastActivityAt?: string;
+  usage?: {inputTokens?: number; outputTokens?: number; costUSD?: string};
   alertsMuted?: boolean;
   lastNotification?: {id: string; type: 'InputRequested' | 'TurnCompleted' | 'TurnFailed'; eventTime: string};
   readNotificationId?: string;
@@ -460,6 +462,22 @@ const elements = requireElements({
   sessionActionDelete: document.querySelector('#session-action-delete'),
   overviewButton: document.querySelector('#console-overview'),
   sessionsButton: document.querySelector('#console-sessions'),
+  sessionGraphButton: document.querySelector('#console-session-graph'),
+  sessionGraphView: document.querySelector('#session-graph-view'),
+  sessionGraph: document.querySelector('#session-graph'),
+  sessionGraphContent: document.querySelector('#session-graph-content'),
+  sessionGraphDetails: document.querySelector('#session-graph-details'),
+  sessionGraphEmpty: document.querySelector('#session-graph-empty'),
+  sessionGraphZoom: document.querySelector('#session-zoom'),
+  sessionGraphTeam: document.querySelector('#session-graph-team'),
+  sessionGraphCount: document.querySelector('#session-graph-count'),
+  sessionGraphCurrent: document.querySelector('#session-graph-current'),
+  sessionGraphRates: document.querySelector('#session-graph-rates'),
+  sessionGraphFlows: document.querySelector('#session-graph-flows'),
+  sessionGraphRefresh: document.querySelector('#session-graph-refresh'),
+  sessionGraphCoverage: document.querySelector('#session-graph-coverage'),
+  sessionGraphFlowKey: document.querySelector('#session-graph-flow-key'),
+  sessionGraphClear: document.querySelector('#session-graph-clear'),
   sessionsAttentionCount: document.querySelector('#sessions-attention-count'),
   markCompletedRead: document.querySelector('#mark-completed-read'),
   resourcesButton: document.querySelector('#console-resources'),
@@ -657,6 +675,7 @@ const state = {
   socket: null as WebSocket | null,
   socketGeneration: 0,
   reconnectTimer: null as number | null,
+  connectionDeferred: false,
   reconnectDelay: 800,
   bottomScrollFrame: null as number | null,
   messagesScrollTop: 0,
@@ -1161,7 +1180,10 @@ function updateConsoleLocation(replace = false) {
   url.pathname = state.consoleView === 'resource' && state.resourceDetail
     ? resourcePagePath(state.resourceDetail.collection.resource, state.resourceDetail.item)
     : state.consoleView === 'sessions' && state.selected ? sessionPagePath(state.selected)
+    : state.consoleView === 'sessionGraph' && state.namespace ? `/namespaces/${encodeURIComponent(state.namespace)}/sessions`
     : ['resources', 'sessions'].includes(state.consoleView) && state.namespace ? `/namespaces/${encodeURIComponent(state.namespace)}/${state.consoleView}` : '/';
+  if (state.consoleView === 'sessionGraph') url.searchParams.set('sessionView', 'graph');
+  else url.searchParams.delete('sessionView');
   if (state.namespace) url.searchParams.set('namespace', state.namespace);
   else url.searchParams.delete('namespace');
   if (url.pathname !== '/') url.searchParams.delete('namespace');
@@ -1214,6 +1236,8 @@ async function applyConsoleLocation() {
       if (!session) throw new Error(`Session ${namespace}/${name} is no longer available`);
       selectSession(session, false, {updateLocation: false});
       setConsoleView('sessions', {updateLocation: false});
+    } else if (url.searchParams.get('sessionView') === 'graph') {
+      setConsoleView('sessionGraph', {updateLocation: false});
     } else {
       selectSession(null, false, {updateLocation: false});
       setConsoleView(sessionRoute ? 'sessions' : 'overview', {updateLocation: false});
@@ -1257,10 +1281,12 @@ function resourceCollections() {
 }
 
 function setConsoleView(view: string, {updateLocation = true} = {}) {
-  state.consoleView = ['overview', 'sessions', 'resources', 'resource', 'admin'].includes(view) ? view : 'overview';
+  if (state.consoleView === 'sessionGraph' && view !== 'sessionGraph') clearSessionFlows();
+  state.consoleView = ['overview', 'sessions', 'sessionGraph', 'resources', 'resource', 'admin'].includes(view) ? view : 'overview';
   if (state.resourceDetail && state.consoleView !== 'resource') closeResourceDetail(false, {updateLocation: false});
   elements.overviewView.hidden = state.consoleView !== 'overview';
   elements.sessionsView.hidden = state.consoleView !== 'sessions';
+  elements.sessionGraphView.hidden = state.consoleView !== 'sessionGraph';
   elements.resourcesView.hidden = !['resources', 'resource'].includes(state.consoleView);
   elements.resourceDetailPanel.hidden = state.consoleView !== 'resource';
   elements.adminView.hidden = state.consoleView !== 'admin';
@@ -1268,6 +1294,7 @@ function setConsoleView(view: string, {updateLocation = true} = {}) {
   for (const [button, name] of [
     [elements.overviewButton, 'overview'],
     [elements.sessionsButton, 'sessions'],
+    [elements.sessionGraphButton, 'sessionGraph'],
     [elements.resourcesButton, 'resources'],
     [elements.adminButton, 'admin'],
   ] as Array<[ConsoleElement, string]>) {
@@ -1275,7 +1302,9 @@ function setConsoleView(view: string, {updateLocation = true} = {}) {
     else button.removeAttribute('aria-current');
   }
   if (updateLocation && state.consoleView === 'sessions' && !state.selected && state.sessions.length) selectSession(state.sessions[0]);
+  if (state.consoleView === 'sessionGraph') renderSessionGraph();
   if (state.consoleView === 'sessions') {
+    if (state.connectionDeferred) connectSocket();
     resizeComposer();
     updateCurrentRequest();
   }
@@ -2679,6 +2708,7 @@ function sessionAttentionLabel(session: SessionSummary) {
 }
 
 function syncCompletionReads(sessions: SessionSummary[]) {
+  if (state.consoleView === 'sessionGraph') return;
   const current = new Set(sessions.map(sessionViewKey));
   for (const reads of [pendingCompletionReads, rejectedCompletionReads]) {
     for (const key of reads.keys()) {
@@ -3607,6 +3637,519 @@ function createPullRequestLink(pullRequest: SessionPullRequest | undefined, clas
   return link;
 }
 
+function sessionRelationships(sessions: SessionSummary[]) {
+  const graph = new dagre.graphlib.Graph();
+  const byUID = new Map<string, string>();
+  for (const session of sessions) {
+    const key = sessionViewKey(session);
+    graph.setNode(key, session);
+    if (session.uid) byUID.set(session.uid, key);
+  }
+  for (const session of sessions) {
+    const manager = session.managerUID && byUID.get(session.managerUID);
+    const worker = sessionViewKey(session);
+    if (manager && manager !== worker) graph.setEdge(manager, worker);
+  }
+  // Each worker has at most one manager, so its incoming edge belongs to the cycle.
+  for (const cycle of dagre.graphlib.alg.findCycles(graph)) {
+    for (const key of cycle) graph.removeEdge(graph.inEdges(key)![0]);
+  }
+  return graph;
+}
+
+function sessionGraphStatus(session: SessionSummary) {
+  const status = sessionDisplayStatus(session);
+  if (sessionAttentionLabel(session) === 'Input requested') return 'Waiting for input';
+  if (session.lastNotification?.type === 'TurnFailed' && ['Idle', 'Ready', 'Suspended'].includes(status)) return 'Last turn failed';
+  return status;
+}
+
+function sessionGraphUsage(usage: SessionSummary['usage']) {
+  const tokens = (value?: number) => value == null ? '—' : value.toLocaleString();
+  const cost = usage?.costUSD ? `$${usage.costUSD}` : '—';
+  return `Tokens ${tokens(usage?.inputTokens)} in / ${tokens(usage?.outputTokens)} out · Cost ${cost}`;
+}
+
+function sessionGraphRates(sessions: SessionSummary[], now: number) {
+  const samples = sessions.map(({createdAt, usage}) => {
+    const hours = (now - Date.parse(createdAt || '')) / 3600000;
+    const {costUSD, inputTokens, outputTokens} = usage || {};
+    const cost = costUSD && /^\d+(\.\d+)?$/.test(costUSD) ? Number(costUSD) : NaN;
+    const tokens = inputTokens != null && outputTokens != null ? inputTokens + outputTokens : NaN;
+    return {hours, cost, tokens};
+  });
+  const comparable = samples.filter(sample => sample.hours > 0);
+  const dollars = comparable.length > 0 && comparable.every(sample => Number.isFinite(sample.cost));
+  const unit = dollars ? 'USD/hour' : 'tokens/hour';
+  const rates = samples.map(({hours, cost, tokens}) => hours > 0 ? (dollars ? cost : tokens) / hours : NaN);
+  const max = rates.reduce((peak, rate) => Number.isFinite(rate) ? Math.max(peak, rate) : peak, 0);
+  const nodes = new Map(sessions.map((session, index) => {
+    const rate = rates[index];
+    const known = Number.isFinite(rate) && rate >= 0;
+    // Interpolate area so even zero usage leaves room for the icon.
+    const diameter = known ? Math.sqrt(36 ** 2 + (72 ** 2 - 36 ** 2) * (max ? rate / max : 0)) : 44;
+    const label = known ? `${rate.toLocaleString(undefined, {maximumSignificantDigits: 3})} ${unit}` : 'Rate unavailable';
+    return [session, {diameter, known, label}];
+  }));
+  return {unit, nodes};
+}
+
+interface SessionMessageCounts {
+  uids: string[];
+  pairs: {sender: string; recipient: string; count: number}[];
+}
+
+function validSessionCounts(data: SessionMessageCounts) {
+  if (!Array.isArray(data?.uids) || !Array.isArray(data.pairs)) return false;
+  const covered = new Set(data.uids);
+  if (covered.size !== data.uids.length || !data.uids.every(uid => typeof uid === 'string' && uid)) return false;
+  const seen = new Set<string>();
+  for (const pair of data.pairs) {
+    if (!pair || !covered.has(pair.sender) || !covered.has(pair.recipient) || pair.sender === pair.recipient
+      || !Number.isSafeInteger(pair.count) || pair.count <= 0) return false;
+    const key = JSON.stringify([pair.sender, pair.recipient]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+}
+
+interface SessionFlows {
+  generation: number;
+  controller: AbortController;
+  status: string;
+  counts?: SessionMessageCounts & {capturedAt: number};
+}
+
+let sessionFlows: SessionFlows | undefined;
+
+function clearSessionFlows() {
+  sessionFlows?.controller.abort();
+  sessionFlows = undefined;
+  elements.sessionGraphFlows.checked = false;
+  elements.sessionGraphRefresh.disabled = false;
+}
+
+async function refreshSessionFlows() {
+  const {namespace, namespaceGeneration: generation} = state;
+  if (state.consoleView !== 'sessionGraph' || !namespace || !elements.sessionGraphFlows.checked || elements.sessionGraphRefresh.disabled) return;
+  const controller = new AbortController();
+  const snapshot: SessionFlows = {generation, controller, status: 'Loading Agora deliveries…'};
+  sessionFlows = snapshot;
+  elements.sessionGraphRefresh.disabled = true;
+  renderSessionGraph();
+  const timeout = setTimeout(() => controller.abort(), 25000);
+  try {
+    const response = await fetch(`/api/session-message-counts/${encodeURIComponent(namespace)}`,
+      {signal: controller.signal, cache: 'no-store'});
+    const counts = response.ok ? await response.json() : null;
+    if (validSessionCounts(counts)) {
+      snapshot.counts = {...counts, capturedAt: Date.now()};
+      snapshot.status = '';
+    } else {
+      snapshot.status = response.status === 429 ? 'Agora busy. Wait a few seconds and refresh.' : 'Agora counts unavailable';
+    }
+  } catch {
+    snapshot.status = 'Agora counts unavailable';
+  } finally {
+    clearTimeout(timeout);
+  }
+  if (sessionFlows !== snapshot) return;
+  elements.sessionGraphRefresh.disabled = false;
+  renderSessionGraph();
+}
+
+interface SessionGraphMetrics {
+  diameter: number;
+  label: string;
+  known: boolean;
+  deliveries?: string;
+}
+
+let inspectedSession = '';
+function inspectSessionNode(session: SessionSummary, metrics: SessionGraphMetrics) {
+  inspectedSession = sessionViewKey(session);
+  for (const node of elements.sessionGraph.querySelectorAll('button')) {
+    node.setAttribute('aria-pressed', String(node.dataset.node === inspectedSession));
+  }
+  const details = elements.sessionGraphDetails;
+  const active = document.activeElement;
+  const focusedLink = active && details.contains(active) && (active as HTMLElement).className;
+  const info = document.createElement('div');
+  const title = document.createElement('strong');
+  const label = sessionDisplayName(session);
+  title.textContent = label === session.name ? label : `${label} (${session.name})`;
+  const meta = document.createElement('div');
+  const status = sessionGraphStatus(session);
+  meta.textContent = [providerLabel(session.provider), status, status === 'Last turn failed' && session.phase === 'Suspended' ? session.phase : '',
+    formatSessionRecency(session), metrics.label].filter(Boolean).join(' · ');
+  const usage = document.createElement('div');
+  usage.textContent = sessionGraphUsage(session.usage);
+  usage.title = 'Input and output tokens and provider-reported cost in USD. A dash means unavailable.';
+  info.append(title, meta, usage);
+  if (metrics.deliveries) {
+    const deliveries = document.createElement('div');
+    deliveries.textContent = metrics.deliveries;
+    info.append(deliveries);
+  }
+  const open = document.createElement('a');
+  open.className = 'secondary-button';
+  open.href = sessionPagePath(session);
+  open.textContent = 'Open chat';
+  open.setAttribute('aria-label', `Open chat for ${session.name}`);
+  open.addEventListener('click', event => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    selectSession(session, true, {subsessionID: ''});
+    setConsoleView('sessions');
+  });
+  details.replaceChildren(info);
+  const pr = createPullRequestLink(session.pullRequest, 'session-graph-pr');
+  if (pr) details.append(pr);
+  details.append(open);
+  if (focusedLink) Array.from(details.querySelectorAll('a')).find(link => link.className === focusedLink)?.focus({preventScroll: true});
+}
+
+function sessionGraphNode(session: SessionSummary, metrics: SessionGraphMetrics, manager: boolean, parent?: SessionSummary) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'session-node';
+  button.dataset.node = sessionViewKey(session);
+  const status = sessionGraphStatus(session);
+  button.dataset.status = status === 'Last turn failed' ? 'Failed' : status;
+  const name = document.createElement('strong');
+  name.textContent = sessionDisplayName(session);
+  const activity = document.createElement('span');
+  activity.textContent = [status, formatSessionRecency(session, true)].filter(Boolean).join(' · ');
+  const rate = document.createElement('span');
+  rate.textContent = metrics.label;
+  button.dataset.rate = metrics.known ? 'known' : 'unknown';
+  const icon = graphSVG('svg', {viewBox: '0 0 24 24', width: metrics.diameter, height: metrics.diameter, 'aria-hidden': 'true'});
+  icon.append(graphSVG('path', {d: manager
+    ? 'M9 2h6v6H9zM2 16h6v6H2zM16 16h6v6h-6zM12 8v4M5 16v-4h14v4'
+    : 'M4 6l6 6-6 6M13 18h7'}));
+  button.title = [session.name, parent && `Manager: ${parent.name}`, metrics.label, sessionGraphUsage(session.usage), metrics.deliveries].filter(Boolean).join('\n');
+  button.setAttribute('aria-label', [name.textContent, activity.textContent, parent && 'managed by ' + parent.name, metrics.label, metrics.deliveries].filter(Boolean).join(', '));
+  button.append(icon, name, activity, rate);
+  button.addEventListener('click', event => {
+    if (!event.detail || !sessionCamera.dragged) inspectSessionNode(session, metrics);
+  });
+  return button;
+}
+
+const sessionCamera = {x: 0, y: 0, scale: 1, width: 0, height: 0, dragged: false, restoringFocus: false, automatic: true};
+function moveSessionGraph(x: number, y: number, scale = sessionCamera.scale) {
+  Object.assign(sessionCamera, {x, y, scale, automatic: false});
+  elements.sessionGraphContent.setAttribute('transform', `translate(${x} ${y}) scale(${scale})`);
+  elements.sessionGraphZoom.textContent = `${Math.round(scale * 100)}%`;
+}
+
+function fitSessionGraph(initial = false) {
+  const {clientWidth, clientHeight} = elements.sessionGraph;
+  const {width, height} = sessionCamera;
+  if (!width || !height) return;
+  const fit = Math.min(1, clientWidth / width, clientHeight / height);
+  const scale = initial ? Math.max(0.88, fit) : fit;
+  moveSessionGraph((clientWidth - width * scale) / 2, Math.max(0, (clientHeight - height * scale) / 2), scale);
+  sessionCamera.automatic = initial;
+}
+
+function zoomSessionGraph(factor: number, x = elements.sessionGraph.clientWidth / 2, y = elements.sessionGraph.clientHeight / 2) {
+  const camera = sessionCamera;
+  const scale = Math.min(3, Math.max(Math.min(camera.scale, 0.2), camera.scale * factor));
+  const ratio = scale / camera.scale;
+  moveSessionGraph(x + (camera.x - x) * ratio, y + (camera.y - y) * ratio, scale);
+}
+
+function bindSessionGraph() {
+  const graph = elements.sessionGraph;
+  elements.sessionGraphFlows.addEventListener('change', () => {
+    if (elements.sessionGraphFlows.checked) return refreshSessionFlows();
+    clearSessionFlows();
+    renderSessionGraph();
+  });
+  elements.sessionGraphRefresh.addEventListener('click', refreshSessionFlows);
+  const pointers = new Map<number, PointerEvent>();
+  function gesture() {
+    const [a, b = a] = pointers.values();
+    const bounds = graph.getBoundingClientRect();
+    return {x: (a.clientX + b.clientX) / 2 - bounds.left, y: (a.clientY + b.clientY) / 2 - bounds.top,
+      distance: Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY)};
+  }
+  graph.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    sessionCamera.dragged = pointers.size > 0;
+    pointers.set(event.pointerId, event);
+    ((event.target as Element).closest('button') || graph).setPointerCapture(event.pointerId);
+  });
+  graph.addEventListener('pointermove', event => {
+    const previous = pointers.get(event.pointerId);
+    if (!previous) return;
+    if (!sessionCamera.dragged && Math.hypot(event.clientX - previous.clientX, event.clientY - previous.clientY) < 3) return;
+    const before = gesture();
+    pointers.set(event.pointerId, event);
+    const after = gesture();
+    const dx = after.x - before.x, dy = after.y - before.y;
+    sessionCamera.dragged = true;
+    moveSessionGraph(sessionCamera.x + dx, sessionCamera.y + dy);
+    if (before.distance && after.distance) zoomSessionGraph(after.distance / before.distance, after.x, after.y);
+  });
+  // A refresh can remove the capturing node, sending lostpointercapture to the document.
+  const release = (event: PointerEvent) => pointers.delete(event.pointerId);
+  document.addEventListener('lostpointercapture', release, true);
+  document.addEventListener('pointerup', release, true);
+  document.addEventListener('pointercancel', release, true);
+  graph.addEventListener('wheel', event => {
+    event.preventDefault();
+    const rect = graph.getBoundingClientRect();
+    zoomSessionGraph(Math.exp(-event.deltaY * 0.002), event.clientX - rect.left, event.clientY - rect.top);
+  }, {passive: false});
+  graph.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const {x, y} = sessionCamera;
+    switch (event.key) {
+      case 'ArrowUp': moveSessionGraph(x, y + 60); break;
+      case 'ArrowDown': moveSessionGraph(x, y - 60); break;
+      case 'ArrowLeft': moveSessionGraph(x + 60, y); break;
+      case 'ArrowRight': moveSessionGraph(x - 60, y); break;
+      case '+': case '=': zoomSessionGraph(1.25); break;
+      case '-': zoomSessionGraph(0.8); break;
+      case '0': fitSessionGraph(); break;
+      default: return;
+    }
+    event.preventDefault();
+  });
+  graph.addEventListener('focusin', event => {
+    const node = event.target as HTMLElement;
+    if (!node.dataset.node || pointers.size || sessionCamera.restoringFocus) return;
+    const bounds = graph.getBoundingClientRect(), box = node.getBoundingClientRect();
+    if (box.left < bounds.left || box.right > bounds.right || box.top < bounds.top || box.bottom > bounds.bottom) {
+      moveSessionGraph(sessionCamera.x + bounds.left - box.left + (bounds.width - box.width) / 2,
+        sessionCamera.y + bounds.top - box.top + (bounds.height - box.height) / 2);
+    }
+  });
+  requiredElement('#session-zoom-in').addEventListener('click', () => zoomSessionGraph(1.25));
+  requiredElement('#session-zoom-out').addEventListener('click', () => zoomSessionGraph(0.8));
+  requiredElement('#session-zoom-fit').addEventListener('click', () => fitSessionGraph());
+  new ResizeObserver(() => {
+    if (state.consoleView === 'sessionGraph') renderSessionGraph();
+  }).observe(graph);
+}
+
+function sessionFlowRate(sender: SessionSummary, recipient: SessionSummary, count: number, capturedAt: number) {
+  const start = Math.max(Date.parse(sender.createdAt || ''), Date.parse(recipient.createdAt || ''));
+  const hours = (capturedAt - start) / 3600000;
+  return hours > 0 ? count / hours : undefined;
+}
+
+function sessionGraphLayout(graph: ReturnType<typeof sessionRelationships>, metrics: Map<SessionSummary, SessionGraphMetrics>, width: number) {
+  const layout = new dagre.graphlib.Graph({multigraph: true});
+  const coverage = elements.sessionGraphCoverage;
+  coverage.textContent = sessionFlows?.status || '';
+  const counts = sessionFlows?.counts;
+  const byUID = new Map<string, string>();
+  for (const key of graph.nodes()) {
+    const session = graph.node(key);
+    if (session.uid) byUID.set(session.uid, key);
+    const {diameter} = metrics.get(session)!;
+    layout.setNode(key, {width, height: 70 + diameter, diameter});
+  }
+  for (const edge of graph.edges()) layout.setEdge(edge, {weight: 10});
+  let maxRate = 0;
+  if (!counts) return {layout, maxRate};
+
+  const covered = new Map(counts.uids.filter(uid => byUID.has(uid)).map(uid => [uid, {sent: 0, received: 0}]));
+  // Route both directions in parallel lanes without letting message cycles invert the reporting hierarchy.
+  const order = new Map(dagre.graphlib.alg.topsort(graph).map((key, index) => [key, index]));
+  let total = 0;
+  for (const {sender, recipient, count} of counts.pairs) {
+    const from = byUID.get(sender), to = byUID.get(recipient);
+    if (!from || !to) continue;
+    total += count;
+    covered.get(sender)!.sent += count;
+    covered.get(recipient)!.received += count;
+    const rate = sessionFlowRate(graph.node(from), graph.node(to), count, counts.capturedAt);
+    if (rate !== undefined) maxRate = Math.max(maxRate, rate);
+    const hourly = rate?.toLocaleString(undefined, {notation: 'compact', maximumSignificantDigits: 3}) ?? '—';
+    const reverse = order.get(from)! > order.get(to)!;
+    layout.setEdge(reverse ? to : from, reverse ? from : to, {
+      width: Math.max(String(count).length * 9, (hourly.length + 2) * 7) + 14, height: 36,
+      labelpos: 'c', count, rate, hourly, reverse,
+    }, reverse ? 'reverse' : 'forward');
+  }
+  const partial = covered.size < graph.nodeCount();
+  coverage.textContent = covered.size < 2 ? `Agora counts unavailable · ${covered.size}/${graph.nodeCount()} Sessions covered`
+    : `${total} retained deliveries · ${partial ? `Partial coverage (${covered.size}/${graph.nodeCount()} Sessions)` : 'All visible Sessions covered'}`;
+  for (const [session, node] of metrics) {
+    const stats = session.uid && covered.get(session.uid);
+    node.deliveries = stats && covered.size > 1
+      ? `Agora · ${stats.sent} sent · ${stats.received} received${partial ? ' (covered Sessions only)' : ''}`
+      : 'Agora counts unavailable';
+  }
+  elements.sessionGraphFlowKey.hidden = !total;
+  return {layout, maxRate};
+}
+
+function sessionEdgePath(upper, lower, points: {x: number; y: number}[], reverse: boolean) {
+  // Dagre stops at the rectangular label boxes. Anchor arrows to the caption and circle instead.
+  const offset = points[1].x - upper.x;
+  points[0] = {x: upper.x + 40 * Math.tanh(offset / 90), y: upper.y + upper.height / 2};
+  const cy = lower.y - lower.height / 2 + 8 + lower.diameter / 2;
+  const approach = points[points.length - 2];
+  const angle = Math.atan2(approach.x - lower.x, cy - approach.y);
+  const radius = lower.diameter / 2 + 7;
+  points[points.length - 1] = {x: lower.x + radius * Math.sin(angle), y: cy - radius * Math.cos(angle)};
+  if (reverse) points.reverse();
+  if (points.length !== 3) return 'M' + points.map(p => `${p.x},${p.y}`).join(' L');
+  // Pass through the label at the midpoint of the quadratic curve.
+  const [a, mid, b] = points;
+  const cx = 2 * mid.x - (a.x + b.x) / 2;
+  const controlY = 2 * mid.y - (a.y + b.y) / 2;
+  return `M${a.x} ${a.y} Q${cx} ${controlY} ${b.x} ${b.y}`;
+}
+
+function drawSessionGraph(graph: ReturnType<typeof sessionRelationships>, metrics: Map<SessionSummary, SessionGraphMetrics>) {
+  const content = elements.sessionGraphContent;
+  const activeKey = (document.activeElement as HTMLElement | null)?.dataset.node;
+  content.replaceChildren();
+  const available = elements.sessionGraph.clientWidth;
+  const narrow = available < 560;
+  const width = narrow ? 154 : 192;
+  const {layout: connections, maxRate} = sessionGraphLayout(graph, metrics, width);
+  let x = 0, y = 0, rowHeight = 0, totalWidth = 0;
+  const components = dagre.graphlib.alg.components(connections).sort((a, b) => b.length - a.length);
+  for (const keys of components) {
+    const layout = new dagre.graphlib.Graph({multigraph: true});
+    layout.setGraph({rankdir: 'TB', nodesep: narrow ? 14 : 56, ranksep: narrow ? 32 : 48, edgesep: 30, marginx: 12, marginy: narrow ? 8 : 18});
+    for (const key of keys) {
+      layout.setNode(key, connections.node(key));
+      for (const edge of connections.outEdges(key) || []) layout.setEdge(edge, connections.edge(edge));
+    }
+    dagre.layout(layout);
+    const size = layout.graph();
+    if (x && x + size.width > available) {
+      y += rowHeight;
+      x = rowHeight = 0;
+    }
+    const team = graphSVG('g', {transform: `translate(${x} ${y})`});
+    const labels = graphSVG('g');
+    for (const edge of layout.edges()) {
+      const {points, count, rate, hourly, reverse, x, y, width, height} = layout.edge(edge);
+      const from = reverse ? edge.w : edge.v, to = reverse ? edge.v : edge.w;
+      const path = graphSVG('path', {class: count ? 'session-flow' : 'session-edge', 'data-source': from, 'data-target': to,
+        d: sessionEdgePath(layout.node(edge.v), layout.node(edge.w), points, reverse),
+        'marker-end': count ? 'url(#flow-arrow)' : 'url(#session-arrow)'});
+      team.append(path);
+      if (count) {
+        path.setAttribute('stroke-width', String(rate === undefined ? 2 : 1.5 + 4.5 * rate / maxRate));
+        const average = rate === undefined ? 'hourly rate unavailable' : `${hourly} per hour on average`;
+        const label = graphSVG('text', {class: 'session-flow-count', x, y: y - 2, 'text-anchor': 'middle', role: 'img',
+          'aria-label': `${graph.node(from).name} to ${graph.node(to).name}: ${count} retained Agora deliveries, ${average}`});
+        label.textContent = String(count);
+        const rateLabel = graphSVG('tspan', {x, dy: 15});
+        rateLabel.textContent = `${hourly}/h`;
+        label.append(rateLabel);
+        labels.append(graphSVG('rect', {class: 'session-flow-label', x: x - width / 2, y: y - height / 2, width, height, rx: 8}), label);
+      }
+    }
+    team.append(labels);
+    for (const key of keys) {
+      const node = layout.node(key);
+      const height = node.height;
+      const object = graphSVG('foreignObject', {x: node.x - width / 2, y: node.y - height / 2, width, height});
+      const [parent] = graph.predecessors(key) || [];
+      const session = graph.node(key);
+      object.append(sessionGraphNode(session, metrics.get(session)!, Boolean(graph.outEdges(key)?.length), parent && graph.node(parent)));
+      team.append(object);
+    }
+    content.append(team);
+    x += size.width;
+    rowHeight = Math.max(rowHeight, size.height);
+    totalWidth = Math.max(totalWidth, x);
+  }
+  sessionCamera.width = totalWidth;
+  sessionCamera.height = y + rowHeight;
+  if (activeKey) {
+    sessionCamera.restoringFocus = true;
+    Array.from(content.querySelectorAll('button')).find(node => node.dataset.node === activeKey)?.focus({preventScroll: true});
+    sessionCamera.restoringFocus = false;
+  }
+}
+
+let sessionGraphSignature = '';
+let sessionGraphScope = '';
+
+function renderSessionGraph() {
+  const {sessionGraph: canvas, sessionGraphTeam: scope} = elements;
+  if (sessionFlows && sessionFlows.generation !== state.namespaceGeneration) clearSessionFlows();
+  const search = state.sessionSearch;
+  const namespaceSessions = state.sessions.filter(session => session.namespace === state.namespace);
+  const sessions = namespaceSessions.filter(session => !search || search.matches.get(sessionViewKey(session))?.length);
+  // Keep nodes in place when activity changes the order of the Session list.
+  sessions.sort((a, b) => a.name.localeCompare(b.name));
+  const current = elements.sessionGraphCurrent.checked;
+  const filters = [state.namespace, current, Boolean(search), canvas.clientWidth];
+  const now = Date.now();
+  const signature = JSON.stringify([filters, scope.value, sessions, namespaceSessions.length, search?.pending, sessionFlows?.status, Math.floor(now / 60000)]);
+  if (signature === sessionGraphSignature) return;
+  sessionGraphSignature = signature;
+  const graph = sessionRelationships(sessions);
+  const managers = graph.nodes().filter(key => graph.outEdges(key)?.length);
+  const focused = managers.includes(scope.value) ? scope.value : '';
+  const view = JSON.stringify([filters, focused]);
+  scope.replaceChildren();
+  addOption(scope, '', 'All Sessions');
+  for (const key of managers) {
+    const manager = graph.node(key);
+    const label = sessionDisplayName(manager);
+    addOption(scope, key, label === manager.name ? label : `${label} (${manager.name})`);
+  }
+  scope.disabled = !managers.length;
+  scope.value = focused;
+  elements.sessionGraphClear.hidden = !search;
+
+  const team = focused ? dagre.graphlib.alg.preorder(graph, focused) : graph.nodes();
+  const visible = new Set<string>();
+  let running = 0, waiting = 0, failed = 0;
+  for (const key of team) {
+    const status = sessionGraphStatus(graph.node(key));
+    if (status === 'Active') running++;
+    else if (status === 'Waiting for input') waiting++;
+    else if (status === 'Failed' || status === 'Last turn failed') failed++;
+    else if (current) continue;
+    let ancestor: string | undefined = key;
+    while (ancestor && !visible.has(ancestor)) {
+      visible.add(ancestor);
+      if (ancestor === focused) break;
+      ancestor = graph.predecessors(ancestor)?.[0];
+    }
+  }
+  elements.sessionGraphCount.textContent = `${visible.size} of ${namespaceSessions.length} Sessions · ${running} active · ${waiting} waiting · ${failed} failed`;
+  elements.sessionGraphEmpty.hidden = Boolean(visible.size);
+  elements.sessionGraphDetails.hidden = !visible.size;
+  elements.sessionGraphRates.hidden = !visible.size;
+  elements.sessionGraphFlows.disabled = !state.namespace;
+  elements.sessionGraphRefresh.hidden = elements.sessionGraphCoverage.hidden = !sessionFlows || !visible.size;
+  elements.sessionGraphFlowKey.hidden = true;
+  if (!visible.size) {
+    elements.sessionGraphContent.replaceChildren();
+    elements.sessionGraphEmpty.textContent = !state.namespace ? 'Select a namespace to view Sessions.' : !namespaceSessions.length
+      ? `No Sessions in ${state.namespace}.` : search?.pending ? 'Searching…' : 'No matching Sessions.';
+    sessionGraphScope = '';
+    return;
+  }
+  const filtered = graph.filterNodes(key => visible.has(key));
+  const {unit, nodes} = sessionGraphRates(filtered.nodes().map(key => graph.node(key)), now);
+  elements.sessionGraphRates.textContent = `Node area · ${unit} since creation, including idle time · Dashed circle = unavailable`;
+  drawSessionGraph(filtered, nodes);
+  const selected = state.selected ? sessionViewKey(state.selected) : '';
+  const inspect = [inspectedSession, selected, focused].find(key => visible.has(key)) || filtered.sources()[0];
+  const session = graph.node(inspect);
+  inspectSessionNode(session, nodes.get(session)!);
+  if (sessionGraphScope !== view || sessionCamera.automatic) fitSessionGraph(true);
+  sessionGraphScope = view;
+}
+
 function clearSessionSearch() {
   const search = state.sessionSearch;
   if (!search) return;
@@ -3700,6 +4243,7 @@ function renderSessionSearch(search: SessionSearch) {
 
 function renderSessions() {
   renderSessionAttentionCount();
+  if (state.consoleView === 'sessionGraph') renderSessionGraph();
   scheduleCompletionRead();
   if (state.sessionActionKey) state.sessionActionTrigger = null;
   elements.list.replaceChildren();
@@ -5315,6 +5859,7 @@ function updateComposerAction() {
 }
 
 function closeSocket() {
+  state.connectionDeferred = false;
   state.jumpToLatestPending = false;
   state.changesRequestID = '';
   state.changesRefreshPending = false;
@@ -5338,6 +5883,10 @@ function closeSocket() {
 
 function connectSocket() {
   if (!state.selected || state.selected.phase !== 'Ready' || state.selected.resetting) return;
+  if (state.consoleView === 'sessionGraph') {
+    state.connectionDeferred = true;
+    return;
+  }
   const pinToBottom = state.pinHistoryToBottom || messagesNearBottom();
   closeSocket();
   state.replayingHistory = true;
@@ -8500,6 +9049,15 @@ function interruptActiveTurn() {
 
 elements.overviewButton.addEventListener('click', () => setConsoleView('overview'));
 elements.sessionsButton.addEventListener('click', () => setConsoleView('sessions'));
+bindSessionGraph();
+elements.sessionGraphButton.addEventListener('click', () => setConsoleView('sessionGraph'));
+requiredElement('#session-list-button').addEventListener('click', () => setConsoleView('sessions'));
+elements.sessionGraphCurrent.addEventListener('change', renderSessionGraph);
+elements.sessionGraphTeam.addEventListener('change', renderSessionGraph);
+elements.sessionGraphClear.addEventListener('click', () => {
+  elements.sessionSearchInput.value = '';
+  clearSessionSearch();
+});
 elements.resourcesButton.addEventListener('click', () => setConsoleView('resources'));
 elements.adminButton.addEventListener('click', () => setConsoleView('admin'));
 elements.addMember.addEventListener('click', () => openMemberDialog());

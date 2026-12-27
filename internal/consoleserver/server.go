@@ -58,6 +58,7 @@ const (
 	sessionApplyManager          = "kelos-console-server"
 	sessionDisplayNameAnnotation = "kelos.dev/session-display-name"
 	sessionSectionAnnotation     = "kelos.dev/session-section"
+	sessionManagerUIDAnnotation  = "kelos.dev/manager-uid"
 	sessionMuteAnnotation        = "kelos.dev/mute-notifications"
 	maxSessionDisplayNameLength  = 64
 	maxSessionSectionLength      = 64
@@ -146,6 +147,7 @@ type sessionSummary struct {
 	DisplayName        string                     `json:"displayName"`
 	Namespace          string                     `json:"namespace"`
 	UID                string                     `json:"uid,omitempty"`
+	ManagerUID         string                     `json:"managerUID,omitempty"`
 	Provider           string                     `json:"provider"`
 	Model              string                     `json:"model,omitempty"`
 	CredentialName     string                     `json:"credentialName,omitempty"`
@@ -1736,6 +1738,7 @@ func summarize(session *kelos.Session) sessionSummary {
 		DisplayName:      sessionDisplayName(session),
 		Namespace:        session.Namespace,
 		UID:              string(session.UID),
+		ManagerUID:       session.Annotations[sessionManagerUIDAnnotation],
 		Provider:         session.Spec.Worker.Type,
 		Model:            session.Status.Model,
 		Phase:            session.Status.Phase,
@@ -2179,7 +2182,7 @@ func (s *Server) index(writer http.ResponseWriter, request *http.Request) {
 
 func consoleLocationQuery(request *http.Request) string {
 	query := url.Values{}
-	for _, key := range []string{"namespace", "session", "uid"} {
+	for _, key := range []string{"namespace", "session", "uid", "sessionView"} {
 		if value := request.URL.Query().Get(key); value != "" {
 			query.Set(key, value)
 		}

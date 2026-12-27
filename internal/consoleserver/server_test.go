@@ -150,6 +150,8 @@ func TestSessionLinksSurviveAuthentication(t *testing.T) {
 		{"/?namespace=team-a&session=worker", false, "/login?namespace=team-a&session=worker"},
 		{"/namespaces/team-a/resources/tasks/build", false, "/login?next=%2Fnamespaces%2Fteam-a%2Fresources%2Ftasks%2Fbuild"},
 		{"/namespaces/team-a/resources", false, "/login?next=%2Fnamespaces%2Fteam-a%2Fresources"},
+		{"/namespaces/team-a/sessions?sessionView=graph", false, "/login?next=%2Fnamespaces%2Fteam-a%2Fsessions&sessionView=graph"},
+		{"/login?next=%2Fnamespaces%2Fteam-a%2Fsessions&sessionView=graph", true, "/namespaces/team-a/sessions?sessionView=graph"},
 		{"/namespaces/team-a/sessions/worker", false, "/login?next=%2Fnamespaces%2Fteam-a%2Fsessions%2Fworker"},
 		{"/namespaces/team-a/resources/sessions/worker", false, "/login?next=%2Fnamespaces%2Fteam-a%2Fresources%2Fsessions%2Fworker"},
 		{"/login?next=%2Fnamespaces%2Fteam-a%2Fsessions%2Fworker", true, "/namespaces/team-a/sessions/worker"},
@@ -918,6 +920,46 @@ func TestSessionSummaryIncludesUID(t *testing.T) {
 	}})
 	if summary.UID != "session-incarnation" {
 		t.Fatalf("Session summary UID = %q, want session-incarnation", summary.UID)
+	}
+}
+
+func TestListSessionsProjectsManagerUID(t *testing.T) {
+	server := testServer(t)
+	for _, session := range []*kelos.Session{
+		{ObjectMeta: metav1.ObjectMeta{Name: "manager", Namespace: "default", UID: "manager-id"}},
+		{ObjectMeta: metav1.ObjectMeta{
+			Name: "worker", Namespace: "default", UID: "worker-id",
+			Annotations: map[string]string{"kelos.dev/manager-uid": "manager-id", "other": "private-value"},
+		}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "outside", Namespace: "another"}},
+	} {
+		if err := server.client.Create(context.Background(), session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/sessions?namespace=default", nil)
+	request.Header.Set("Authorization", "Bearer secret-token")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), "private-value") {
+		t.Fatalf("unexpected list response %d: %s", response.Code, response.Body.String())
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected two Sessions in default, got %v", items)
+	}
+	for _, item := range items {
+		uid, present := item["managerUID"]
+		if item["name"] == "worker" {
+			if uid != "manager-id" {
+				t.Errorf("worker managerUID = %v, want manager-id", uid)
+			}
+		} else if present {
+			t.Errorf("unexpected managerUID on %v", item)
+		}
 	}
 }
 

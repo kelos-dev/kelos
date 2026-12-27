@@ -57,6 +57,9 @@ button { color: inherit; }
 .console-nav button[aria-current="page"] { background: var(--line-soft); font-weight: 600; }
 .console-nav button span { display: grid; place-items: center; color: var(--ink); font-size: 17px; }
 #console-sessions { grid-template-columns: 24px minmax(0, 1fr) auto; }
+.session-nav { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px; }
+#console-session-graph { grid-template-columns: 16px auto; gap: 6px; }
+#console-session-graph svg { width: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
 .console-nav button .attention-count { min-width: 20px; padding: 2px 6px; border-radius: 10px; background: #2563eb; color: #fff; font-size: 11px; font-weight: 600; }
 .attention-count[hidden] { display: none !important; }
 .session-sidebar-header { min-height: 42px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 2px 4px 10px; }
@@ -253,6 +256,59 @@ a.graph-resource:hover, a.graph-resource:focus-visible { background: color-mix(i
 .resource-relationship-focus select { width: 100%; min-width: 0; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; outline: 0; background: var(--card); color: var(--ink); font-size: 12px; }
 .resource-relationship-focus select:focus { border-color: #9b9b9b; box-shadow: 0 0 0 3px rgba(0,0,0,.06); }
 .resource-diagram { min-width: 0; min-height: 360px; padding: 26px; overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background-color: var(--card); background-image: radial-gradient(var(--line-soft) .8px, transparent .8px); background-size: 17px 17px; }
+#session-list-button { margin-left: auto; flex: none; }
+.session-graph-current { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 12px; cursor: pointer; }
+.session-graph-flow-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 8px; font-size: 12px; }
+.session-graph-flow-tools label { display: flex; gap: 6px; cursor: pointer; align-items: center; }
+.session-graph-flow-tools label::after { content: '⇢'; color: var(--attention); font-size: 18px; line-height: 1; }
+.session-graph-current input, .session-graph-flow-tools input { margin: 0; accent-color: var(--accent); }
+#session-graph-coverage { color: var(--muted); }
+#session-graph-refresh { padding: 0 4px; min-height: 24px; font-size: inherit; text-decoration: underline; text-underline-offset: 2px; }
+#session-graph-view .console-page-body { display: flex; flex-direction: column; padding-bottom: 18px; }
+#session-graph-view .session-canvas { position: relative; display: flex; flex: 1 0 auto; flex-direction: column; min-height: 500px; padding: 0; overflow: hidden; }
+.session-graph-tools, #session-graph-details { display: flex; align-items: center; gap: 12px; padding: 12px 16px; color: var(--muted); font-size: 12px; }
+.session-graph-tools { justify-content: space-between; padding-bottom: 0; line-height: 1.5; }
+#session-graph-hint { display: block; }
+.session-graph-tools [role="group"] { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 9px; background: var(--card); }
+.session-graph-tools button { min-width: 36px; min-height: 34px; padding: 4px 10px; border: 0; border-radius: 8px; background: none; color: var(--ink); font-size: 18px; cursor: pointer; }
+.session-graph-tools button:hover { background: var(--line-soft); }
+.session-graph-tools output { min-width: 42px; font-variant-numeric: tabular-nums; text-align: center; }
+#session-zoom-fit { border-left: 1px solid var(--line); border-radius: 0 8px 8px 0; font-size: 12px; font-weight: 600; }
+#session-graph { flex: 1; width: 100%; min-height: 300px; touch-action: none; user-select: none; cursor: grab; outline-offset: -2px; }
+#session-graph:active { cursor: grabbing; }
+.session-edge { fill: none; stroke: var(--faint); stroke-width: 2; }
+#session-arrow { fill: var(--faint); }
+.session-flow { fill: none; stroke: var(--attention); stroke-dasharray: 7 4; stroke-linejoin: round; }
+#session-graph-flow-key { color: var(--attention); line-height: 1.4; }
+#flow-arrow, .session-flow-count { fill: var(--attention); }
+.session-flow-label { fill: var(--card); stroke: color-mix(in srgb, var(--attention) 35%, var(--card)); }
+.session-flow-count { font-size: 15px; font-weight: 700; }
+.session-flow-count tspan { font-size: 13px; font-weight: 600; }
+.session-node { --node-color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; height: 100%; padding: 8px 1px 0; border: 0; background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; }
+.session-node[data-status="Active"] { --node-color: var(--pr-open); }
+.session-node[data-status="Waiting for input"] { --node-color: var(--warning); }
+.session-node[data-status="Failed"] { --node-color: var(--danger); }
+.session-node svg { flex: none; padding: 8px; margin-bottom: 2px; border: 2px solid var(--node-color); border-radius: 50%; background: color-mix(in srgb, var(--node-color) 8%, var(--card)); stroke: var(--node-color); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+.session-node[data-rate="unknown"] svg { border-style: dashed; }
+.session-node[aria-pressed="true"] svg { background: var(--node-color); background-clip: padding-box; stroke: var(--card); box-shadow: 0 0 0 5px color-mix(in srgb, var(--node-color) 17%, transparent); }
+.session-node:hover svg, .session-node:focus-visible svg { outline: 2px solid var(--attention); outline-offset: 3px; }
+.session-node strong, .session-node span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-node strong { font-size: 14px; color: var(--ink); }
+#session-graph-empty { position: absolute; top: 45%; align-self: center; color: var(--muted); font-size: 14px; }
+#session-graph-details { border-top: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; line-height: 1.6; }
+#session-graph-details[hidden] { display: none; }
+#session-graph-details > div { flex: 1 1 280px; overflow-wrap: anywhere; }
+#session-graph-details strong { color: var(--ink); font-size: 14px; }
+#session-graph-details a { font-weight: 600; }
+#session-graph-details .secondary-button { color: var(--ink); padding-block: 7px; text-decoration: none; }
+@media (max-width: 560px) {
+  #session-graph-view .resource-relationship-focus { grid-template-columns: auto 1fr; align-items: center; gap: 10px; }
+  #session-graph-view .resource-diagram-heading { margin-bottom: 10px; }
+  .session-graph-tools, #session-graph-details { padding: 8px 10px; gap: 8px; }
+  .session-graph-tools button { min-height: 40px; }
+  .session-graph-tools { font-size: 11px; padding-bottom: 0; }
+  .session-node strong { font-size: 13px; }
+}
 .resource-relationship-graph { min-width: 720px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, .72fr) minmax(0, 1fr); align-items: center; gap: 18px; }
 .resource-relationship-column, .resource-relationship-focus-node { min-width: 0; }
 .resource-relationship-column > h3, .resource-relationship-focus-node > h3 { margin: 0 0 10px; color: var(--faint); font-size: 8.5px; font-weight: 800; letter-spacing: .11em; text-align: center; text-transform: uppercase; }

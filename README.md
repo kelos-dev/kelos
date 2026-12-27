@@ -1,6 +1,6 @@
 <h1 align="center">Kelos</h1>
 
-<p align="center"><strong>Define and run coding-agent workflows on Kubernetes.</strong></p>
+<p align="center"><strong>Define coding agents in YAML. Run them in parallel on Kubernetes.</strong></p>
 
 <p align="center">
   <a href="https://github.com/kelos-dev/kelos/actions/workflows/ci.yaml"><img src="https://github.com/kelos-dev/kelos/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
@@ -18,10 +18,27 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-Kelos lets you define what coding agents do and the environments they run in:
-repositories, files, skills, tools, compute, environment variables, and secrets.
-Reuse those definitions for individual tasks, persistent sessions, and automated
-pipelines on Kubernetes.
+Keep your agent's [YAML configuration](#example-a-coding-task-with-its-environment)
+in Git. Reuse the same repository, instructions, skills, and tools for one
+Task or a dozen [Sessions](docs/reference.md#session).
+
+Ask one agent to act as your chief of staff. With
+[Agora messaging](docs/reference.md#agora-mailboxes) enabled, your lead can
+delegate the CSV export API, download button, and load tests to three other
+Sessions. It tracks their updates and PRs, then asks, “Large exports time out.
+Can we cap them?” You set a 10,000-row limit for launch.
+
+Kelos runs Sessions on the same repo in separate Pods, each with its own
+checkout. Kubernetes uses the CPU and memory requests you set to schedule Pods
+across available nodes. In the example below, a cloud cluster runs the builds
+and tests while you work from one laptop.
+
+[Run one Task](#create-a-task) · [Start a Session](#start-a-session) ·
+[Build a pipeline](examples/07-task-pipeline/) · [Set up the Console](#use-the-kelos-console)
+
+<p align="center">
+  <img alt="One laptop connects to a Kubernetes cluster in the cloud. Twelve Sessions on three nodes request 2 CPUs and 4 GiB each, totaling 24 CPUs and 48 GiB." src="docs/images/kelos-compute.svg" />
+</p>
 
 <p align="center">
   <picture>
@@ -30,20 +47,15 @@ pipelines on Kubernetes.
   </picture>
 </p>
 
-<p align="center">
-  <img alt="Desktop and mobile views of the Kelos Console showing the same Code review conversation, with a change to cursor.go and passing test output" src="docs/images/kelos-session-web-chat.png" />
-  <br>
-  <a href="#use-the-kelos-console">Set up the Console</a>
-</p>
-
 Kelos supports Claude Code, OpenAI Codex, Google Gemini, OpenCode, Cursor,
 [GitHub Copilot CLI](docs/reference.md#github-copilot-cli), and
 [custom agent images](docs/agent-image-interface.md).
 
 ## Example: a coding task with its environment
 
-Combine a shared repository and skills with compute and environment settings
-for a task that fixes tests and opens a pull request:
+This Task asks Codex to fix failing tests and open a pull request. You can
+reuse its `spec.worker` block in a Codex Session, including the request for
+2 CPUs and 4 GiB of memory.
 
 ```yaml
 apiVersion: kelos.dev/v1alpha2
@@ -85,12 +97,16 @@ For repeated runs with Codex OAuth credentials, enable
 
 ## Why Kelos?
 
-- Define agent compute, container images, volumes, environment variables, and
-  secret references alongside the work to run.
-- Reuse repositories, setup commands, instructions, skills, and tools across agents.
-- Keep workflow and environment definitions in Git as Kubernetes resources.
-- Keep interactive Sessions alive and reconnect from terminal or web clients.
-- Trigger work from GitHub, Jira, Linear, cron schedules, or generic webhooks.
+- Set the image, CPU and memory requests, volumes, environment variables,
+  and secret references for each worker.
+- Reconnect from a terminal or browser. Track Sessions, PRs, and checks in
+  the [Kelos Console](#use-the-kelos-console).
+- For agent messaging, [connect an Agora server](docs/reference.md#agora-mailboxes)
+  and enable a mailbox when you create each Session.
+- Share [repository setup](docs/reference.md#workspace), files, instructions,
+  skills, and tools across Tasks and Sessions.
+- [Trigger work](docs/integration.md) from GitHub, Jira, Linear, cron schedules,
+  or generic webhooks.
 - Observe, limit, and operate agent workloads with familiar Kubernetes controls.
 
 ## Quick Start
@@ -256,6 +272,10 @@ To inspect Kelos resources and create, organize, and chat with Sessions in a
 browser, enable the optional Console server. Follow the
 [Kelos Console guide](internal/manifests/charts/kelos/README.md#kelos-console)
 to configure its shared token and access the cluster-internal web application.
+
+<p align="center">
+  <img alt="Desktop and mobile views of the Kelos Console showing the same Code review conversation, with a change to cursor.go and passing test output" src="docs/images/kelos-session-web-chat.png" />
+</p>
 
 See the [configuration reference](docs/reference.md#configuration) for other
 agents and authentication options.

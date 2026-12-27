@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="960" height="420" viewBox="0 0 960 420" role="img" aria-labelledby="title description">
+  <title id="title">Working from one laptop with twelve Kelos Sessions in the cloud</title>
+  <desc id="description">A laptop connects to a Kubernetes cluster in the cloud. In this example, each of three nodes runs four Session Pods. At 2 CPUs and 4 GiB per agent, the twelve agents request 24 CPUs and 48 GiB in total.</desc>
+  <defs>
+    <g id="session">
+      <path d="M0 -56 40 -36 0 -16 -40 -36Z" fill="#93c5fd"/>
+      <path d="M-40 -36 0 -16V20L-40 0Z" fill="#2563eb"/>
+      <path d="M0 -16 40 -36V0L0 20Z" fill="#1e40af"/>
+      <path d="M-40 -36 0 -16 40 -36" fill="none" stroke="#dbeafe" stroke-width="1.5"/>
+      <path d="M-30 -20 -23 -10 -30 -7M-20 -2 -11 2.5" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M9 -9 30 -19.5M9 -2 22 -8.5" fill="none" stroke="#60a5fa" stroke-width="2.5" stroke-linecap="round"/>
+    </g>
+    <g id="node">
+      <path d="M-98 0 0 -49 98 0 0 49Z" fill="#cbd5e1"/>
+      <path d="M-98 0 0 49V68L-98 19Z" fill="#475569"/>
+      <path d="M0 49 98 0V19L0 68Z" fill="#1e293b"/>
+      <g transform="matrix(1 .5 0 1 -87 15)" fill="#5eead4">
+        <circle r="2.5"/>
+        <circle cx="9" r="2.5"/>
+        <path d="M26 0H76" stroke="#94a3b8" stroke-width="4"/>
+      </g>
+      <path d="M12 53 86 16" stroke="#64748b" stroke-width="7" stroke-dasharray="3 4"/>
+      <use xlink:href="#session" y="-23"/>
+      <use xlink:href="#session" x="-46"/>
+      <use xlink:href="#session" x="46"/>
+      <use xlink:href="#session" y="23"/>
+    </g>
+  </defs>
+  <rect width="960" height="420" rx="20" fill="#f8fafc"/>
+  <path d="M395 402a133 133 0 0 1 -40 -260Q378 38 483 50Q607 -24 731 50Q836 38 859 142a133 133 0 0 1 -40 260Z" fill="#e0f2fe" stroke="#7dd3fc" stroke-width="3"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <rect x="37" y="145" width="168" height="112" rx="9" fill="#334155"/>
+    <rect x="44" y="152" width="154" height="98" rx="4" fill="#0f172a"/>
+    <path d="M37 257H205L224 269H18Z" fill="#cbd5e1"/>
+    <path d="M18 269H224Q222 277 212 277H30Q20 277 18 269" fill="#64748b"/>
+    <path d="M99 264H143" stroke="#94a3b8" stroke-width="5"/>
+    <path d="M60 173 69 181 60 189M77 189H90" fill="none" stroke="#5eead4" stroke-width="5"/>
+    <path d="M60 207H90M60 222H90M60 237H90" stroke="#93c5fd" stroke-width="5"/>
+    <path d="M103 207H161M103 222H137M103 237H176" stroke="#64748b" stroke-width="5"/>
+    <path d="M218 208H262" stroke="#2563eb" stroke-width="5" stroke-dasharray="3 11"/>
+  </g>
+  <g transform="translate(607 223) scale(.9)">
+    <use xlink:href="#node" x="-218"/>
+    <use xlink:href="#node"/>
+    <use xlink:href="#node" x="218"/>
+  </g>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" text-anchor="middle" fill="#0f172a" font-size="33">
+    <text x="121" y="323" font-weight="700">Your laptop</text>
+    <text x="607" y="88" font-weight="700">Cloud cluster</text>
+    <text x="607" y="130">12 Sessions on 3 nodes</text>
+    <text x="607" y="331">2 CPUs · 4 GiB per Session</text>
+    <text x="607" y="376" fill="#1e40af" font-weight="700">24 CPUs · 48 GiB requested</text>
+  </g>
+</svg>

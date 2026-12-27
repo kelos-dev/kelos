@@ -35,6 +35,17 @@ type sessionTurn struct {
 	suggestionContextID string
 }
 
+func (t *sessionTurn) waitReady(ctx context.Context) error {
+	select {
+	case <-t.ready:
+		return nil
+	case <-t.done:
+		return ErrNoActiveTurn
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (s *sessionEvents) begin(ctx context.Context, request turnRequest) (*sessionTurn, turnRequest) {
 	for {
 		s.server.interruptMu.Lock()
@@ -44,29 +55,25 @@ func (s *sessionEvents) begin(ctx context.Context, request turnRequest) (*sessio
 			s.server.interruptMu.Unlock()
 			return nil, request
 		}
-		if s.turn == nil {
-			if request.accepted != nil {
-				var exists bool
-				request, exists = s.server.takePendingTurn(request)
-				if !exists {
-					s.mu.Unlock()
-					s.server.interruptMu.Unlock()
-					return nil, request
-				}
+		var wait <-chan struct{}
+		if s.turn != nil {
+			wait = s.turn.done
+		} else {
+			unlock := s.server.lockSubmissions()
+			wait = s.server.rootServer().resumeTurns
+			if wait == nil {
+				turn, request := s.beginSubmittedLocked(ctx, request)
+				unlock()
+				s.mu.Unlock()
+				s.server.interruptMu.Unlock()
+				return turn, request
 			}
-			if request.command.kind == "" {
-				request.command = sessionCommand{kind: sessionCommandMessage, text: request.text}
-			}
-			turn := s.beginLocked(ctx, request, false)
-			s.mu.Unlock()
-			s.server.interruptMu.Unlock()
-			return turn, request
+			unlock()
 		}
-		done := s.turn.done
 		s.mu.Unlock()
 		s.server.interruptMu.Unlock()
 		select {
-		case <-done:
+		case <-wait:
 		case <-ctx.Done():
 			return nil, request
 		case <-s.server.providerStop:
@@ -75,13 +82,37 @@ func (s *sessionEvents) begin(ctx context.Context, request turnRequest) (*sessio
 	}
 }
 
+func (s *sessionEvents) beginSubmittedLocked(ctx context.Context, request turnRequest) (*sessionTurn, turnRequest) {
+	if request.accepted != nil {
+		var exists bool
+		request, exists = s.server.takePendingTurnLocked(request)
+		if !exists {
+			return nil, request
+		}
+	} else if s.server.recoveredGoalTurn != nil {
+		s.server.recoveredGoalTurn = nil
+		// An ephemeral workspace must finish queued user work locally, but
+		// automatic goal recovery must not restart work during an update.
+		if s.server.rootServer().updateRequest != nil {
+			s.server.outstanding--
+			return nil, request
+		}
+	}
+	if request.command.kind == "" {
+		request.command = sessionCommand{kind: sessionCommandMessage, text: request.text}
+	}
+	return s.beginLocked(ctx, request, false), request
+}
+
 func (s *sessionEvents) beginLocked(ctx context.Context, request turnRequest, autonomous bool) *sessionTurn {
 	ctx, cancel := context.WithCancelCause(ctx)
 	turn := &sessionTurn{sink: &turnSink{server: s.server, turnID: request.id}, ctx: ctx, cancel: cancel, done: make(chan struct{}), ready: make(chan struct{}), kind: request.command.kind}
 	s.turn = turn
 	s.suggestionTurnID = ""
-	if autonomous {
+	if turn.kind == sessionCommandShell || (autonomous && s.server.provider != nil) {
 		close(turn.ready)
+	}
+	if autonomous {
 		turn.stopCancellation = context.AfterFunc(ctx, func() { s.finish(turn, context.Cause(ctx)) })
 	}
 	s.server.activeMu.Lock()
@@ -152,14 +183,15 @@ func (s *sessionEvents) emitLocked(event Event) {
 	}
 	if event.Type == EventTurnStarted {
 		if s.turn == nil {
-			s.server.submitMu.Lock()
+			unlock := s.server.lockSubmissions()
+			defer unlock()
 			s.server.outstanding++
-			s.server.submitMu.Unlock()
 			request := turnRequest{id: fmt.Sprintf("turn-%d", s.server.nextTurnID.Add(1)), command: sessionCommand{kind: sessionCommandMessage}}
 			if event.Goal != nil {
 				request.text = event.Goal.Objective
 			}
 			s.beginLocked(s.ctx, request, true)
+			s.server.interruptActiveForUpdateLocked()
 		}
 		return
 	}

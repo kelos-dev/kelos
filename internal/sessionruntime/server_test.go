@@ -472,7 +472,7 @@ func TestServerDoesNotRunPendingMessageRemovedAfterDispatch(t *testing.T) {
 	if err := server.removePendingMessage("turn-1", 1, "request-remove"); err != nil {
 		t.Fatal(err)
 	}
-	if pending, exists := server.takePendingTurn(turn); exists {
+	if pending, exists := server.takePendingTurnLocked(turn); exists {
 		t.Fatalf("removed pending turn remained runnable: %#v", pending)
 	}
 }
@@ -1791,62 +1791,6 @@ func TestServerInterruptsActiveTurn(t *testing.T) {
 	}
 }
 
-func TestServerGracefullyInterruptsDrainingTurn(t *testing.T) {
-	journal := NewJournal()
-	defer journal.Close()
-	provider := &interruptProvider{
-		started:     make(chan struct{}),
-		interrupted: make(chan struct{}),
-		done:        make(chan struct{}),
-	}
-	defer provider.Close()
-	server := NewServer(Config{PodUID: types.UID("pod-uid")}, journal, provider)
-	ctx, cancel := context.WithCancel(context.Background())
-	runDone := make(chan struct{})
-	go func() {
-		server.runTurns(ctx)
-		close(runDone)
-	}()
-	if err := server.submitMessage("work", "request-work"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-provider.started:
-	case <-time.After(time.Second):
-		t.Fatal("provider turn did not start")
-	}
-	podUID := server.config.PodUID
-	request := sessionupdate.NewRequest(podUID, "desired-revision")
-	encoded, err := sessionupdate.Encode(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := server.observeSessionUpdate(&kelos.Session{ObjectMeta: metav1.ObjectMeta{
-		Annotations: map[string]string{sessionupdate.RequestAnnotation: encoded},
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := server.interruptTurn(t.Context(), "request-interrupt"); err != nil {
-		t.Fatalf("interruptTurn() error = %v", err)
-	}
-	select {
-	case <-provider.interrupted:
-	default:
-		t.Fatal("draining interruption did not call the provider")
-	}
-	select {
-	case <-provider.done:
-		t.Fatal("graceful draining interruption recycled the provider")
-	default:
-	}
-	report, _ := server.sessionDrainReports()
-	if report == nil || report.Phase != sessionupdate.PhaseDrained {
-		t.Fatalf("runtime update report = %#v, want Drained", report)
-	}
-	cancel()
-	<-runDone
-}
-
 func TestServerForcesStuckInterruptAfterTimeout(t *testing.T) {
 	for _, test := range []struct {
 		name                   string
@@ -2009,9 +1953,6 @@ func TestServerPreservesPendingTurnAcrossForcedProviderRestart(t *testing.T) {
 		Annotations: map[string]string{sessionupdate.RequestAnnotation: encoded},
 	}}); err != nil {
 		t.Fatal(err)
-	}
-	if err := server.interruptTurn(t.Context(), "request-interrupt"); err != nil {
-		t.Fatalf("interruptTurn() error = %v", err)
 	}
 	assertStuckTurnInterrupted(t, server, provider, turnDone)
 	if report, _ := server.sessionDrainReports(); report == nil || report.Phase != sessionupdate.PhaseDraining {
@@ -2281,7 +2222,7 @@ func TestServerSerializesConcurrentPendingMessageUpdates(t *testing.T) {
 	if events[0].Text != "first" || events[1].Text != "first\n\nsecond" {
 		t.Fatalf("message order = %q, %q", events[0].Text, events[1].Text)
 	}
-	pending, exists := server.takePendingTurn(<-server.turns)
+	pending, exists := server.takePendingTurnLocked(<-server.turns)
 	if !exists {
 		t.Fatal("pending turn was not available")
 	}

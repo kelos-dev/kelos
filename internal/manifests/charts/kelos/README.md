@@ -318,14 +318,15 @@ helm upgrade kelos oci://ghcr.io/kelos-dev/charts/kelos \
 The chart passes `image.tag` to the controller through `--version`. The
 controller applies that version to untagged managed image values, including
 `sessionRuntime.image`; tagged and digested values remain explicit overrides.
-When an upgrade changes the resolved runtime image, each existing Session
-runtime stops accepting new turns and finishes all previously accepted turns.
-The desired runtime is recorded immediately, while the existing Pod remains in
-place until its runtime reports that it is drained. Pending user input delays
-the Pod replacement until it is answered or interrupted. A failed Pod is
-replaced immediately so it can start with the desired runtime. Persistent
-Session workspaces survive the replacement, while `emptyDir` workspaces do
-not.
+When an upgrade changes the resolved runtime image, the running Session runtime
+stops accepting new turns and interrupts active turns, including those waiting
+for input. The controller waits for the runtime to drain before replacing the
+Pod. Runtimes without automatic interruption can still require a manual stop.
+A failed Pod is replaced immediately.
+
+Persistent workspaces keep queued messages and commands for the replacement
+Pod. With `emptyDir`, queued work runs before replacement and can delay the
+upgrade. The workspace is lost when the Pod is replaced.
 
 If Helm owns the CRDs and a release adds a conversion-backed API version,
 upgrade in two phases so the new webhook is ready before Helm applies the CRDs.

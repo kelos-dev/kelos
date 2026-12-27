@@ -540,9 +540,12 @@ func (g *subsessionGroup) childrenDrained(idle bool) bool {
 	defer g.mu.Unlock()
 	for _, child := range g.children {
 		child.submitMu.Lock()
-		busy := child.outstanding > 0
+		drained := child.updateDrainedLocked()
+		if idle {
+			drained = child.outstanding == 0 && !child.backgroundActive.Load() && !child.hasPendingStatusPublishes()
+		}
 		child.submitMu.Unlock()
-		if busy || (idle && (child.backgroundActive.Load() || child.hasPendingStatusPublishes())) {
+		if !drained {
 			return false
 		}
 	}

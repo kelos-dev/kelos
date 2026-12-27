@@ -129,6 +129,7 @@ type Server struct {
 	settledTurnID      atomic.Int64
 	activityMarkerPath string
 	updateRequest      *sessionupdate.Request
+	resumeTurns        chan struct{}
 	idleDrainRequest   *sessionupdate.Request
 	updateReport       chan struct{}
 	promptSuggestions  atomic.Bool
@@ -276,12 +277,6 @@ func serveSessionGroup(ctx context.Context, config Config, pendingShell map[stri
 	if err != nil {
 		return err
 	}
-	if err := group.restore(); err != nil {
-		_ = server.closeProvider()
-		server.events.close()
-		server.journal.Close()
-		return err
-	}
 	err = server.Serve(group.ctx)
 	if childErr := group.err(); childErr != nil {
 		return childErr
@@ -375,7 +370,6 @@ func openSessionServer(ctx context.Context, config Config, newProvider func(cont
 		journal.Close()
 		return nil, err
 	}
-	server.provider = provider
 	if status, ok := provider.(runtimeStatusProvider); ok {
 		server.updateProviderRuntimeStatus(status.runtimeStatusSnapshot())
 	}
@@ -414,6 +408,14 @@ func openSessionServer(ctx context.Context, config Config, newProvider func(cont
 	if server.publishSessionStatus != nil && recovery.hasUnsettledActivity(server.settledTurnID.Load()) {
 		server.seedRecoveredActivityPublish()
 	}
+	// A provider can emit an autonomous turn during construction. Only expose
+	// that turn to interruption once the provider is available.
+	server.events.mu.Lock()
+	server.provider = provider
+	if turn := server.events.turn; turn != nil {
+		close(turn.ready)
+	}
+	server.events.mu.Unlock()
 	return server, nil
 }
 
@@ -584,7 +586,6 @@ func (s *Server) deliverInitialPrompt() error {
 func (s *Server) runTurns(ctx context.Context) {
 	if s.recoveredGoalTurn != nil {
 		turn := s.recoveredGoalTurn
-		s.recoveredGoalTurn = nil
 		select {
 		case <-ctx.Done():
 			return
@@ -1129,12 +1130,11 @@ func (s *Server) submitParsedMessage(ctx context.Context, target *sessionTurn, r
 	if target == nil {
 		return s.withMessageAdmission(queue)
 	}
-	select {
-	case <-target.ready:
-	case <-target.done:
-		return s.withMessageAdmission(queue)
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := target.waitReady(ctx); err != nil {
+		if errors.Is(err, ErrNoActiveTurn) {
+			return s.withMessageAdmission(queue)
+		}
+		return err
 	}
 
 	// Serialize native submissions with explicit stops and the start of the next queued turn.
@@ -1182,17 +1182,35 @@ func (s *Server) submitParsedMessage(ctx context.Context, target *sessionTurn, r
 	return nil
 }
 
+func (s *Server) rootServer() *Server {
+	if s.subsessions != nil {
+		return s.subsessions.root
+	}
+	return s
+}
+
+// Admission and dispatch share the root's lock with the update handshake.
+func (s *Server) lockSubmissions() func() {
+	root := s.rootServer()
+	root.submitMu.Lock()
+	if root == s {
+		return root.submitMu.Unlock
+	}
+	s.submitMu.Lock()
+	return func() {
+		s.submitMu.Unlock()
+		root.submitMu.Unlock()
+	}
+}
+
 func (s *Server) withMessageAdmission(accept func() error) error {
-	if s.subsessions != nil && s != s.subsessions.root {
-		root := s.subsessions.root
-		root.submitMu.Lock()
-		defer root.submitMu.Unlock()
+	unlock := s.lockSubmissions()
+	defer unlock()
+	if root := s.rootServer(); root != s {
 		if err := root.checkDrainLocked(); err != nil {
 			return err
 		}
 	}
-	s.submitMu.Lock()
-	defer s.submitMu.Unlock()
 	if err := s.checkDrainLocked(); err != nil {
 		return err
 	}
@@ -1422,9 +1440,7 @@ func (s *Server) removePendingMessage(turnID string, expectedRevision int64, req
 	return nil
 }
 
-func (s *Server) takePendingTurn(turn turnRequest) (turnRequest, bool) {
-	s.submitMu.Lock()
-	defer s.submitMu.Unlock()
+func (s *Server) takePendingTurnLocked(turn turnRequest) (turnRequest, bool) {
 	if s.pendingTurn == nil || s.pendingTurn.id != turn.id {
 		return turnRequest{}, false
 	}

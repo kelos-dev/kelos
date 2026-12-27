@@ -51,71 +51,9 @@ func TestResultStatus(t *testing.T) {
 			wantDetails: "subtype=error_max_turns, is_error=true",
 		},
 		{
-			name:        "degenerate output after many turns",
-			result:      Result{Subtype: "success", StopReason: "end_turn", TerminalReason: "completed", Text: garbledText, NumTurns: 41},
-			wantStatus:  ResultIncomplete,
-			wantDetails: "degenerate_output=turns=41,chars=44",
-		},
-		{
-			name:        "degenerate output at the turn floor",
-			result:      Result{Subtype: "success", StopReason: "end_turn", TerminalReason: "completed", Text: "</section>", NumTurns: degenerateTurnFloor},
-			wantStatus:  ResultIncomplete,
-			wantDetails: "degenerate_output=turns=10,chars=10",
-		},
-		{
-			name:        "whitespace-only final message after many turns",
-			result:      Result{Subtype: "success", StopReason: "end_turn", TerminalReason: "completed", Text: "   \n  ", NumTurns: 41},
-			wantStatus:  ResultIncomplete,
-			wantDetails: "degenerate_output=turns=41,chars=0",
-		},
-		{
-			name:       "brief answer after a couple of turns",
-			result:     Result{Subtype: "success", StopReason: "end_turn", TerminalReason: "completed", Text: "Fixed in v0.472.", NumTurns: 2},
+			name:       "short response after many turns",
+			result:     Result{Subtype: "success", Text: "OPS-1234", NumTurns: 41},
 			wantStatus: ResultCompleted,
-		},
-		{
-			name:       "long answer after many turns",
-			result:     Result{Subtype: "success", StopReason: "end_turn", TerminalReason: "completed", Text: strings.Repeat("a", 800), NumTurns: 41},
-			wantStatus: ResultCompleted,
-		},
-		{
-			name:       "short answer just above the char floor after many turns",
-			result:     Result{Subtype: "success", StopReason: "end_turn", TerminalReason: "completed", Text: strings.Repeat("a", degenerateCharFloor), NumTurns: 41},
-			wantStatus: ResultCompleted,
-		},
-		{
-			name:       "num_turns absent on older claude code",
-			result:     Result{Subtype: "success", StopReason: "end_turn", TerminalReason: "completed", Text: garbledText},
-			wantStatus: ResultCompleted,
-		},
-		{
-			// The floor counts characters, not bytes: a multi-byte
-			// answer of the same visible length is treated the same
-			// as an ASCII one.
-			name:        "short multi-byte final message after many turns",
-			result:      Result{Subtype: "success", StopReason: "end_turn", TerminalReason: "completed", Text: strings.Repeat("\u6f22", 80), NumTurns: 41},
-			wantStatus:  ResultIncomplete,
-			wantDetails: "degenerate_output=turns=41,chars=80",
-		},
-		{
-			name:       "long multi-byte answer after many turns",
-			result:     Result{Subtype: "success", StopReason: "end_turn", TerminalReason: "completed", Text: strings.Repeat("\u6f22", degenerateCharFloor), NumTurns: 41},
-			wantStatus: ResultCompleted,
-		},
-		{
-			// An explicit error is a different failure, so the
-			// degenerate token must not appear in its details even
-			// though the short message trips the length floor.
-			name:        "error result with a short message after many turns",
-			result:      Result{Subtype: "error_max_turns", IsError: true, Text: "Reached max turns", NumTurns: 41},
-			wantStatus:  ResultError,
-			wantDetails: "subtype=error_max_turns, is_error=true",
-		},
-		{
-			name:        "degenerate output alongside an explicit stop reason",
-			result:      Result{Subtype: "success", StopReason: "max_tokens", Text: garbledText, NumTurns: 41},
-			wantStatus:  ResultIncomplete,
-			wantDetails: "stop_reason=max_tokens, degenerate_output=turns=41,chars=44",
 		},
 	}
 
@@ -137,15 +75,25 @@ func TestResultStatus(t *testing.T) {
 	}
 }
 
-// TestDegenerateFailureMessage pins the operator-facing diagnostic, which is
-// what reaches Slack when both attempts of a Task are classified degenerate.
-func TestDegenerateFailureMessage(t *testing.T) {
-	r := Result{Subtype: "success", StopReason: "end_turn", TerminalReason: "completed", Text: garbledText, NumTurns: 41}
-	want := "Claude Code returned a degenerate final message (degenerate_output=turns=41,chars=44)"
-	if got := r.FailureMessage(); got != want {
-		t.Fatalf("FailureMessage() = %q, want %q", got, want)
-	}
-	if !r.IsDegenerateOutput() {
-		t.Fatal("IsDegenerateOutput() = false, want true")
+func TestDegenerateOutputError(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		turns     int
+		text      string
+		wantError bool
+	}{
+		{"missing turn count", 0, garbledText, false},
+		{"below turn floor", 9, garbledText, false},
+		{"at turn floor", 10, garbledText, true},
+		{"whitespace only", 41, "   ", true},
+		{"below character floor after trimming", 41, " " + strings.Repeat("漢", 199) + " ", true},
+		{"at character floor", 41, strings.Repeat("漢", 200), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Result{NumTurns: tc.turns, Text: tc.text}
+			if err := r.DegenerateOutputError(); (err != nil) != tc.wantError {
+				t.Fatalf("DegenerateOutputError() = %v, want error %t", err, tc.wantError)
+			}
+		})
 	}
 }

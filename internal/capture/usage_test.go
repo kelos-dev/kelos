@@ -234,7 +234,7 @@ func TestStreamUsage(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			got, err := StreamUsage(tt.agentType, strings.NewReader(tt.content), &out)
+			got, err := StreamUsage(tt.agentType, true, strings.NewReader(tt.content), &out)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -248,7 +248,7 @@ func TestStreamUsage(t *testing.T) {
 func TestStreamUsageRejectsIncompleteClaudeCodeResult(t *testing.T) {
 	in := `{"type":"result","subtype":"success","is_error":false,"stop_reason":"tool_use","result":"Starting the next tool","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":2}}` + "\n"
 	var out bytes.Buffer
-	usage, err := StreamUsage("claude-code", strings.NewReader(in), &out)
+	usage, err := StreamUsage("claude-code", false, strings.NewReader(in), &out)
 	if err == nil || err.Error() != "Claude Code run incomplete (stop_reason=tool_use)" {
 		t.Fatalf("StreamUsage() error = %v, want incomplete tool use", err)
 	}
@@ -271,7 +271,7 @@ const garbledResultJSON = "`stale=False</li>\\n</ul>\\n</section\\n</section>"
 func TestStreamUsageFlagsDegenerateClaudeCodeResult(t *testing.T) {
 	in := `{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","terminal_reason":"completed","num_turns":41,"total_cost_usd":0.42,"result":"` + garbledResultJSON + `","usage":{"input_tokens":150000,"output_tokens":4821}}` + "\n"
 	var out bytes.Buffer
-	usage, err := StreamUsage("claude-code", strings.NewReader(in), &out)
+	usage, err := StreamUsage("claude-code", true, strings.NewReader(in), &out)
 	want := "Claude Code returned a degenerate final message (degenerate_output=turns=41,chars=44)"
 	if err == nil || err.Error() != want {
 		t.Fatalf("StreamUsage() error = %v, want %q", err, want)
@@ -298,7 +298,7 @@ func TestStreamUsageFlagsDegenerateClaudeCodeResult(t *testing.T) {
 func TestStreamUsageIgnoresMissingNumTurns(t *testing.T) {
 	in := `{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","terminal_reason":"completed","total_cost_usd":0.42,"result":"` + garbledResultJSON + `"}` + "\n"
 	var out bytes.Buffer
-	usage, err := StreamUsage("claude-code", strings.NewReader(in), &out)
+	usage, err := StreamUsage("claude-code", true, strings.NewReader(in), &out)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -314,7 +314,7 @@ func TestStreamUsageIgnoresMissingNumTurns(t *testing.T) {
 func TestStreamUsageOmitsDegenerateOnErrorResult(t *testing.T) {
 	in := `{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":41,"total_cost_usd":0.42,"result":"Reached max turns"}` + "\n"
 	var out bytes.Buffer
-	usage, err := StreamUsage("claude-code", strings.NewReader(in), &out)
+	usage, err := StreamUsage("claude-code", true, strings.NewReader(in), &out)
 	want := "Claude Code returned an unsuccessful result (subtype=error_max_turns, is_error=true)"
 	if err == nil || err.Error() != want {
 		t.Fatalf("StreamUsage() error = %v, want %q", err, want)
@@ -330,7 +330,7 @@ func TestStreamUsageOmitsDegenerateOnErrorResult(t *testing.T) {
 func TestStreamUsageForwardsUnterminatedLine(t *testing.T) {
 	in := `{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":2}}`
 	var out bytes.Buffer
-	got, err := StreamUsage("claude-code", strings.NewReader(in), &out)
+	got, err := StreamUsage("claude-code", false, strings.NewReader(in), &out)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -354,7 +354,7 @@ func TestStreamUsageForwardsLargeLineByteForByte(t *testing.T) {
 	tail := `{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":2}}`
 	in := huge + "\n" + tail + "\n"
 	var out bytes.Buffer
-	got, err := StreamUsage("claude-code", strings.NewReader(in), &out)
+	got, err := StreamUsage("claude-code", false, strings.NewReader(in), &out)
 	if err != nil {
 		t.Fatalf("unexpected error on large line: %v", err)
 	}
@@ -371,7 +371,7 @@ func TestStreamUsageForwardsLargeLineByteForByte(t *testing.T) {
 // silently swallowed.
 func TestStreamUsagePropagatesFlushError(t *testing.T) {
 	in := `{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":2}}` + "\n"
-	_, err := StreamUsage("claude-code", strings.NewReader(in), errWriter{})
+	_, err := StreamUsage("claude-code", false, strings.NewReader(in), errWriter{})
 	if err == nil {
 		t.Fatalf("expected flush error, got nil")
 	}

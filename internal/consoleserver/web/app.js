@@ -30,6 +30,7 @@
         list: document.querySelector('#session-list'),
         title: document.querySelector('#session-title'),
         meta: document.querySelector('#session-meta'),
+        sessionAgora: document.querySelector('#session-agora'),
         displayNameButton: document.querySelector('#session-display-name'),
         displayNameDialog: document.querySelector('#display-name-dialog'),
         displayNameForm: document.querySelector('#display-name-form'),
@@ -217,6 +218,8 @@
         sessionSpawnerValues: document.querySelector('#session-spawner-values'),
         yamlPanel: document.querySelector('#session-yaml-panel'),
         yaml: document.querySelector('#session-yaml'),
+        agoraField: document.querySelector('#agora-field'),
+        agora: document.querySelector('#agora'),
         persistentVolume: document.querySelector('#volume-claim-enabled'),
         volumeClaimFields: document.querySelector('#volume-claim-fields'),
         createButton: document.querySelector('#create-session'),
@@ -2081,10 +2084,19 @@ ${specs[collection.resource]}`;
         const focusedRelationship = elements.resourceDetailRelationships.contains(document.activeElement)
             ? document.activeElement.dataset.relationshipKey : undefined;
         elements.resourceDetailSummary.replaceChildren();
-        for (const [label, value] of [
+        const fields = [
             ['Kind', collection.kind], ['Namespace', item.namespace], ['Name', item.name],
             ['Status', resourceStatus(item)], ['Created', item.createdAt ? new Date(item.createdAt).toLocaleString() : '—'],
-        ]) {
+        ];
+        if (collection.resource === 'sessions') {
+            const session = state.sessions.find(s => s.namespace === item.namespace && s.name === item.name);
+            if (session && (state.options.agoraEnabled || session.agoraEnabled)) {
+                fields.push(['Agora', session.agoraEnabled ? 'On' : 'Off']);
+                if (session.agoraHandle)
+                    fields.push(['Agora handle', session.agoraHandle]);
+            }
+        }
+        for (const [label, value] of fields) {
             const term = document.createElement('dt');
             term.textContent = label;
             const description = document.createElement('dd');
@@ -4173,12 +4185,13 @@ ${specs[collection.resource]}`;
         return state.namespaceRefresh;
     }
     function defaultSessionYAML() {
+        const agora = state.options.agoraEnabled ? `\n  ${elements.agora.checked ? '' : '# '}agora: {}` : '';
         return `apiVersion: kelos.dev/v1alpha2
 kind: Session
 metadata:
   name: my-session
   namespace: ${state.namespace}
-spec:
+spec:${agora}
   worker:
     type: claude-code
     credentials:
@@ -4262,12 +4275,18 @@ spec:
         if (generation !== state.namespaceGeneration)
             return;
         state.options = options;
+        elements.agoraField.hidden = !options.agoraEnabled;
+        if (!options.agoraEnabled)
+            elements.agora.checked = false;
+        renderSessionAgora();
         renderSessionSourceOptions();
         renderCredentialOptions();
         renderWorkspaceOptions();
         renderAgentConfigOptions();
     }
     function resetNamespaceReferences() {
+        elements.agoraField.hidden = true;
+        elements.agora.checked = false;
         state.sessionSpawners = [];
         renderSessionSpawnerOptions();
         state.selectedAgentConfigs = [];
@@ -4504,8 +4523,12 @@ spec:
         updateWorkspaceField();
     }
     function sourceFitsForm(manifest) {
-        const allowedSpecFields = new Set(['worker', 'suspend', 'initialBranch', 'initialPrompt', 'volumeClaimTemplate']);
+        const allowedSpecFields = new Set(['worker', 'agora', 'promptSuggestions', 'suspend', 'initialBranch', 'initialPrompt', 'volumeClaimTemplate']);
         if (Object.keys(manifest.spec).some(key => !allowedSpecFields.has(key)))
+            return false;
+        if (manifest.spec.agora && !state.options.agoraEnabled)
+            return false;
+        if (manifest.spec.promptSuggestions)
             return false;
         if (manifest.spec.suspend === true)
             return false;
@@ -4559,6 +4582,7 @@ spec:
         elements.form.elements.model.value = worker.model || '';
         elements.form.elements.initialBranch.value = manifest.spec.initialBranch || '';
         elements.form.elements.initialPrompt.value = manifest.spec.initialPrompt || '';
+        elements.agora.checked = Boolean(manifest.spec.agora && state.options.agoraEnabled);
         setSourceCredential(worker.credentials);
         setSourceWorkspace(worker.workspaceRef);
         state.selectedAgentConfigs = (worker.agentConfigRefs || []).map(reference => reference.name);
@@ -4575,7 +4599,9 @@ spec:
         elements.sessionSourceStatus.textContent =
             `Loaded reusable settings from Session ${detail.namespace}/${detail.name}. Enter a name for the new Session.` +
                 describeSourceReferences(manifest) +
-                (formCompatible ? '' : ' YAML mode is required to preserve settings that the form cannot represent.');
+                (manifest.spec.agora && !state.options.agoraEnabled
+                    ? ' Agora is unavailable. Remove spec.agora from the YAML to create a Session without a mailbox.'
+                    : formCompatible ? '' : ' YAML mode is required to preserve settings that the form cannot represent.');
         elements.sessionSourceStatus.hidden = false;
         state.loadedSource = { name: detail.name, namespace: detail.namespace, formCompatible };
         elements.formMode.disabled = !formCompatible;
@@ -4804,6 +4830,7 @@ spec:
     }
     function renderHeader() {
         renderSubsessionForm();
+        renderSessionAgora();
         const session = state.selected;
         const child = Boolean(selectedSubsession());
         refreshSessionProgress();
@@ -4876,6 +4903,20 @@ spec:
             setComposer(!session.phase || session.phase === 'Pending');
         }
         renderRuntimeStatus();
+    }
+    function renderSessionAgora() {
+        const session = state.selected;
+        const field = elements.sessionAgora;
+        field.hidden = !session || Boolean(selectedSubsession()) || (!session.agoraEnabled && !state.options.agoraEnabled);
+        field.textContent = '';
+        if (!session || field.hidden)
+            return;
+        field.textContent = session.agoraEnabled ? 'Agora on' : 'Agora off';
+        if (session.agoraHandle) {
+            const handle = document.createElement('code');
+            handle.textContent = session.agoraHandle;
+            field.append(' ', handle);
+        }
     }
     function setConnection(status, label) {
         elements.connection.dataset.state = status;
@@ -7975,6 +8016,8 @@ spec:
                     worker,
                 };
                 Object.assign(payload, selectedSectionPayload(elements.sectionSelect, elements.sectionCustom));
+                if (state.options.agoraEnabled && elements.agora.checked)
+                    payload.agora = {};
                 const initialBranch = formValue(values, 'initialBranch').trim();
                 if (initialBranch)
                     payload.initialBranch = initialBranch;

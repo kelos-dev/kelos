@@ -91,6 +91,7 @@ type Config struct {
 	DefaultNamespace string
 	WatchNamespaces  watchscope.Namespaces
 	SecureCookie     bool
+	AgoraEnabled     bool
 	WebPush          *WebPushConfig
 	MessageSenders   []MessageSender
 }
@@ -109,6 +110,7 @@ type Server struct {
 	defaultNamespace string
 	watchNamespaces  watchscope.Namespaces
 	secureCookie     bool
+	agoraEnabled     bool
 	handler          http.Handler
 	upgrader         websocket.Upgrader
 	bridge           func(context.Context, *sessionSocket, string, string, func() error) error
@@ -149,6 +151,8 @@ type sessionSummary struct {
 	Provider           string                     `json:"provider"`
 	Model              string                     `json:"model,omitempty"`
 	CredentialName     string                     `json:"credentialName,omitempty"`
+	AgoraEnabled       bool                       `json:"agoraEnabled,omitempty"`
+	AgoraHandle        string                     `json:"agoraHandle,omitempty"`
 	Phase              kelos.SessionPhase         `json:"phase,omitempty"`
 	Active             *bool                      `json:"active,omitempty"`
 	WaitingForInput    bool                       `json:"waitingForInput,omitempty"`
@@ -171,6 +175,7 @@ type sessionOptions struct {
 	Workspaces   []string           `json:"workspaces"`
 	AgentConfigs []string           `json:"agentConfigs"`
 	Sessions     []string           `json:"sessions"`
+	AgoraEnabled bool               `json:"agoraEnabled"`
 }
 
 type credentialOption struct {
@@ -329,6 +334,7 @@ func New(config Config) (*Server, error) {
 		defaultNamespace: defaultNamespace,
 		watchNamespaces:  config.WatchNamespaces,
 		secureCookie:     config.SecureCookie,
+		agoraEnabled:     config.AgoraEnabled,
 		attachments:      attachmentClient,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  16 * 1024,
@@ -1214,6 +1220,7 @@ func (s *Server) listSessionOptions(writer http.ResponseWriter, request *http.Re
 		Workspaces:   objectNames(workspaces.Items, func(item kelos.Workspace) string { return item.Name }),
 		AgentConfigs: objectNames(agentConfigs.Items, func(item kelos.AgentConfig) string { return item.Name }),
 		Sessions:     objectNames(sessions.Items, func(item kelos.Session) string { return item.Name }),
+		AgoraEnabled: s.agoraEnabled,
 	}
 	writeJSON(writer, http.StatusOK, options)
 }
@@ -1298,6 +1305,13 @@ func objectNames[T any](items []T, name func(T) string) []string {
 	return names
 }
 
+func (s *Server) checkAgoraOptIn(session *kelos.Session) error {
+	if session.Spec.Agora != nil && !s.agoraEnabled {
+		return fmt.Errorf("Session %q requests an Agora mailbox, but Agora is not enabled on this installation", session.Name)
+	}
+	return nil
+}
+
 func (s *Server) createSession(writer http.ResponseWriter, request *http.Request) {
 	var payload createSessionRequest
 	if err := decodeJSON(request.Body, &payload); err != nil {
@@ -1330,6 +1344,10 @@ func (s *Server) createSession(writer http.ResponseWriter, request *http.Request
 		session.Annotations = map[string]string{sessionSectionAnnotation: section}
 	}
 	if !s.requireAccess(writer, request, access("create", "sessions", session.Namespace, "")) {
+		return
+	}
+	if err := s.checkAgoraOptIn(session); err != nil {
+		writeError(writer, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := s.client.Create(request.Context(), session); err != nil {
@@ -1370,6 +1388,19 @@ func (s *Server) applySession(writer http.ResponseWriter, request *http.Request)
 
 	if !s.requireAccess(writer, request, access("get", "sessions", namespace, session.Name), access("patch", "sessions", namespace, session.Name), access("create", "sessions", namespace, "")) {
 		return
+	}
+	if optInErr := s.checkAgoraOptIn(session); optInErr != nil {
+		var current kelos.Session
+		if err := s.client.Get(request.Context(), client.ObjectKeyFromObject(session), &current); err != nil && !apierrors.IsNotFound(err) {
+			writeKubernetesError(writer, fmt.Sprintf("getting Session %q", session.Name), err)
+			return
+		}
+		if current.Spec.Agora == nil {
+			writeError(writer, http.StatusBadRequest, optInErr.Error())
+			return
+		}
+		// Pin the update so apply cannot create a mailbox if the Session disappears.
+		session.UID = current.UID
 	}
 
 	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(session)
@@ -1738,6 +1769,8 @@ func summarize(session *kelos.Session) sessionSummary {
 		UID:              string(session.UID),
 		Provider:         session.Spec.Worker.Type,
 		Model:            session.Status.Model,
+		AgoraEnabled:     session.Spec.Agora != nil,
+		AgoraHandle:      session.Status.AgoraHandle,
 		Phase:            session.Status.Phase,
 		LastActivityAt:   session.Status.LastActivityTime,
 		LastNotification: session.Status.LastNotification,

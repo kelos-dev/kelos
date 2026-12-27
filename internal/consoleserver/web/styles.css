@@ -343,6 +343,8 @@ a.graph-resource:hover, a.graph-resource:focus-visible { background: color-mix(i
 .session-meta-time { font-variant-numeric: tabular-nums; }
 .session-meta a { color: var(--accent-2); font-weight: 700; text-decoration: none; }
 .session-meta a:hover { text-decoration: underline; }
+.session-agora { margin-top: 2px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.session-agora code { display: inline-block; max-width: 100%; padding: 1px 4px; border-radius: 4px; background: var(--code-bg); color: var(--code-ink); user-select: all; }
 .session-section-control { max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 6px; color: var(--faint); font-size: 9.5px; font-weight: 700; }
 .session-section-control[hidden] { display: none; }
 .session-section-control select, .session-section-control input { min-width: 0; max-width: 190px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 999px; outline: none; background: var(--card); color: var(--muted); font: inherit; }

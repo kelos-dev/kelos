@@ -32,6 +32,7 @@ func main() {
 	var defaultNamespace string
 	var watchNamespaces watchscope.Namespaces
 	var secureCookie bool
+	var agoraEnabled bool
 	var authMode string
 	var proxyAuth consoleserver.ProxyAuthConfig
 	var pushConfig consoleserver.WebPushConfig
@@ -46,6 +47,7 @@ func main() {
 	flag.Var(&watchNamespaces, "watch-namespaces", "Comma-separated namespaces accessible to the Console. Omit for all namespaces.")
 	flag.StringVar(&defaultNamespace, "default-namespace", "default", "Initial namespace in the Console")
 	flag.BoolVar(&secureCookie, "secure-cookie", false, "Mark the authentication cookie as HTTPS-only")
+	flag.BoolVar(&agoraEnabled, "agora-enabled", false, "Allow Sessions to opt in to Agora mailboxes")
 	flag.StringVar(&pushConfig.Namespace, "web-push-namespace", "", "Namespace for Web Push subscriptions and delivery Lease; enables Web Push")
 	flag.StringVar(&pushConfig.Subject, "web-push-subject", "", "Web Push operator contact URL (mailto: or https:)")
 	flag.StringVar(&pushPublicKeyFile, "web-push-public-key-file", "", "Path to the VAPID public key")
@@ -94,6 +96,7 @@ func main() {
 		DefaultNamespace: defaultNamespace,
 		WatchNamespaces:  watchNamespaces,
 		SecureCookie:     secureCookie,
+		AgoraEnabled:     agoraEnabled,
 	}
 	if messageSendersFile != "" {
 		senders, err := os.ReadFile(messageSendersFile)

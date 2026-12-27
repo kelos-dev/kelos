@@ -331,6 +331,28 @@ func TestRender_ConsoleServer(t *testing.T) {
 	}
 }
 
+func TestRender_ConsoleServerAgora(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		values := map[string]any{"consoleServer": map[string]any{"enabled": true, "secretName": "console-auth"}}
+		if enabled {
+			values["agora"] = map[string]any{
+				"enabled": true, "url": "https://agora.example.com", "provisioningSecretName": "agora-provisioning",
+			}
+		}
+		data, err := Render(manifests.ChartFS, values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deployment := extractResource(t, string(data), "Deployment", "kelos-console-server")
+		if strings.Contains(deployment, "--agora-enabled") != enabled {
+			t.Errorf("expected --agora-enabled presence to match agora.enabled=%t", enabled)
+		}
+		if strings.Contains(deployment, "agora-provisioning") || strings.Contains(deployment, "agora.example.com") {
+			t.Error("Console deployment includes Agora provisioning configuration")
+		}
+	}
+}
+
 func TestRender_ConsoleServerRequiresSecret(t *testing.T) {
 	_, err := Render(manifests.ChartFS, map[string]interface{}{
 		"consoleServer": map[string]interface{}{"enabled": true},

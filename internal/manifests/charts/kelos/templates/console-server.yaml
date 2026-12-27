@@ -100,6 +100,9 @@ spec:
             - --watch-namespaces={{ join "," . }}
             {{- end }}
             - --default-namespace={{ default "default" $defaultNamespace }}
+            {{- if .Values.agora.enabled }}
+            - --agora-enabled
+            {{- end }}
             {{- if .Values.consoleServer.secureCookie }}
             - --secure-cookie
             {{- end }}

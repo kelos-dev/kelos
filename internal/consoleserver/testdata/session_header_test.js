@@ -19,11 +19,11 @@ function element() {
 }
 
 const context = {
-  state: {selected: null},
+  state: {selected: null, options: {}},
   elements: Object.fromEntries([
     'terminalTab', 'viewChoice', 'terminalChoice', 'terminalView', 'displayNameButton',
     'sectionForm', 'suspendButton', 'resumeButton', 'resetButton', 'deleteButton',
-    'conversationTab', 'changesTab', 'title', 'meta',
+    'conversationTab', 'changesTab', 'title', 'meta', 'sessionAgora',
   ].map(name => [name, element()])),
   document: {createElement: element},
   sessionTerminal: {available: () => true, sync() {}},
@@ -53,8 +53,23 @@ assert.equal(
   'team-a · Codex · gpt-5 · Credential: codex-credentials · Ready',
 );
 
+assert.equal(context.elements.sessionAgora.hidden, true);
+context.state.options.agoraEnabled = true;
+context.renderHeader();
+assert.equal(context.elements.sessionAgora.textContent, 'Agora off');
+context.state.selected = {...session, agoraEnabled: true};
+context.renderHeader();
+assert.equal(context.elements.sessionAgora.textContent, 'Agora on');
+context.state.selected.agoraHandle = 'agent-example';
+context.renderHeader();
+assert.equal(context.elements.sessionAgora.hidden, false);
+assert.equal(context.elements.sessionAgora.textContent, 'Agora on');
+assert.equal(context.elements.sessionAgora.children.at(-1).textContent, 'agent-example');
+
 context.selectedSubsession = () => ({id: 'child'});
 context.renderHeader();
+assert.equal(context.elements.sessionAgora.hidden, true);
+assert.equal(context.elements.sessionAgora.textContent, '');
 assert.equal(
   context.elements.meta.children[0].textContent,
   'Codex · gpt-5 · Credential: codex-credentials',

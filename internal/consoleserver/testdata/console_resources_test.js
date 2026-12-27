@@ -714,6 +714,17 @@ function testResourceDetailTabsSupportKeyboardNavigation() {
   assert.equal(clicked, true);
 }
 
+function testSessionResourceAgora() {
+  setupResourceInspector();
+  const item = {namespace: 'default', name: 'review'};
+  state.resourceDetail = {collection: {resource: 'sessions', kind: 'Session'}, item};
+  state.options = {agoraEnabled: true};
+  state.sessions = [{...item, agoraEnabled: true, agoraHandle: 'agent-example'}];
+  renderResourceDetailSummary();
+  assert.deepEqual(elements.resourceDetailSummary.children.slice(-4).map(child => child.textContent),
+    ['Agora', 'On', 'Agora handle', 'agent-example']);
+}
+
 async function testResourceInspectorSummaryRelationshipsAndClose() {
   setupResourceInspector();
   const task = {namespace: 'default', name: 'fix-login', phase: 'Failed', message: 'Command exited with status 1'};
@@ -828,6 +839,7 @@ testResourceLocations();
 testResourceInventoryFilteringSortingAndColumns();
 testResourceRelationshipHelpersResolveExistingAndMissingResources();
 testResourceViewTabsSupportKeyboardNavigation();
+testSessionResourceAgora();
 testResourceDetailsIgnoreStaleResponses()
   .then(() => testResourceInspectorRefresh())
   .then(() => testTaskSpawnerRun())

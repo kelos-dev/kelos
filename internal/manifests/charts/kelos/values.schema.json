@@ -48,6 +48,14 @@
     "consoleServer": {
       "type": "object",
       "properties": {
+        "artifacts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "namespace": { "type": "string" },
+            "claimName": { "type": "string" }
+          }
+        },
         "messageSendersSecret": { "type": "string" },
         "auth": {
           "type": "object",

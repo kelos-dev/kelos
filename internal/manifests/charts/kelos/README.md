@@ -776,6 +776,54 @@ Secure, HttpOnly, and use a separate name from OIDC cookies. Do not combine
 `auth.github` with `auth.oidc` or static-token settings. When changing the
 provider instance, use a separate cookie secret and identity prefixes.
 
+### Private Session artifacts
+
+Artifacts are disabled by default. For a Console already using OIDC or GitHub
+authentication, set both values below to support [private Session
+artifacts](../../../../docs/reference.md#private-session-artifacts) in one watched
+workload namespace. Keep the existing authentication settings.
+
+```yaml
+consoleServer:
+  enabled: true
+  replicas: 1
+  artifacts:
+    namespace: team-a
+    claimName: console-artifacts
+```
+
+Create the claim in the release namespace first. Use a dedicated private volume
+that supports atomic file replacement and is writable by group 65532. Keep
+untrusted workloads and users who can mount this claim out of that namespace.
+The chart requires a different workload namespace and uses a single Console
+replica with the Recreate strategy, so upgrades interrupt Console access.
+Each Session can publish eight pages up to 1 MiB each. Allow just over 8 MiB
+per full Session for pages and metadata, plus room for a temporary
+copy of a Session during replacement. The chart does not create or delete
+the claim. The claim holds each Session's UID, publishing grant, page names,
+IDs and contents together. Keep the same claim across Console replacements
+to preserve links. Protect backups as private Session data.
+
+When enabling artifacts on an existing Console with Helm 4, add
+`--server-side=false` to `helm upgrade`. Server-side apply can retain the
+Deployment's default rolling update settings, which Kubernetes rejects with
+the Recreate strategy. Helm 3 and `kelos install` need no extra flag.
+
+Only the selected namespace gets the additional `kelos-console-artifacts`
+Role and RoleBinding. They let Console get StatefulSets to verify the
+publishing Pod's ownership. Publishing uses the Session's existing permission
+to patch its own metadata and Console's existing Pod exec access. There is
+no new agent credential or public upload endpoint. Standalone Console servers
+use `--artifact-namespace` and `--artifact-directory` with equivalent RBAC
+and exclusive access to a private persistent directory.
+
+Revoke publishing in each Session before disabling the feature or moving the
+store. Disabling it stops serving pages and cleaning up deleted Sessions,
+but the claim retains its data. If using `kelos install`, remove the
+`kelos-console-artifacts` RoleBinding and Role from the old namespace when
+disabling or changing namespaces. The install command does not prune omitted
+objects on upgrade.
+
 ### Console background notifications
 
 Choose a dedicated namespace for subscription data, separate from the chart

@@ -91,6 +91,7 @@ type Config struct {
 	DefaultNamespace string
 	WatchNamespaces  watchscope.Namespaces
 	SecureCookie     bool
+	Artifacts        *ArtifactConfig
 	WebPush          *WebPushConfig
 	MessageSenders   []MessageSender
 }
@@ -115,6 +116,7 @@ type Server struct {
 	podExecutor      func(*rest.Config, string, *url.URL) (remotecommand.Executor, error)
 	attachments      sessionAttachmentTransfer
 	taskLogStream    func(context.Context, *kelos.Task, int64) (io.ReadCloser, error)
+	artifacts        *artifactStore
 	webPush          *webPushDelivery
 }
 
@@ -349,6 +351,15 @@ func New(config Config) (*Server, error) {
 		server.proxyAuth = &proxyAuth
 		server.upgrader.CheckOrigin = func(request *http.Request) bool { return request.Header.Get("Origin") == proxyAuth.ExternalURL }
 	}
+	if config.Artifacts != nil {
+		if server.proxyAuth == nil || !config.WatchNamespaces.Allows(config.Artifacts.Namespace) {
+			return nil, errors.New("artifacts require OIDC or GitHub authentication and a watched namespace")
+		}
+		server.artifacts, err = newArtifactStore(*config.Artifacts, server.proxyAuth.Logger)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if config.WebPush != nil {
 		server.webPush, err = newWebPush(*config.WebPush, config.HTTPClient)
 		if err != nil {
@@ -381,6 +392,13 @@ func (s *Server) routes() http.Handler {
 		serveEmbedded(writer, "web/notifications.js", "text/javascript; charset=utf-8")
 	})))
 	mux.Handle("POST /api/sessions/{namespace}/{name}/messages", s.messageHandler())
+	mux.Handle("/artifacts/", http.NotFoundHandler())
+	if s.artifacts != nil {
+		mux.Handle("GET /artifacts/{id}/{$}", s.requireAuth(http.HandlerFunc(s.viewArtifact)))
+		settings := s.requireAuth(http.HandlerFunc(s.artifactSettings))
+		mux.Handle("/api/sessions/{namespace}/{name}/artifacts/{uid}", settings)
+		mux.Handle("DELETE /api/sessions/{namespace}/{name}/artifacts/{uid}/{id}", settings)
+	}
 	mux.Handle("/api/", s.requireAuth(http.HandlerFunc(s.api)))
 	mux.Handle("/assets/", s.requireAuth(http.HandlerFunc(s.asset)))
 	mux.Handle("/", s.requireAuth(http.HandlerFunc(s.index)))
@@ -469,6 +487,9 @@ func (s *Server) api(writer http.ResponseWriter, request *http.Request) {
 			identity := request.Context().Value(principalKey{}).(principal)
 			config["username"] = identity.username
 			config["authMode"] = s.authMode
+		}
+		if s.artifacts != nil {
+			config["artifactNamespace"] = s.artifacts.Namespace
 		}
 		if s.webPush != nil {
 			config["webPushPublicKey"] = s.webPush.config.PublicKey

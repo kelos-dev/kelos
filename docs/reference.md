@@ -1512,6 +1512,54 @@ Restore the original configuration and connectivity to finish.
 Disabling provisioning alone does not revoke running mailboxes. Removing
 the finalizer manually can leave a usable mailbox and block name reuse.
 
+### Private Session artifacts
+
+A Session can publish up to **eight private, self-contained HTML pages** on
+its Console. This feature is
+[off by default](../internal/manifests/charts/kelos/README.md#private-session-artifacts)
+and requires OIDC or GitHub sign-in. Each page has its own
+`/artifacts/{id}/` link. Every load checks that the owning Session still has
+the same UID and the signed-in viewer has chat access to that Session.
+Sharing a link grants no access.
+
+1. Open the Session's **…** menu, choose **Artifacts** and select
+   **Enable publishing**. Enable it only for a trusted workload. This
+   allows processes in that Session to publish and replace pages.
+2. Ask the agent to publish a specific file, or run these commands in the
+   Session terminal after preparing the files.
+
+   ```sh
+   /kelos/bin/kelos-session-runtime artifact publish --name design index.html
+   /kelos/bin/kelos-session-runtime artifact publish --name status status.html
+   ```
+
+   The name selects a page within this Session. Use 1–32 lowercase letters,
+   digits or internal hyphens. Omitting `--name` selects `default`. Each file
+   must be a nonempty regular UTF-8 file up to 1 MiB. Inline CSS, JavaScript
+   and embedded data images work in the sandbox. Each page gets a fresh
+   opaque origin. Separate asset files, external scripts, network fetches,
+   forms, popups and service workers are unsupported. Keep credentials and
+   personal information out of published pages.
+3. The command prints the page's Console path. Reopen **Artifacts** to
+   **Open**, **Copy link** or **Remove** a page. Publishing the same name
+   atomically replaces just that page and preserves its ID. A different
+   name creates a separate page even for the same file. At the eight-page
+   limit, updates still work. Remove a page before adding another name.
+
+Concurrent commands in the same Pod wait their turn. A timeout can leave
+the outcome unknown. Check the list and reload the page before retrying.
+Links survive suspension, workspace reset and Pod replacement. Viewing a
+page does not start the Pod.
+
+**Remove** permanently retires one link and leaves the other pages available.
+Pending publishes from before removal are invalidated. Start a fresh command
+to publish again. Reusing the removed name creates a new random ID.
+**Revoke publishing** disables publishing and retires all links. Deleting the
+Session also invalidates every link, even if a new Session takes its name.
+Revocation cannot recall content already delivered.
+See [Console authentication and authorization](#console-authentication-and-authorization)
+for the effect of RBAC and identity provider changes on existing logins.
+
 ### Console authentication and authorization
 
 The Console chart supports `consoleServer.auth.mode: staticToken` (default),
@@ -1572,6 +1620,8 @@ namespace. Named reads and actions are checked against the exact resource name.
 | Resume a Session | `get sessions` and `create sessions/resume` |
 | Send a message | `create sessions/messages` |
 | Chat, terminal connection, or workspace image preview | `get sessions` and `create sessions/connect` |
+| Open a Session artifact or read its settings | `get sessions` and `create sessions/connect` |
+| Enable or revoke artifact publishing, or remove a page | `get sessions`, `create sessions/connect` and `patch sessions` |
 | Upload an attachment | `get sessions` and `create sessions/attachments` |
 | Download an attachment | `get sessions` and `get sessions/attachments` |
 

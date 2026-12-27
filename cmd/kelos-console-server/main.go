@@ -34,6 +34,7 @@ func main() {
 	var secureCookie bool
 	var authMode string
 	var proxyAuth consoleserver.ProxyAuthConfig
+	var artifacts consoleserver.ArtifactConfig
 	var pushConfig consoleserver.WebPushConfig
 	var pushPublicKeyFile, pushPrivateKeyFile string
 	flag.StringVar(&address, "bind-address", ":8080", "HTTP listen address")
@@ -46,6 +47,8 @@ func main() {
 	flag.Var(&watchNamespaces, "watch-namespaces", "Comma-separated namespaces accessible to the Console. Omit for all namespaces.")
 	flag.StringVar(&defaultNamespace, "default-namespace", "default", "Initial namespace in the Console")
 	flag.BoolVar(&secureCookie, "secure-cookie", false, "Mark the authentication cookie as HTTPS-only")
+	flag.StringVar(&artifacts.Namespace, "artifact-namespace", "", "Workload namespace allowed to publish Session artifacts")
+	flag.StringVar(&artifacts.Directory, "artifact-directory", "", "Private persistent directory for Session artifacts")
 	flag.StringVar(&pushConfig.Namespace, "web-push-namespace", "", "Namespace for Web Push subscriptions and delivery Lease; enables Web Push")
 	flag.StringVar(&pushConfig.Subject, "web-push-subject", "", "Web Push operator contact URL (mailto: or https:)")
 	flag.StringVar(&pushPublicKeyFile, "web-push-public-key-file", "", "Path to the VAPID public key")
@@ -132,6 +135,9 @@ func main() {
 		proxyAuth.Logger = slog.New(slog.NewJSONHandler(os.Stdout, nil))
 		config.ProxyAuth = &proxyAuth
 	}
+	if artifacts.Namespace != "" || artifacts.Directory != "" {
+		config.Artifacts = &artifacts
+	}
 	handler, err := consoleserver.New(config)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Invalid server configuration: %v\n", err)
@@ -147,6 +153,9 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
+	if config.Artifacts != nil {
+		go handler.RunArtifacts(ctx)
+	}
 	workerDone := make(chan error, 1)
 	if config.WebPush != nil {
 		go func() {

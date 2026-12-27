@@ -151,6 +151,7 @@ function resetHarness() {
     sessionActionSection: new TestNode('button'),
     sessionActionNotifications: new TestNode('button'),
     sessionNotificationsLabel: new TestNode('span'),
+    sessionActionArtifact: new TestNode('button'),
     sessionActionLifecycle: new TestNode('button'),
     sessionActionReset: new TestNode('button'),
     sectionForm: new TestNode('form'),
@@ -197,6 +198,12 @@ async function testEverySessionRowHasActionsMenu() {
   assert.equal(elements.sessionActionsMenu.hidden, false);
   assert.equal(elements.sessionActionLifecycle.textContent, 'Suspend');
   assert.equal(elements.sessionActionNotifications.disabled, true);
+  assert.equal(elements.sessionActionArtifact.hidden, true);
+  state.artifactNamespace = 'default';
+  updateSessionActionsMenu({...session, uid: 'uid-a'});
+  assert.equal(elements.sessionActionArtifact.hidden, false);
+  updateSessionActionsMenu({...session, uid: 'uid-a', namespace: 'other'});
+  assert.equal(elements.sessionActionArtifact.hidden, true);
   assert.equal(actions.attributes.get('aria-expanded'), 'true');
   assert.equal(document.activeElement, elements.sessionActionRename);
 
@@ -269,6 +276,71 @@ function testOpenMenuSurvivesSessionRefresh() {
   state.sessions = [{...refreshed, uid: 'review-2'}];
   syncSessionActionsMenu();
   assert.equal(elements.sessionActionsMenu.hidden, true);
+}
+
+async function testArtifactDialog() {
+  resetHarness();
+  state.artifactNamespace = 'team';
+  const nodes = {};
+  global.requiredElement = selector => nodes[selector] ??= new TestNode('div');
+  requiredElement('#artifact-dialog').showModal = () => {};
+  const requests = [];
+  const endpoint = '/api/sessions/team/worker/artifacts/2';
+  const session = {namespace: 'team', name: 'worker', uid: '2'};
+  const pages = [{name: 'design', id: 'design-id'}, {name: 'status', id: 'status-id'}];
+  let version = '';
+  let artifacts = [];
+  let canManage = true;
+  global.api = async (path, {method, headers, signal}) => {
+    assert.equal(!!signal, method === 'GET');
+    requests.push([path, method, headers]);
+    if (method === 'PUT') version = 'enabled';
+    if (method === 'DELETE' && path === endpoint) version = '';
+    if (method === 'DELETE') artifacts = artifacts.filter(page => version && !path.endsWith('/' + page.id));
+    return {canManage, version, artifacts, limit: 8};
+  };
+  openArtifactDialog(session);
+  await Promise.resolve();
+  const toggle = requiredElement('#artifact-toggle');
+  const list = requiredElement('#artifact-list');
+  assert.equal(toggle.textContent, 'Enable publishing');
+  await toggle.onclick();
+  assert.equal(toggle.textContent, 'Revoke publishing');
+  assert.equal(requiredElement('#artifact-instructions').hidden, false);
+  artifacts = pages;
+  openArtifactDialog(session);
+  await Promise.resolve();
+  assert.equal(requiredElement('#artifact-limit').textContent, '2 of 8 pages · 1 MiB per page');
+  assert.equal(list.children.length, 2);
+  const [details, open, copy, remove] = list.children[0].children;
+  assert.equal(details.children[0].textContent, 'design');
+  assert.equal(open.href, '/artifacts/design-id/');
+  let copied;
+  global.writeClipboardText = async value => { copied = value; };
+  await copy.onclick();
+  assert.equal(copied, open.href);
+  window.confirm = () => false;
+  await remove.onclick();
+  await toggle.onclick();
+  assert.equal(requests.length, 3);
+  window.confirm = () => true;
+  await remove.onclick();
+  assert.deepEqual(requests.at(-1), [endpoint + '/design-id', 'DELETE', {}]);
+  assert.equal(list.children.length, 1);
+  assert.equal(list.children[0].children[1].href, '/artifacts/status-id/');
+  await toggle.onclick();
+  assert.deepEqual(requests.at(-1), [endpoint, 'DELETE', {'If-Match': '"enabled"'}]);
+  assert.equal(toggle.textContent, 'Enable publishing');
+  assert.equal(list.children.length, 0);
+  assert.equal(requiredElement('#artifact-instructions').hidden, true);
+
+  canManage = false;
+  version = 'enabled';
+  artifacts = pages;
+  openArtifactDialog(session);
+  await Promise.resolve();
+  assert.equal(toggle.hidden, true);
+  assert.equal(list.children[0].children.length, 3);
 }
 
 async function testSessionNotifications() {
@@ -615,6 +687,7 @@ assert.match(application, /sessionActionsMenu\.addEventListener\('focusout'/);
 testEverySessionRowHasActionsMenu()
   .then(() => testSessionRowOpensMainConversation())
   .then(() => testSessionDragDoesNotCaptureActions())
+  .then(testArtifactDialog)
   .then(testSessionNotifications)
   .then(testSessionNotificationErrorsAndStaleResponses)
   .then(() => {

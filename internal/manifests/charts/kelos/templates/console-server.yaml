@@ -15,6 +15,46 @@
 {{- end }}
 {{- $auth := .Values.consoleServer.auth }}
 {{- $proxyMode := or (eq $auth.mode "oidc") (eq $auth.mode "github") }}
+{{- $artifacts := .Values.consoleServer.artifacts }}
+{{- if or $artifacts.namespace $artifacts.claimName }}
+{{- if not (and $proxyMode $artifacts.namespace $artifacts.claimName (eq (int .Values.consoleServer.replicas) 1)) }}
+{{- fail "Session artifacts require oidc or github, one Console replica, consoleServer.artifacts.namespace and consoleServer.artifacts.claimName" }}
+{{- end }}
+{{- if eq $artifacts.namespace .Release.Namespace }}
+{{- fail "consoleServer.artifacts.namespace must be separate from the Console storage namespace" }}
+{{- end }}
+{{- if and .Values.watchNamespaces (not (has $artifacts.namespace .Values.watchNamespaces)) }}
+{{- fail "consoleServer.artifacts.namespace must be in watchNamespaces" }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: {{ $artifacts.namespace | quote }}
+  name: kelos-console-artifacts
+  labels:
+    kelos.dev/console-artifacts: "true"
+rules:
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  namespace: {{ $artifacts.namespace | quote }}
+  name: kelos-console-artifacts
+  labels:
+    kelos.dev/console-artifacts: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kelos-console-artifacts
+subjects:
+  - kind: ServiceAccount
+    name: kelos-console-server
+    namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- if and $proxyMode .Values.consoleServer.messageSendersSecret }}
 {{- fail "consoleServer.messageSendersSecret requires staticToken authentication" }}
 {{- end }}
@@ -44,6 +84,13 @@ metadata:
     app.kubernetes.io/component: console-server
 spec:
   replicas: {{ .Values.consoleServer.replicas }}
+  strategy:
+    {{- if $artifacts.namespace }}
+    type: Recreate
+    rollingUpdate: null
+    {{- else }}
+    type: RollingUpdate
+    {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: kelos
@@ -65,6 +112,9 @@ spec:
       {{- end }}
       securityContext:
         runAsNonRoot: true
+        {{- if $artifacts.namespace }}
+        fsGroup: 65532
+        {{- end }}
       containers:
         - name: console-server
           image: {{ .Values.consoleServer.image }}{{- if .Values.image.tag }}:{{ .Values.image.tag }}{{- end }}
@@ -91,6 +141,10 @@ spec:
             - --web-push-public-key-file=/var/run/secrets/kelos-web-push/public-key
             - --web-push-private-key-file=/var/run/secrets/kelos-web-push/private-key
             {{- end }}
+            {{- if $artifacts.namespace }}
+            - --artifact-namespace={{ $artifacts.namespace }}
+            - --artifact-directory=/var/lib/kelos-artifacts
+            {{- end }}
             {{- $defaultNamespace := .Values.consoleServer.defaultNamespace }}
             {{- with .Values.watchNamespaces }}
             {{- $defaultNamespace = default (first .) $defaultNamespace }}
@@ -116,6 +170,10 @@ spec:
                 - ALL
             readOnlyRootFilesystem: true
           volumeMounts:
+            {{- if $artifacts.namespace }}
+            - name: artifacts
+              mountPath: /var/lib/kelos-artifacts
+            {{- end }}
             {{- if .Values.consoleServer.messageSendersSecret }}
             - name: message-senders
               mountPath: /var/run/secrets/kelos-message-senders
@@ -217,6 +275,11 @@ spec:
               memory: 128Mi
         {{- end }}
       volumes:
+        {{- if $artifacts.namespace }}
+        - name: artifacts
+          persistentVolumeClaim:
+            claimName: {{ $artifacts.claimName | quote }}
+        {{- end }}
         {{- with .Values.consoleServer.messageSendersSecret }}
         - name: message-senders
           secret:

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -14,10 +15,12 @@ const (
 	ForceUpdateAnnotation = "kelos.dev/force-session-runtime-update"
 )
 
-// Request asks one specific Session Pod to drain before a runtime update.
+// Request asks one specific Session Pod to drain.
 type Request struct {
 	ID     string    `json:"id"`
 	PodUID types.UID `json:"podUID"`
+	// RequestedAt starts the response timeout for an expired idle resume.
+	RequestedAt time.Time `json:"requestedAt,omitzero"`
 }
 
 // NewRequest returns a stable request for one Pod and desired StatefulSet revision.

@@ -33,22 +33,16 @@ func runSkillsInstallScriptWithSetup(
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeExecutable := func(name, content string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(content), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeExecutable("apk", "#!/bin/sh\nexit 0\n")
-	writeExecutable("chown", "#!/bin/sh\nexit 0\n")
-	writeExecutable("npx", `#!/bin/sh
+	if err := os.WriteFile(filepath.Join(bin, "npx"), []byte(`#!/bin/sh
 printf '%s\n' "$*" >> "$CALLS"
 case "$*" in
   *broken/package*) exit 42 ;;
 esac
 mkdir -p "$HOME/.agents/skills/working"
 printf '# working\n' > "$HOME/.agents/skills/working/SKILL.md"
-`)
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if setup != nil {
 		setup(root)
 	}

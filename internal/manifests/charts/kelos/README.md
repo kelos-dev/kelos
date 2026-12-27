@@ -371,6 +371,16 @@ The controller watches Secrets labeled `kelos.dev/codex-oauth-refresh=true` and 
 
 If `CODEX_AUTH_JSON` does not include `client_id` (top-level or `tokens.client_id`), Kelos uses OpenAI's public Codex OAuth client id `app_EMoamEEZ73f0CkXaXp7hrann` as the fallback for token refresh.
 
+## Agora mailboxes
+
+To allow Sessions to opt in with `spec.agora: {}`, set `agora.enabled: true`,
+`agora.url` to the HTTPS base URL, and `agora.provisioningSecretName` to a
+Secret in the release namespace. Its `token` key must match the Agora server's
+dedicated `AGORA_KELOS_PROVISIONING_TOKEN`. Keep workers outside the release
+namespace. Provisioning defaults to disabled. Delete opted-in Sessions while
+Agora remains reachable before disabling the integration or uninstalling.
+See [setup and recovery](https://github.com/kelos-dev/kelos/blob/main/docs/reference.md#agora-mailboxes).
+
 ## Kelos Console
 
 Sessions use `emptyDir` workspaces unless `spec.volumeClaimTemplate` is set.

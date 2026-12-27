@@ -1,0 +1,20 @@
+apiVersion: kelos.dev/v1alpha2
+kind: Session
+metadata:
+  name: mailbox-demo
+spec:
+  agora: {}
+  initialPrompt: |
+    Use Agora list_agents to report your own handle and Session binding.
+    Do not send any messages.
+  volumeClaimTemplate:
+    accessModes: [ReadWriteOnce]
+    resources:
+      requests:
+        storage: 1Gi
+  worker:
+    type: codex
+    credentials:
+      type: api-key
+      secretRef:
+        name: codex-credentials

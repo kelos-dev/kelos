@@ -128,6 +128,7 @@ func main() {
 	var codexAuthRefresherSchedule string
 	var workerRunnerImage string
 	var workerRunnerImagePullPolicy string
+	var agoraURL string
 	var sessionRuntimeImage string
 	var sessionRuntimeImagePullPolicy string
 
@@ -173,7 +174,17 @@ func main() {
 	flag.StringVar(&sessionRuntimeImagePullPolicy, "session-runtime-image-pull-policy", "", "The image pull policy for the Session runtime image (e.g., Always, Never, IfNotPresent).")
 
 	opts, applyVerbosity := logging.SetupZapOptions(flag.CommandLine)
+	flag.StringVar(&agoraURL, "agora-url", "", "Enable native Session mailboxes at this HTTPS Agora base URL.")
 	flag.Parse()
+	var agora *controller.AgoraProvisioner
+	if token := os.Getenv("KELOS_AGORA_PROVISIONING_TOKEN"); agoraURL != "" || token != "" {
+		var err error
+		agora, err = controller.NewAgoraProvisioner(agoraURL, token)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 
 	if len(watchNamespaces) > 0 && telemetryReport {
 		fmt.Fprintln(os.Stderr, "Error: --telemetry-report requires cluster-wide access")
@@ -344,6 +355,7 @@ func main() {
 		os.Exit(1)
 	}
 	if err = (&controller.SessionReconciler{
+		Agora:                         agora,
 		Client:                        mgr.GetClient(),
 		Scheme:                        mgr.GetScheme(),
 		JobBuilder:                    jobBuilder,

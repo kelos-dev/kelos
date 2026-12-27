@@ -18,6 +18,15 @@
         "enabled": { "type": "boolean" }
       }
     },
+    "agora": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "url": { "type": "string" },
+        "provisioningSecretName": { "type": "string" }
+      }
+    },
     "controller": {
       "type": "object",
       "properties": {

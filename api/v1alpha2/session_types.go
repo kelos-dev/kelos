@@ -94,6 +94,14 @@ type SessionSpec struct {
 	// Worker defines the agent and execution environment for this Session.
 	Worker WorkerSpec `json:"worker"`
 
+	// Agora adds messaging tools and instructions. Incoming mail from other
+	// Agora users can start turns in the main conversation while the Pod runs.
+	// Startup requires controller provisioning and deletion waits for retirement.
+	// Set to an empty object ({}) to enable. Omitted or null disables it.
+	// Immutable on Sessions.
+	// +optional
+	Agora *SessionAgora `json:"agora,omitempty"`
+
 	// PromptSuggestions enables suggested follow-up prompts in Session
 	// conversations, including subsessions. Defaults to false. Generating suggestions
 	// uses additional model requests. Codex and OpenCode apply changes to subsequent requests.
@@ -139,6 +147,9 @@ type SessionSpec struct {
 	IdlePolicy *SessionIdlePolicy `json:"idlePolicy,omitempty"`
 }
 
+// SessionAgora requests a controller-provisioned Agora mailbox.
+type SessionAgora struct{}
+
 // SessionIdlePolicy configures automatic lifecycle actions for an idle Session.
 // +kubebuilder:validation:XValidation:rule="!has(self.suspendAfterSeconds) || !has(self.deleteAfterSeconds) || self.suspendAfterSeconds < self.deleteAfterSeconds",message="suspendAfterSeconds must be less than deleteAfterSeconds when both are set"
 type SessionIdlePolicy struct {
@@ -172,6 +183,11 @@ type SessionStatus struct {
 	// Phase represents the current infrastructure phase of the Session.
 	// +optional
 	Phase SessionPhase `json:"phase,omitempty"`
+
+	// AgoraHandle identifies the mailbox provisioned for this Session UID.
+	// The runtime can patch status. Verify identity in the Agora directory.
+	// +optional
+	AgoraHandle string `json:"agoraHandle,omitempty"`
 
 	// PodName is the name of the Pod that hosts the Session runtime.
 	// +optional
@@ -266,6 +282,7 @@ type Session struct {
 
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:XValidation:rule="has(self.worker.credentials)",message="worker.credentials is required"
+	// +kubebuilder:validation:XValidation:rule="has(self.agora) == has(oldSelf.agora)",message="agora is immutable"
 	// +kubebuilder:validation:XValidation:rule="has(self.worker.type) == has(oldSelf.worker.type) && (!has(self.worker.type) || self.worker.type == oldSelf.worker.type)",message="worker.type is immutable"
 	// +kubebuilder:validation:XValidation:rule="(!has(self.worker.effort) ? '' : self.worker.effort) == (!has(oldSelf.worker.effort) ? '' : oldSelf.worker.effort)",message="worker.effort is immutable"
 	// +kubebuilder:validation:XValidation:rule="(!has(self.worker.image) ? '' : self.worker.image) == (!has(oldSelf.worker.image) ? '' : oldSelf.worker.image)",message="worker.image is immutable"

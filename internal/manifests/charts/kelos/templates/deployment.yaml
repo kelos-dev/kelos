@@ -42,8 +42,22 @@ spec:
           {{- if .Values.image.pullPolicy }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- end }}
+          {{- if .Values.agora.enabled }}
+          {{- if not (regexMatch "^https://[^/?#@$[:space:]]+(/[^?#$[:space:]]*)?$" .Values.agora.url) }}
+          {{- fail "agora.url must be an HTTPS base URL" }}
+          {{- end }}
+          env:
+            - name: KELOS_AGORA_PROVISIONING_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "agora.provisioningSecretName is required" .Values.agora.provisioningSecretName | quote }}
+                  key: token
+          {{- end }}
           args:
             - --leader-elect
+            {{- if .Values.agora.enabled }}
+            - {{ printf "--agora-url=%s" .Values.agora.url | quote }}
+            {{- end }}
             {{- with .Values.watchNamespaces }}
             - --watch-namespaces={{ join "," . }}
             {{- end }}

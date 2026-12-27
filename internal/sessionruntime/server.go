@@ -49,6 +49,7 @@ const (
 
 // Config configures the resident Session runtime.
 type Config struct {
+	Agora                *AgoraMailbox
 	SocketPath           string
 	StateDir             string
 	WorkingDir           string
@@ -523,6 +524,9 @@ func (s *Server) Serve(ctx context.Context) error {
 		return fmt.Errorf("securing Session socket: %w", err)
 	}
 
+	if s.config.Agora != nil {
+		workers.Go(func() { s.config.Agora.listen(serveCtx, s.config.SocketPath) })
+	}
 	providerDone := s.provider.Done()
 	workers.Go(func() { s.runWorkspaceStatusRefreshes(serveCtx) })
 	if s.publishSessionStatus != nil {

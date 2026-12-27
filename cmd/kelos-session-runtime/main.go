@@ -6,10 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 
@@ -60,6 +62,11 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "agora-mcp":
+		if err := loadAgoraMailbox().ServeMCP(context.Background(), &mcp.StdioTransport{}); err != nil {
+			fmt.Fprintln(os.Stderr, "Agora MCP connection failed")
+			os.Exit(1)
+		}
 	case "serve":
 		runServe()
 	case "health":
@@ -145,7 +152,30 @@ func runAttachment() {
 	}
 }
 
+func loadAgoraMailbox() *sessionruntime.AgoraMailbox {
+	const dir = "/var/run/secrets/kelos-agora/"
+	endpoint, err := os.ReadFile(dir + "url")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Cannot read Agora endpoint")
+		os.Exit(1)
+	}
+	token, err := os.ReadFile(dir + "token")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Cannot read Agora token")
+		os.Exit(1)
+	}
+	mailbox, err := sessionruntime.NewAgoraMailbox(string(endpoint), string(token), http.DefaultTransport)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Invalid Agora mailbox configuration")
+		os.Exit(1)
+	}
+	return mailbox
+}
+
 func runServe() {
+	flags := flag.NewFlagSet("serve", flag.ExitOnError)
+	agora := flags.Bool("agora", false, "Receive messages from the mounted Session mailbox")
+	_ = flags.Parse(os.Args[2:])
 	agentType := os.Getenv("KELOS_AGENT_TYPE")
 	if agentType == "" {
 		fmt.Fprintln(os.Stderr, "Invalid configuration: KELOS_AGENT_TYPE must be set")
@@ -176,6 +206,9 @@ func runServe() {
 		SessionName:          sessionName,
 		PodUID:               podUID,
 		SessionClient:        sessionClient,
+	}
+	if *agora {
+		config.Agora = loadAgoraMailbox()
 	}
 	if err := sessionruntime.Run(ctx, config); err != nil {
 		fmt.Fprintf(os.Stderr, "Session runtime failed: %v\n", err)

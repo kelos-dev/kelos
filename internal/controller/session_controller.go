@@ -60,6 +60,7 @@ const (
 // SessionReconciler reconciles a Session object.
 type SessionReconciler struct {
 	client.Client
+	Agora                         *AgoraProvisioner
 	Scheme                        *runtime.Scheme
 	JobBuilder                    *JobBuilder
 	SessionRuntimeImage           string
@@ -144,6 +145,10 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 	}
 	// Recreating dependents would block foreground deletion.
 	if session.DeletionTimestamp != nil {
+		if err := r.retireAgora(ctx, &session); err != nil {
+			_ = r.updateSessionStatus(ctx, &session, nil, kelos.SessionPhaseFailed, "Waiting for Agora retirement. Check the original controller configuration and service availability", "AgoraRetirementFailed")
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, nil
 	}
 
@@ -294,7 +299,15 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		&session,
 		sessionGitHubTokenMinimumValidity(&session, &statefulSet),
 	)
-	if err != nil {
+	if r.agoraRecheckUnavailable(ctx, &session, err) {
+		// This Session already has a provisioned workload. Continue observing
+		// its Pod and idle policy while retrying the binding check.
+		defer func() {
+			if reconcileErr == nil && !result.Requeue && (result.RequeueAfter == 0 || result.RequeueAfter > time.Minute) {
+				result.RequeueAfter = time.Minute
+			}
+		}()
+	} else if err != nil {
 		if isInvalidSessionConfiguration(err) {
 			message := fmt.Sprintf("Failed to resolve Session configuration: %v", err)
 			_ = r.updateSessionStatus(ctx, &session, nil, kelos.SessionPhaseFailed, message, "ConfigurationInvalid")
@@ -713,6 +726,10 @@ func (r *SessionReconciler) createSessionStatefulSet(ctx context.Context, sessio
 		sessionGitHubTokenMinimumValidity(session, nil),
 	)
 	if err != nil {
+		var unavailable *agoraUnavailable
+		if errors.As(err, &unavailable) && !sessionsuspend.IsIdlePolicySuspended(session) {
+			_ = r.updateSessionStatus(ctx, session, nil, kelos.SessionPhasePending, "Waiting for Agora provisioning. Check controller credentials and service availability", "AgoraProvisioningPending")
+		}
 		if isInvalidSessionConfiguration(err) {
 			message := fmt.Sprintf("Failed to resolve Session configuration: %v", err)
 			_ = r.updateSessionStatus(ctx, session, nil, kelos.SessionPhaseFailed, message, "ConfigurationInvalid")
@@ -1034,6 +1051,12 @@ func (r *SessionReconciler) startSessionAfterReset(ctx context.Context, session 
 			r.Recorder.Event(session, corev1.EventTypeNormal, "ResetCompleted", "Completed Session workspace reset")
 		}
 		return ctrl.Result{Requeue: true}, nil
+	}
+	if session.Spec.Agora != nil {
+		if err := r.ensureAgoraMailbox(ctx, session); err != nil && !r.agoraRecheckUnavailable(ctx, session, err) {
+			_ = r.updateSessionStatus(ctx, session, nil, kelos.SessionPhaseFailed, "Cannot restart after reset. Check the Session's Agora Secret and controller configuration", "AgoraResetFailed")
+			return ctrl.Result{}, err
+		}
 	}
 	if err := r.updateSessionStatus(ctx, session, nil, kelos.SessionPhasePending, "Session Pod is starting with a fresh workspace", "ResetStarting"); err != nil {
 		return ctrl.Result{}, err
@@ -1369,7 +1392,7 @@ func (r *SessionReconciler) resolveSessionInputs(
 	}
 
 	refs := session.Spec.Worker.AgentConfigRefs
-	if len(refs) == 0 {
+	if len(refs) == 0 && session.Spec.Agora == nil {
 		return workspace, nil, "", nil
 	}
 
@@ -1386,6 +1409,9 @@ func (r *SessionReconciler) resolveSessionInputs(
 	}
 
 	agentConfig := MergeAgentConfigs(specs)
+	if agentConfig == nil {
+		agentConfig = &kelos.AgentConfigSpec{}
+	}
 	inputClient := sessionInputClient{Client: r.Client}
 	if len(agentConfig.Skills) > 0 {
 		taskReconciler := TaskReconciler{Client: inputClient}
@@ -1407,6 +1433,16 @@ func (r *SessionReconciler) resolveSessionInputs(
 		agentConfig.MCPServers = resolved
 	}
 
+	if session.Spec.Agora != nil {
+		err := r.ensureAgora(ctx, session, agentConfig)
+		// Reporting Failed would clear the idle suspension and wake this Session
+		// when the configuration is repaired.
+		var invalid *sessionConfigurationError
+		if errors.As(err, &invalid) && sessionsuspend.IsIdlePolicySuspended(session) {
+			return nil, nil, "", invalid.Unwrap()
+		}
+		return workspace, agentConfig, "", err
+	}
 	return workspace, agentConfig, "", nil
 }
 
@@ -1689,6 +1725,19 @@ func (r *SessionReconciler) buildSessionStatefulSet(session *kelos.Session, work
 	useTini := worker.Image == "" && isBundledAgentImage(mainContainer.Image)
 	mainContainer.Command = agentProcessCommand(sessionRuntimeBinary, useTini)
 	mainContainer.Args = []string{"serve"}
+	if session.Spec.Agora != nil {
+		mainContainer.Args = append(mainContainer.Args, "--agora")
+		if worker.Type == "opencode" {
+			for _, env := range mainContainer.Env {
+				if env.Name == "OPENCODE_CONFIG_CONTENT" {
+					return nil, nil, errors.New("native Agora requires OPENCODE_CONFIG_CONTENT to be unset")
+				}
+			}
+			setSessionContainerEnv(mainContainer, "OPENCODE_CONFIG_CONTENT", `{"mcp":{"agora":{"type":"local","command":["`+sessionRuntimeBinary+`","agora-mcp"]}}}`)
+		}
+		podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{Name: "kelos-agora", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: agoraSecretName(session)}}})
+		mainContainer.VolumeMounts = append(mainContainer.VolumeMounts, corev1.VolumeMount{Name: "kelos-agora", MountPath: "/var/run/secrets/kelos-agora", ReadOnly: true})
+	}
 	setSessionContainerEnv(mainContainer, "KELOS_SESSION_NAME", session.Name)
 	setSessionContainerEnv(mainContainer, "KELOS_SESSION_NAMESPACE", session.Namespace)
 	setSessionContainerEnvVar(mainContainer, corev1.EnvVar{
@@ -2111,6 +2160,9 @@ func findPodCondition(conditions []corev1.PodCondition, conditionType corev1.Pod
 
 func (r *SessionReconciler) updateSessionStatus(ctx context.Context, session *kelos.Session, pod *corev1.Pod, phase kelos.SessionPhase, message, reason string) error {
 	original := session.Status.DeepCopy()
+	if session.Spec.Agora == nil {
+		session.Status.AgoraHandle = ""
+	}
 	session.Status.ObservedGeneration = session.Generation
 	session.Status.Phase = phase
 	session.Status.Message = message

@@ -240,6 +240,7 @@ func (g *subsessionGroup) start(child Subsession, persist bool) error {
 	config.SocketPath = filepath.Join(filepath.Dir(config.SocketPath), child.ID+".sock")
 	config.InitialPrompt = ""
 	config.SessionClient = nil
+	config.Agora = nil
 	config.subsessionID = child.ID
 	config.PublishSessionStatus = g.publisher(child.ID)
 	factory := g.newProvider

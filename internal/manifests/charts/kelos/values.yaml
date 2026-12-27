@@ -71,6 +71,10 @@ spawner:
     limits: ""
 workerRunner:
   image: ghcr.io/kelos-dev/kelos-worker-runner
+agora:
+  enabled: false
+  url: ""
+  provisioningSecretName: ""
 sessionRuntime:
   image: ghcr.io/kelos-dev/kelos-session-runtime
 consoleServer:

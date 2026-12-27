@@ -39,7 +39,7 @@ function harness(url = 'https://console.example/', sessions = []) {
     },
     state: {namespace: 'team-a', namespaces: ['team-a', 'team-b'], namespaceGeneration: 0, sessionListGeneration: 0, consoleView: 'overview', selected: null, sessions, resourceGroups: [], resourceDetailGeneration: 0, resourceDetailLogGeneration: 0},
     elements: Object.fromEntries([
-      'overviewView', 'sessionsView', 'resourcesView', 'resourceDetailPanel', 'adminView', 'sessionSidebar',
+      'overviewView', 'sessionsView', 'sessionGraphView', 'sessionGraphButton', 'resourcesView', 'resourceDetailPanel', 'adminView', 'sessionSidebar',
       'resourceDetailSummaryTab', 'resourceDetailRelationshipsTab', 'resourceDetailSummaryPanel', 'resourceDetailRelationshipsPanel',
       'backToResources', 'resourceDetailTitle', 'resourceDetailSubtitle', 'resourceDetailTabs',
       'resourceDetailLogsTab', 'resourceDetailManifestTab', 'resourceDetailLogsPanel', 'resourceDetailManifestPanel',
@@ -66,7 +66,7 @@ function harness(url = 'https://console.example/', sessions = []) {
   for (const name of [
     'savePromptDraft', 'closeSessionSectionEditor', 'closeSocket', 'saveCurrentSessionView',
     'setActiveView', 'restorePromptDraft', 'renderPendingAttachments', 'renderSessions',
-    'renderHeader', 'resetCurrentSessionView', 'activateSessionView', 'scheduleBottomAnchor',
+    'renderHeader', 'renderSessionGraph', 'clearSessionFlows', 'resetCurrentSessionView', 'activateSessionView', 'scheduleBottomAnchor',
     'resizeComposer', 'updateCurrentRequest', 'updateJumpToLatest', 'setSidebarOpen',
     'scheduleCompletionRead', 'syncCompletionReads', 'pruneBrowserNotifications',
     'notifySessions', 'renderSectionOptions', 'discardSessionView', 'renderResources',
@@ -119,6 +119,39 @@ async function testSelectionReloadAndHistory() {
   assert.equal(c.window.location.searchParams.has('session'), false);
   await h.move(-1);
   assert.equal(c.state.selected, second);
+}
+
+async function testGraphNavigation() {
+  const url = 'https://console.example/namespaces/team-a/sessions?sessionView=graph';
+  const h = harness(url, [first, second]);
+  const {c} = h;
+  await c.applyConsoleLocation();
+  assert.equal(c.state.selected, null, 'Graph links must bypass automatic selection');
+  assert.equal(c.state.consoleView, 'sessionGraph');
+  assert.equal(c.elements.sessionsView.hidden, true);
+  assert.equal(c.elements.sessionGraphView.hidden, false);
+  c.setConsoleView('sessions');
+  c.selectSession(second);
+  c.setConsoleView('sessionGraph');
+  assert.equal(c.window.location.href, url);
+  assert.equal(c.state.selected, second);
+  await h.move(-1);
+  assert.equal(c.state.consoleView, 'sessions');
+  assert.equal(c.state.selected, second);
+  assert.equal(c.window.location.search, '');
+  await h.move(1);
+  assert.equal(c.state.consoleView, 'sessionGraph');
+  assert.equal(c.state.selected, second);
+  vm.runInContext(slice('function connectSocket', 'function ensureConversation'), c);
+  useSessionLoader(h);
+  c.api = async () => [{...second, phase: 'Ready'}];
+  await c.loadSessions({throwOnError: true});
+  assert.equal(c.state.connectionDeferred, true);
+  let connections = 0;
+  c.connectSocket = () => { connections++; };
+  c.setConsoleView('sessions');
+  assert.equal(connections, 1);
+  assert.deepEqual(h.toasts, []);
 }
 
 async function testCrossNamespaceAndOptionalUID() {
@@ -379,6 +412,7 @@ async function testSessionResourcePath() {
 
 (async () => {
   await testSelectionReloadAndHistory();
+  await testGraphNavigation();
   await testCrossNamespaceAndOptionalUID();
   await testUnavailableTargets();
   await testNavigationDuringPendingRequest();

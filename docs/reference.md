@@ -994,6 +994,57 @@ The conversation header also shows the name of the Secret referenced by
 `Session.spec.worker.credentials.secretRef`, labeled `Credential: <name>`.
 This label is omitted when the Session has no credential Secret reference.
 
+Choose **Graph** beside **Sessions** to see managers and workers without
+opening a conversation. The graph uses the Sessions visible in the current
+namespace and respects the Session search results. A line connects a worker
+to a visible manager only when the worker's `kelos.dev/manager-uid` annotation
+matches the manager's UID exactly. The Console exposes this annotation as
+the optional `managerUID` field in Session summaries. Missing managers,
+self-references and links within cycles are shown without those connections.
+
+Set the annotation yourself or through your automation. For example, to
+connect two existing Sessions in the current namespace, run
+
+```sh
+manager_uid=$(kubectl get session review-manager -o jsonpath='{.metadata.uid}')
+kubectl annotate session review-worker kelos.dev/manager-uid="$manager_uid"
+```
+
+Select a **Team** to focus on a manager and its workers at all levels.
+Drag to pan, scroll or pinch to zoom, and choose **Fit** to see the whole
+graph. With the graph focused, use the arrow keys to pan, `+` or `-` to zoom,
+and `0` to fit. Select a node to inspect its status, links and usage totals.
+**Open chat** selects the Session and can resume an idle Session.
+
+Circle area scales between a minimum and maximum size with the average
+rate since Session creation, including idle time. The graph uses **USD/hour**
+when every visible Session with a positive age has provider-reported cost.
+Otherwise it uses **tokens/hour** for the entire view, adding input and output
+only when both are available. Filtering can change the unit and scale.
+A solid minimum-size circle can represent zero. A dashed circle means the
+rate is unavailable, for example when the server omits usage or the creation
+time is missing or in the future. A dash in the totals means unavailable.
+
+Enable **Show Agora message flows** to request a snapshot when the Console server supports
+message counts. Solid arrows show reporting lines. Dashed arrows show the
+number of retained Agora deliveries from sender to recipient, including
+acknowledged deliveries. Each recipient counts separately. The graph requests
+counts only, without message bodies. Use **Refresh counts** to update the
+snapshot. There is no automatic refresh of message counts.
+
+Each dashed arrow shows the total and the average retained deliveries per
+hour in that direction. The average divides the total by the time from the
+later Session's creation to receipt of the snapshot, including idle time.
+For example, six retained deliveries over two hours display as `6` and
+`3/h`. This average stays fixed until you refresh. Thicker arrows indicate
+higher rates among visible pairs. If either creation time is missing or
+the interval is zero or negative, the total remains visible with `—/h`.
+
+Only visible Sessions covered by the snapshot contribute to the counts.
+Between two covered Sessions, a missing arrow means zero deliveries in that
+direction. Counts involving an uncovered Session are unknown. If the request
+fails or fewer than two visible Sessions are covered, counts are unavailable.
+
 Idle suspension and deletion use the same idle period, measured from the later
 of Session creation and `status.lastActivityTime`. Before either action, the
 runtime stops accepting new turns and waits for in-flight turns and reported
@@ -1108,7 +1159,8 @@ With token authentication, all users share the read state. Other browsers pick u
 acknowledgments on the next Session refresh, normally within five seconds. Clearing
 browser storage does not restore unread markers. If saving an acknowledgment
 fails, the marker stays unread. When you view a turn, the Console retries
-temporary failures on a later Session refresh. Rejected requests (invalid
+temporary failures on a later Session refresh. Retries pause while the
+Session graph is open. Rejected requests (invalid
 request, access denied, or Session not found) stop automatic retries for that
 result until the page is reloaded.
 
@@ -1250,7 +1302,8 @@ To link directly to a Session conversation, use
 `/namespaces/<namespace>/sessions/<resource-name>` on your Console's origin.
 Use the Kubernetes resource name, even when the Session has a display name.
 The Sessions tab without a selected conversation is at
-`/namespaces/<namespace>/sessions`. Links using
+`/namespaces/<namespace>/sessions`. To open the graph directly, use
+`/namespaces/<namespace>/sessions?sessionView=graph`. Links using
 `/?namespace=<namespace>&session=<resource-name>` also open the conversation.
 Notification links may include `uid` to reject a deleted or replaced Session.
 After a link opens successfully, the address bar uses the Session's path.

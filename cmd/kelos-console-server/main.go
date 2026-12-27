@@ -29,6 +29,8 @@ import (
 func main() {
 	var address string
 	var tokenFile, messageSendersFile string
+	var counts consoleserver.MessageCountsConfig
+	var countsTokenFile, countsCAFile string
 	var defaultNamespace string
 	var watchNamespaces watchscope.Namespaces
 	var secureCookie bool
@@ -39,6 +41,10 @@ func main() {
 	flag.StringVar(&address, "bind-address", ":8080", "HTTP listen address")
 	flag.StringVar(&tokenFile, "token-file", "", "Path to the static authentication token")
 	flag.StringVar(&messageSendersFile, "message-senders-file", "", "Path to a JSON array of send-only Session credentials")
+	flag.StringVar(&counts.URL, "agora-counts-url", "", "Base URL of the Agora message counts service")
+	flag.StringVar(&counts.Namespace, "agora-counts-namespace", "", "Namespace authorized for Agora message counts")
+	flag.StringVar(&countsTokenFile, "agora-counts-token-file", "", "Path to the dedicated Agora message counts token")
+	flag.StringVar(&countsCAFile, "agora-counts-ca-file", "", "Optional PEM trust bundle for the Agora message counts service")
 	flag.StringVar(&authMode, "auth-mode", consoleserver.AuthModeStaticToken, "Authentication mode: staticToken, oidc or github")
 	flag.StringVar(&proxyAuth.ExternalURL, "external-url", "", "HTTPS origin of the Console")
 	flag.StringVar(&proxyAuth.UsernamePrefix, "username-prefix", "", "Prefix for authenticated user identities")
@@ -94,6 +100,21 @@ func main() {
 		DefaultNamespace: defaultNamespace,
 		WatchNamespaces:  watchNamespaces,
 		SecureCookie:     secureCookie,
+	}
+	if counts.URL != "" || counts.Namespace != "" || countsTokenFile != "" || countsCAFile != "" {
+		counts.Token, err = readToken(countsTokenFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Invalid Agora message counts token: %v\n", err)
+			os.Exit(1)
+		}
+		if countsCAFile != "" {
+			counts.CA, err = os.ReadFile(countsCAFile)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Reading Agora message counts CA failed: %v\n", err)
+				os.Exit(1)
+			}
+		}
+		config.MessageCounts = &counts
 	}
 	if messageSendersFile != "" {
 		senders, err := os.ReadFile(messageSendersFile)

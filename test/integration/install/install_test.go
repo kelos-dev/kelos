@@ -555,6 +555,26 @@ var _ = Describe("Install/Uninstall", Ordered, func() {
 			Expect(root2.Execute()).To(Succeed())
 		})
 
+		It("Should enable artifacts on an existing Console", func() {
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "workloads"}})).To(Succeed())
+			install := func(extra string) appsv1.DeploymentStrategy {
+				root := cli.NewRootCommand()
+				root.SetArgs([]string{
+					"install", "--kubeconfig", kubeconfigPath,
+					"--set", "consoleServer.enabled=true,consoleServer.auth.mode=github,consoleServer.auth.github.clientID=test,consoleServer.auth.github.redirectURL=https://console.example/oauth2/callback,consoleServer.auth.github.secretName=console-auth,consoleServer.auth.github.usernamePrefix=github:,consoleServer.auth.github.groupsPrefix=github:" + extra,
+				})
+				Expect(root.Execute()).To(Succeed())
+				deployment := &appsv1.Deployment{}
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: "kelos-system", Name: "kelos-console-server"}, deployment)).To(Succeed())
+				return deployment.Spec.Strategy
+			}
+			Expect(install("").RollingUpdate).NotTo(BeNil())
+			strategy := install(",consoleServer.artifacts.namespace=workloads,consoleServer.artifacts.claimName=private")
+			Expect(strategy.Type).To(Equal(appsv1.RecreateDeploymentStrategyType))
+			Expect(strategy.RollingUpdate).To(BeNil())
+			Expect(install("").RollingUpdate).NotTo(BeNil())
+		})
+
 		It("Should provision persistent Console Web Push keys", func() {
 			args := []string{
 				"install", "--kubeconfig", kubeconfigPath,

@@ -1197,7 +1197,14 @@ func TestDeleteConsoleServerRBACAcrossNamespaces(t *testing.T) {
 		binding.Object["subjects"] = []interface{}{map[string]interface{}{"apiGroup": "rbac.authorization.k8s.io", "kind": "User", "name": "oidc:bob"}}
 		return binding
 	}
+	artifactRole := rbacObject("Role", "kelos-console-artifacts", "team-a")
+	artifactBinding := rbacObject("RoleBinding", "kelos-console-artifacts", "team-a")
+	for _, obj := range []*unstructured.Unstructured{artifactRole, artifactBinding} {
+		obj.SetLabels(map[string]string{"kelos.dev/console-artifacts": "true"})
+	}
 	objects := []runtime.Object{
+		artifactRole,
+		artifactBinding,
 		membership("kelos-console-member-admin", "team-a", "true", "kelos-console-admin"),
 		membership("kelos-console-member-user", "team-b", "true", "kelos-console-user"),
 		membership("kelos-console-member-external", "team-a", "", "kelos-console-admin"),
@@ -1242,6 +1249,8 @@ func TestDeleteConsoleServerRBACAcrossNamespaces(t *testing.T) {
 		{gvr: clusterRoleGVR, name: "kelos-console-user"},
 		{gvr: clusterRoleGVR, name: "kelos-console-admin"},
 		{gvr: clusterRoleBindingGVR, name: "kelos-console-server-rolebinding"},
+		{gvr: roleGVR, name: "kelos-console-artifacts", namespace: "team-a"},
+		{gvr: roleBindingGVR, name: "kelos-console-artifacts", namespace: "team-a"},
 		{gvr: roleGVR, name: "kelos-console-web-push", namespace: "console-notifications"},
 		{gvr: roleBindingGVR, name: "kelos-console-web-push", namespace: "console-notifications"},
 		{gvr: roleGVR, name: "kelos-console-server-role", namespace: "team-a"},

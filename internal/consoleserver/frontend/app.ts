@@ -457,6 +457,7 @@ const elements = requireElements({
   sessionActionSection: document.querySelector('#session-action-section'),
   sessionActionNotifications: document.querySelector('#session-action-notifications'),
   sessionNotificationsLabel: document.querySelector('#session-notifications-label'),
+  sessionActionArtifact: document.querySelector('#session-action-artifact'),
   sessionActionLifecycle: document.querySelector('#session-action-lifecycle'),
   sessionActionReset: document.querySelector('#session-action-reset'),
   sessionActionDelete: document.querySelector('#session-action-delete'),
@@ -773,6 +774,7 @@ const state = {
   browserAlertsEnabled: false,
   browserAlertsPending: false,
   browserAlertsMessage: '',
+  artifactNamespace: '',
   webPushPublicKey: '',
   webPushConfigurationLoaded: false,
 };
@@ -4484,6 +4486,107 @@ async function toggleSessionNotifications(session: SessionSummary) {
   }
 }
 
+interface ArtifactSettings {
+  version: string;
+  canManage: boolean;
+  artifacts: {name: string; id: string}[];
+  limit: number;
+}
+
+function openArtifactDialog(session: SessionSummary) {
+  if (!session.uid || session.namespace !== state.artifactNamespace) return;
+  const dialog = requiredElement<HTMLDialogElement>('#artifact-dialog');
+  const toggle = requiredElement<HTMLButtonElement>('#artifact-toggle');
+  const list = requiredElement('#artifact-list');
+  const message = requiredElement('#artifact-message');
+  const key = [session.namespace, session.name].map(encodeURIComponent).join('/');
+  const endpoint = `/api/sessions/${key}/artifacts/${encodeURIComponent(session.uid)}`;
+  const controller = new AbortController();
+  dialog.onclose = () => controller.abort();
+  requiredElement('#artifact-session').textContent = `${session.namespace} / ${session.name}`;
+
+  function row(name: string, id: string, canManage: boolean) {
+    const item = document.createElement('li');
+    const details = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = name;
+    const path = document.createElement('span');
+    path.textContent = `/artifacts/${encodeURIComponent(id)}/`;
+    details.append(title, path);
+    const link = document.createElement('a');
+    link.href = path.textContent;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = 'Open';
+    link.setAttribute('aria-label', `Open ${name}`);
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'secondary-button';
+    copy.textContent = 'Copy link';
+    copy.setAttribute('aria-label', `Copy link for ${name}`);
+    copy.onclick = async () => {
+      try {
+        await writeClipboardText(link.href, dialog);
+        if (!controller.signal.aborted) message.textContent = `Copied link for ${name}`;
+      } catch (error) {
+        if (!controller.signal.aborted) message.textContent = errorMessage(error);
+      }
+    };
+    item.append(details, link, copy);
+    if (canManage) {
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'artifact-remove';
+      remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', `Remove ${name}`);
+      remove.onclick = () => {
+        if (window.confirm(`Remove “${name}” and permanently invalidate its link? Other pages will stay available.`)) {
+          void refresh('DELETE', `${endpoint}/${encodeURIComponent(id)}`);
+        }
+      };
+      item.append(remove);
+    }
+    return item;
+  }
+
+  async function refresh(method: 'GET' | 'PUT' | 'DELETE', url = endpoint, version?: string) {
+    toggle.hidden = true;
+    list.replaceChildren();
+    requiredElement('#artifact-instructions').hidden = true;
+    requiredElement('#artifact-description').textContent = '';
+    requiredElement('#artifact-limit').textContent = '';
+    message.textContent = 'Loading…';
+    try {
+      const result = await api<ArtifactSettings>(url, {
+        method, signal: method === 'GET' ? controller.signal : undefined, headers: version ? {'If-Match': `"${version}"`} : {},
+      });
+      if (controller.signal.aborted) return;
+      message.textContent = '';
+      requiredElement('#artifact-description').textContent = !result.version
+        ? 'Publishing is disabled for this Session.'
+        : result.artifacts.length ? 'Only signed-in users with chat access to this Session can open these pages.'
+        : 'Publishing is enabled. No pages have been published yet.';
+      requiredElement('#artifact-limit').textContent = `${result.artifacts.length} of ${result.limit} pages · 1 MiB per page`;
+      list.replaceChildren(...result.artifacts.map(page => row(page.name, page.id, result.canManage)));
+      requiredElement('#artifact-instructions').hidden = !result.version;
+      toggle.hidden = !result.canManage;
+      toggle.textContent = result.version ? 'Revoke publishing' : 'Enable publishing';
+      toggle.className = result.version ? 'secondary-button' : 'primary-button';
+      toggle.onclick = () => {
+        if (!result.version) {
+          void refresh('PUT');
+        } else if (window.confirm('Disable publishing and permanently invalidate all artifact links for this Session? All pages will be removed.')) {
+          void refresh('DELETE', endpoint, result.version);
+        }
+      };
+    } catch (error) {
+      if (!controller.signal.aborted) message.textContent = errorMessage(error);
+    }
+  }
+  void refresh('GET');
+  dialog.showModal();
+}
+
 function positionSessionActionsMenu(trigger: HTMLElement) {
   const triggerBounds = trigger.getBoundingClientRect();
   const menuBounds = elements.sessionActionsMenu.getBoundingClientRect();
@@ -4520,6 +4623,7 @@ function updateSessionActionsMenu(session: SessionSummary) {
   elements.sessionActionNotifications.disabled = !session.uid || state.notificationUpdates.has(sessionViewKey(session));
   const action = sessionLifecycleAction(session);
   elements.sessionActionLifecycle.textContent = action === 'resume' ? 'Resume' : 'Suspend';
+  elements.sessionActionArtifact.hidden = !session.uid || session.namespace !== state.artifactNamespace;
   elements.sessionActionReset.disabled = Boolean(session.resetting);
   elements.sessionActionsMenu.setAttribute('aria-label', `Actions for ${sessionDisplayName(session)}`);
 }
@@ -4904,7 +5008,8 @@ async function loadSessions({quiet = false, throwOnError = false, updateLocation
 }
 
 async function loadIdentity() {
-  const config = await api<{defaultNamespace: string; username?: string; webPushPublicKey?: string}>('/api/config');
+  const config = await api<{defaultNamespace: string; username?: string; artifactNamespace?: string; webPushPublicKey?: string}>('/api/config');
+  state.artifactNamespace = config.artifactNamespace || '';
   state.webPushPublicKey = config.webPushPublicKey || '';
   state.webPushConfigurationLoaded = true;
   const identity = requiredElement('#console-identity');
@@ -8998,6 +9103,11 @@ elements.sessionActionSection.addEventListener('click', () => {
 elements.sessionActionNotifications.addEventListener('click', event => {
   void runSessionMenuAction(event, toggleSessionNotifications);
 });
+elements.sessionActionArtifact.addEventListener('click', () => {
+  const session = sessionActionsTarget();
+  closeSessionActionsMenu();
+  if (session) openArtifactDialog(session);
+});
 elements.sessionActionLifecycle.addEventListener('click', event => {
   void runSessionMenuAction(event, toggleSessionSuspension);
 });
@@ -9009,7 +9119,7 @@ elements.sessionActionDelete.addEventListener('click', event => {
 });
 elements.sessionActionsMenu.addEventListener('keydown', event => {
   const items = Array.from(elements.sessionActionsMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
-    .filter(item => !item.disabled);
+    .filter(item => !item.disabled && !item.hidden);
   if (!items.length) return;
   let index = items.indexOf(document.activeElement as HTMLButtonElement);
   if (event.key === 'ArrowDown') index = (index + 1) % items.length;

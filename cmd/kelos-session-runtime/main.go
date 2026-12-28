@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 
+	"github.com/kelos-dev/kelos/internal/sessionartifact"
 	"github.com/kelos-dev/kelos/internal/sessionruntime"
 	clientset "github.com/kelos-dev/kelos/pkg/generated/clientset/versioned"
 	clientv1alpha2 "github.com/kelos-dev/kelos/pkg/generated/clientset/versioned/typed/api/v1alpha2"
@@ -57,7 +58,7 @@ func main() {
 		return
 	}
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "Usage: kelos-session-runtime <serve|health|client|send|attachment>")
+		fmt.Fprintln(os.Stderr, "Usage: kelos-session-runtime <serve|health|client|send|attachment|artifact>")
 		os.Exit(2)
 	}
 
@@ -86,6 +87,40 @@ func main() {
 		fmt.Println(request.RequestID)
 	case "attachment":
 		runAttachment()
+	case "artifact":
+		if len(os.Args) == 4 && os.Args[2] == "export" {
+			if err := sessionartifact.Export(os.Args[3], os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, "Cannot export artifact")
+				os.Exit(1)
+			}
+			return
+		}
+		flags := flag.NewFlagSet("artifact publish", flag.ExitOnError)
+		key := flags.String("name", "default", "Session-local artifact name")
+		flags.Usage = func() {
+			fmt.Fprintln(os.Stderr, "Usage: kelos-session-runtime artifact publish [--name NAME] PAGE.html")
+			flags.PrintDefaults()
+		}
+		if len(os.Args) < 3 || os.Args[2] != "publish" {
+			flags.Usage()
+			os.Exit(2)
+		}
+		flags.Parse(os.Args[3:])
+		if flags.NArg() != 1 {
+			flags.Usage()
+			os.Exit(2)
+		}
+		client, name, podUID, err := sessionClientFromEnvironment()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		path, err := sessionartifact.Publish(context.Background(), client, name, podUID, *key, flags.Arg(0))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Publishing artifact %q for Session %q failed: %v\n", *key, name, err)
+			os.Exit(1)
+		}
+		fmt.Println(path)
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown command %q\n", os.Args[1])
 		os.Exit(2)

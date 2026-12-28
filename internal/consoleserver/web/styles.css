@@ -683,6 +683,24 @@ a.graph-resource:hover, a.graph-resource:focus-visible { background: color-mix(i
 .prompt-history-text { margin: 12px 0 0; max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; }
 .prompt-history-item p, #prompts-status { color: var(--muted); font-size: 12px; }
 .session-dialog > form { padding: 23px; }
+.artifact-dialog { width: min(94vw, 638px); }
+.artifact-dialog p { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.artifact-dialog code { display: block; margin-top: 8px; padding: 12px; background: var(--code-bg); border-radius: 8px; font-size: 12px; user-select: all; }
+#artifact-instructions strong { white-space: nowrap; }
+#artifact-limit { color: var(--muted); margin-bottom: 6px; font-size: 12px; }
+#artifact-list { list-style: none; padding: 0; margin: 0; max-height: 38dvh; overflow-y: auto; }
+#artifact-list li { display: flex; align-items: center; gap: 14px; padding: 13px 4px; border-top: 1px solid var(--line); font-size: 14px; }
+#artifact-list li:last-child { border-bottom: 1px solid var(--line); }
+#artifact-list li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#artifact-list a { color: var(--ink); font-weight: 600; text-underline-offset: 3px; }
+#artifact-list span { display: block; margin-top: 4px; font: 12px monospace; color: var(--muted); user-select: all; }
+.artifact-remove { background: none; border: 0; cursor: pointer; padding: 8px 2px; font-size: 12px; font-weight: 600; }
+.artifact-remove, #artifact-toggle.secondary-button { color: var(--danger); }
+#artifact-message:empty { display: none; }
+@media (max-width: 600px) {
+  #artifact-list li { flex-wrap: wrap; gap: 8px 16px; }
+  #artifact-list li > div { flex-basis: 100%; }
+}
 .display-name-dialog { width: min(94vw, 420px); }
 .resource-back-link { color: var(--muted); font-size: 11px; text-decoration: none; }
 .resource-back-link:hover { color: var(--accent-2); text-decoration: underline; }

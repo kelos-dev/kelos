@@ -745,6 +745,28 @@
     </form>
   </dialog>
 
+  <dialog class="session-dialog artifact-dialog" id="artifact-dialog" aria-labelledby="artifact-title">
+    <form method="dialog">
+      <div class="dialog-header">
+        <div>
+          <h2 id="artifact-title">Session artifacts</h2>
+          <p id="artifact-session"></p>
+        </div>
+        <button class="icon-button" aria-label="Close artifact dialog">×</button>
+      </div>
+      <p id="artifact-description"></p>
+      <p id="artifact-limit"></p>
+      <ul id="artifact-list" aria-label="Published pages"></ul>
+      <p id="artifact-instructions" hidden>Publish a self-contained HTML page. Reuse its name to update it or omit <strong>--name</strong> for the default page.
+        <code>/kelos/bin/kelos-session-runtime artifact publish --name design index.html</code>
+      </p>
+      <p id="artifact-message" role="status"></p>
+      <div class="dialog-actions">
+        <button id="artifact-toggle" type="button"></button>
+      </div>
+    </form>
+  </dialog>
+
   <div class="session-actions-menu" id="session-actions-menu" role="menu" hidden>
     <button id="session-action-rename" type="button" role="menuitem">Rename</button>
     <button id="session-action-section" type="button" role="menuitem">Move to section…</button>
@@ -752,6 +774,7 @@
       <span id="session-notifications-label"></span>
       <span id="session-notifications-scope">For everyone in this Session</span>
     </button>
+    <button id="session-action-artifact" type="button" role="menuitem" hidden>Artifacts…</button>
     <button id="session-action-lifecycle" type="button" role="menuitem">Suspend</button>
     <button id="session-action-reset" type="button" role="menuitem">Reset</button>
     <div class="session-actions-separator" role="separator"></div>

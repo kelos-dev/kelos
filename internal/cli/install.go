@@ -978,9 +978,11 @@ func deleteConsoleServerRBAC(ctx context.Context, dyn dynamic.Interface) error {
 		{gvr: clusterRoleGVR, name: "kelos-console-admin", kind: "ClusterRole"},
 		{gvr: clusterRoleGVR, name: "kelos-session-server-role", kind: "ClusterRole"},
 		{gvr: roleBindingGVR, name: "kelos-console-web-push", kind: "RoleBinding", namespaced: true},
+		{gvr: roleBindingGVR, name: "kelos-console-artifacts", kind: "RoleBinding", namespaced: true, selector: "kelos.dev/console-artifacts=true"},
 		{gvr: roleBindingGVR, name: "kelos-console-server-rolebinding", kind: "RoleBinding", namespaced: true},
 		{gvr: roleBindingGVR, name: "kelos-session-server-rolebinding", kind: "RoleBinding", namespaced: true},
 		{gvr: roleGVR, name: "kelos-console-web-push", kind: "Role", namespaced: true},
+		{gvr: roleGVR, name: "kelos-console-artifacts", kind: "Role", namespaced: true, selector: "kelos.dev/console-artifacts=true"},
 		{gvr: roleGVR, name: "kelos-console-server-role", kind: "Role", namespaced: true},
 		{gvr: roleGVR, name: "kelos-session-server-role", kind: "Role", namespaced: true},
 	}
@@ -1181,6 +1183,17 @@ func applyObjects(ctx context.Context, dc discovery.DiscoveryInterface, dyn dyna
 		objData, err := yaml.Marshal(obj.Object)
 		if err != nil {
 			return fmt.Errorf("marshaling %s %s: %w", obj.GetKind(), obj.GetName(), err)
+		}
+		// Server-side apply retains the API server's default rollingUpdate
+		// settings, which are invalid with Recreate on an existing Console.
+		if obj.GetKind() == "Deployment" && obj.GetName() == "kelos-console-server" {
+			strategy, _, _ := unstructured.NestedString(obj.Object, "spec", "strategy", "type")
+			if strategy == "Recreate" {
+				patch := []byte(`{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}`)
+				if _, err := rc.Patch(ctx, obj.GetName(), types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}); err != nil && !errors.IsNotFound(err) {
+					return fmt.Errorf("setting deployment strategy for %s: %w", obj.GetName(), err)
+				}
+			}
 		}
 		if _, err := rc.Patch(ctx, obj.GetName(), types.ApplyPatchType, objData, metav1.PatchOptions{
 			FieldManager: fieldManager,

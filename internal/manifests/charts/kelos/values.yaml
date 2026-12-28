@@ -89,6 +89,11 @@ consoleServer:
     mode: staticToken
     oidc: {}
     github: {}
+  # Set both fields to enable private Session artifacts in one workload namespace.
+  # The claim must be private to one Console replica in the release namespace.
+  artifacts:
+    namespace: ""
+    claimName: ""
   webPush:
     enabled: false
     # Dedicated namespace for subscriptions; kelos install creates it if absent.

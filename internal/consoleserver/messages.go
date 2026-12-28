@@ -47,6 +47,9 @@ func validateMessageSenders(config Config) error {
 		return errors.New("message senders require a nonempty list and static token authentication")
 	}
 	seen := map[string]bool{config.Token: true}
+	if config.MessageCounts != nil {
+		seen[config.MessageCounts.Token] = true
+	}
 	for i, sender := range config.MessageSenders {
 		if len(validation.IsDNS1123Subdomain(sender.Name)) != 0 || len(validation.IsDNS1123Label(sender.Namespace)) != 0 ||
 			len(validation.IsDNS1123Subdomain(sender.Session)) != 0 || !config.WatchNamespaces.Allows(sender.Namespace) {

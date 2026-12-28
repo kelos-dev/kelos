@@ -60,7 +60,7 @@ func countsTestConfig(t *testing.T, agora *httptest.Server, reviewer AccessRevie
 	config := Config{
 		AuthMode: AuthModeOIDC, ProxyAuth: s.proxyAuth, Client: sessions, Clientset: s.clientset, RESTConfig: s.restConfig,
 		HTTPClient: s.httpClient, DefaultNamespace: "team", WatchNamespaces: []string{"team"},
-		MessageCounts: &MessageCountsConfig{URL: agora.URL, Namespace: "team", Token: "counts-only"},
+		MessageCounts: &MessageCountsConfig{URL: agora.URL, Namespace: "team", Token: "counts-only", Logger: slog.New(slog.DiscardHandler)},
 	}
 	if agora.TLS != nil {
 		config.MessageCounts.CA = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: agora.Certificate().Raw})
@@ -68,7 +68,22 @@ func countsTestConfig(t *testing.T, agora *httptest.Server, reviewer AccessRevie
 	return config
 }
 
+func useStaticCountsAuth(config *Config) {
+	config.AuthMode, config.ProxyAuth, config.Token = AuthModeStaticToken, nil, "console-login"
+	config.MessageSenders = []MessageSender{{Name: "agent", Token: "send-only", Namespace: "team", Session: "a"}}
+}
+
 func TestSessionMessageCounts(t *testing.T) {
+	for _, mode := range []string{AuthModeStaticToken, AuthModeOIDC, AuthModeGitHub} {
+		t.Run(mode, func(t *testing.T) { testSessionMessageCounts(t, mode) })
+	}
+}
+
+func testSessionMessageCounts(t *testing.T, mode string) {
+	wantBody := `{"namespace":"team","uids":["uid-a","uid-b","uid-c"]}`
+	if mode == AuthModeStaticToken {
+		wantBody = `{"namespace":"team","uids":["uid-a","uid-b","uid-c","uid-no-get","uid-no-chat"]}`
+	}
 	var calls atomic.Int32
 	agora := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -76,7 +91,7 @@ func TestSessionMessageCounts(t *testing.T) {
 			r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Cookie") != "" || r.Header.Get("X-Kelos-User") != "" {
 			t.Error("unexpected Agora request or forwarded credentials")
 		}
-		if body, err := io.ReadAll(r.Body); err != nil || string(body) != `{"namespace":"team","uids":["uid-a","uid-b","uid-c"]}` {
+		if body, err := io.ReadAll(r.Body); err != nil || string(body) != wantBody {
 			t.Errorf("unexpected request body %s, error %v", body, err)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -85,7 +100,7 @@ func TestSessionMessageCounts(t *testing.T) {
 	defer agora.Close()
 	reviewer := reviewFunc(func(_ context.Context, review *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
 		a := *review.Spec.ResourceAttributes
-		if review.Spec.User != "oidc:alice" || a.Namespace != "team" {
+		if review.Spec.User != mode+":alice" || a.Namespace != "team" {
 			t.Fatalf("unexpected review %+v", review.Spec)
 		}
 		switch a {
@@ -100,22 +115,78 @@ func TestSessionMessageCounts(t *testing.T) {
 		}
 		return review, nil
 	})
-	s, err := New(countsTestConfig(t, agora, reviewer))
+	config := countsTestConfig(t, agora, reviewer)
+	if mode == AuthModeStaticToken {
+		useStaticCountsAuth(&config)
+	} else {
+		config.AuthMode = mode
+		config.ProxyAuth.UsernamePrefix = mode + ":"
+	}
+	s, err := New(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := oidcRequest("GET", countsPath, "")
-	r.Header.Set("Authorization", "Bearer browser")
-	r.Header.Set("Cookie", "browser=secret")
+	r := httptest.NewRequest("GET", countsPath, nil)
+	if mode == AuthModeStaticToken {
+		login := httptest.NewRecorder()
+		s.ServeHTTP(login, httptest.NewRequest("POST", "/api/login", strings.NewReader(`{"token":"console-login"}`)))
+		cookies := login.Result().Cookies()
+		if login.Code != http.StatusOK || len(cookies) != 1 {
+			t.Fatal("expected Console login cookie")
+		}
+		r.AddCookie(cookies[0])
+	} else {
+		r = oidcRequest("GET", countsPath, "")
+		r.Header.Set("Authorization", "Bearer browser")
+		r.Header.Set("Cookie", "browser=secret")
+	}
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, r)
 	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "private, no-store" || strings.TrimSpace(w.Body.String()) != teamCounts {
 		t.Fatalf("response %d %v %s", w.Code, w.Header(), w.Body.String())
 	}
 	w = httptest.NewRecorder()
-	s.ServeHTTP(w, oidcRequest("GET", countsPath, ""))
+	s.ServeHTTP(w, r.Clone(t.Context()))
 	if w.Code != http.StatusTooManyRequests || calls.Load() != 1 {
 		t.Fatalf("repeat request status %d, Agora requests %d", w.Code, calls.Load())
+	}
+}
+
+func TestSessionMessageCountsStaticAccess(t *testing.T) {
+	agora := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected Agora request")
+	}))
+	defer agora.Close()
+	config := countsTestConfig(t, agora, reviewFunc(allowReview))
+	useStaticCountsAuth(&config)
+	for _, test := range []struct {
+		name, path, auth string
+		want             int
+	}{
+		{"anonymous", countsPath, "", 401},
+		{"wrong token", countsPath, "Bearer wrong", 401},
+		{"counts token", countsPath, "Bearer counts-only", 401},
+		{"send only", countsPath, "Bearer send-only", 401},
+		{"other namespace", "/api/session-message-counts/other", "Bearer console-login", 404},
+		{"disabled", countsPath, "Bearer console-login", 404},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := config
+			if test.name == "disabled" {
+				cfg.MessageCounts = nil
+			}
+			s, err := New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := oidcRequest("GET", test.path, "")
+			r.Header.Set("Authorization", test.auth)
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			if w.Code != test.want {
+				t.Fatalf("status %d, want %d", w.Code, test.want)
+			}
+		})
 	}
 }
 
@@ -142,7 +213,7 @@ func TestSessionMessageCountsAccess(t *testing.T) {
 			})
 			config := countsTestConfig(t, agora, reviewer)
 			var logs bytes.Buffer
-			config.ProxyAuth.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			config.MessageCounts.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 			r := oidcRequest("GET", countsPath, "")
 			switch test.name {
 			case "disabled":
@@ -156,6 +227,8 @@ func TestSessionMessageCountsAccess(t *testing.T) {
 			case "body":
 				r = oidcRequest("GET", countsPath, `{"uids":["uid-a"]}`)
 			case "too many":
+				useStaticCountsAuth(&config)
+				r.Header.Set("Authorization", "Bearer console-login")
 				config.Client.(*countSessions).Items = make([]metav1.PartialObjectMetadata, 201)
 			case "partial":
 				config.Client.(*countSessions).Continue = "next"
@@ -216,13 +289,19 @@ func TestSessionMessageCountsUpstream(t *testing.T) {
 			defer agora.Close()
 			var logs bytes.Buffer
 			config := countsTestConfig(t, agora, reviewFunc(allowReview))
-			config.ProxyAuth.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			config.MessageCounts.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			r := oidcRequest("GET", countsPath, "")
+			if test.name == "invalid credential" || test.name == "unexpected UID" {
+				useStaticCountsAuth(&config)
+				r = httptest.NewRequest("GET", countsPath, nil)
+				r.Header.Set("Authorization", "Bearer console-login")
+			}
 			s, err := New(config)
 			if err != nil {
 				t.Fatal(err)
 			}
 			w := httptest.NewRecorder()
-			s.ServeHTTP(w, oidcRequest("GET", countsPath, ""))
+			s.ServeHTTP(w, r)
 			if w.Code != 502 || strings.TrimSpace(w.Body.String()) != `{"error":"Agora message counts unavailable"}` {
 				t.Fatalf("response %d %s", w.Code, w.Body.String())
 			}
@@ -242,7 +321,9 @@ func TestSessionMessageCountsConfig(t *testing.T) {
 	agora := httptest.NewServer(http.NotFoundHandler())
 	defer agora.Close()
 	for name, change := range map[string]func(*Config){
-		"static token": func(c *Config) { c.AuthMode, c.ProxyAuth, c.Token = AuthModeStaticToken, nil, "static" },
+		"login token":  func(c *Config) { useStaticCountsAuth(c); c.MessageCounts.Token = c.Token },
+		"sender token": func(c *Config) { useStaticCountsAuth(c); c.MessageCounts.Token = c.MessageSenders[0].Token },
+		"no logger":    func(c *Config) { c.MessageCounts.Logger = nil },
 		"unwatched":    func(c *Config) { c.MessageCounts.Namespace = "other" },
 		"missing URL":  func(c *Config) { c.MessageCounts.URL = "" },
 		"nonlocal":     func(c *Config) { c.MessageCounts.URL = "http://agora.example" },

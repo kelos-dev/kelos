@@ -12,10 +12,19 @@ import (
 )
 
 func TestRenderConsoleMessageCounts(t *testing.T) {
-	for _, console := range []map[string]any{consoleOIDCValues(), consoleGitHubValues()} {
+	for _, test := range []struct {
+		console    map[string]any
+		caSecret   string
+		containers int
+	}{
+		{map[string]any{"enabled": true, "secretName": "auth"}, "counts-token", 1},
+		{consoleOIDCValues(), "counts-ca", 2},
+		{consoleGitHubValues(), "counts-ca", 2},
+	} {
+		console := test.console
 		counts := map[string]any{
 			"enabled": true, "namespace": "team", "url": "https://mail.test",
-			"secretName": "counts-token", "caSecretName": "counts-ca",
+			"secretName": "counts-token", "caSecretName": test.caSecret,
 		}
 		console["agoraMessageCounts"] = counts
 		values := map[string]any{"consoleServer": console, "watchNamespaces": []any{"team"}}
@@ -24,19 +33,24 @@ func TestRenderConsoleMessageCounts(t *testing.T) {
 		var deployment appsv1.Deployment
 		require.NoError(t, yaml.Unmarshal([]byte(extractResource(t, string(data), "Deployment", "kelos-console-server")), &deployment))
 		pod := deployment.Spec.Template.Spec
-		require.Len(t, pod.Containers, 2)
-		server, proxy := pod.Containers[0], pod.Containers[1]
+		require.Len(t, pod.Containers, test.containers)
+		server := pod.Containers[0]
+		if test.containers == 1 {
+			require.Contains(t, server.Args, "--token-file=/var/run/secrets/kelos-console/token")
+		}
 		require.Contains(t, server.Args, "--agora-counts-url=https://mail.test")
 		require.Contains(t, server.Args, "--agora-counts-namespace=team")
 		require.Contains(t, server.Args, "--agora-counts-token-file=/var/run/secrets/kelos-agora-counts/token")
 		require.Contains(t, server.Args, "--agora-counts-ca-file=/var/run/secrets/kelos-agora-counts-ca/ca.crt")
 		for _, volume := range []struct{ name, secret, key string }{
-			{"agora-counts", "counts-token", "token"}, {"agora-counts-ca", "counts-ca", "ca.crt"},
+			{"agora-counts", "counts-token", "token"}, {"agora-counts-ca", test.caSecret, "ca.crt"},
 		} {
 			mount := corev1.VolumeMount{Name: volume.name, MountPath: "/var/run/secrets/kelos-" + volume.name, ReadOnly: true}
 			require.Contains(t, server.VolumeMounts, mount)
-			for _, other := range proxy.VolumeMounts {
-				require.NotEqual(t, volume.name, other.Name)
+			for _, proxy := range pod.Containers[1:] {
+				for _, other := range proxy.VolumeMounts {
+					require.NotEqual(t, volume.name, other.Name)
+				}
 			}
 			require.Contains(t, pod.Volumes, corev1.Volume{
 				Name: volume.name,
@@ -74,7 +88,12 @@ func TestRenderConsoleMessageCountsInvalid(t *testing.T) {
 		require.ErrorContains(t, err, "agoraMessageCounts")
 		counts[field.key] = original
 	}
-	values["consoleServer"] = map[string]any{"enabled": true, "secretName": "auth", "agoraMessageCounts": counts}
-	_, err := Render(manifests.ChartFS, values)
-	require.ErrorContains(t, err, "agoraMessageCounts")
+	values["consoleServer"] = map[string]any{
+		"enabled": true, "secretName": "auth", "messageSendersSecret": "senders", "agoraMessageCounts": counts,
+	}
+	for _, secret := range []string{"auth", "senders", "provisioner"} {
+		counts["secretName"] = secret
+		_, err := Render(manifests.ChartFS, values)
+		require.ErrorContains(t, err, "agoraMessageCounts.secretName must be a dedicated Secret")
+	}
 }

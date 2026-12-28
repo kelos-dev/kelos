@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -39,12 +40,14 @@ type MessageCountsConfig struct {
 	Namespace string
 	Token     string
 	CA        []byte
+	Logger    *slog.Logger
 }
 
 type messageCountsClient struct {
 	endpoint  string
 	namespace string
 	token     string
+	logger    *slog.Logger
 	client    http.Client
 	mu        sync.Mutex
 	next      time.Time
@@ -68,6 +71,9 @@ func (status countsHTTPError) Error() string {
 }
 
 func newMessageCountsClient(config MessageCountsConfig) (*messageCountsClient, error) {
+	if config.Logger == nil {
+		return nil, errors.New("Agora message counts require a logger")
+	}
 	if len(validation.IsDNS1123Label(config.Namespace)) != 0 {
 		return nil, errors.New("a valid Agora message counts namespace is required")
 	}
@@ -96,6 +102,7 @@ func newMessageCountsClient(config MessageCountsConfig) (*messageCountsClient, e
 		endpoint:  strings.TrimRight(config.URL, "/") + "/v1/kelos/message-counts",
 		namespace: config.Namespace,
 		token:     config.Token,
+		logger:    config.Logger,
 		client: http.Client{
 			Transport:     transport,
 			Timeout:       7 * time.Second,
@@ -147,7 +154,7 @@ func (s *Server) messageCountsSnapshot(r *http.Request) (*messageCounts, int) {
 		if r.Context().Err() != nil {
 			err = r.Context().Err()
 		}
-		s.proxyAuth.Logger.ErrorContext(r.Context(), "Session selection for Agora message counts failed", "namespace", counts.namespace, "error", err)
+		counts.logger.ErrorContext(r.Context(), "Session selection for Agora message counts failed", "namespace", counts.namespace, "error", err)
 		return nil, http.StatusServiceUnavailable
 	}
 	if len(uids) == 0 {
@@ -156,9 +163,9 @@ func (s *Server) messageCountsSnapshot(r *http.Request) (*messageCounts, int) {
 	result, err := counts.read(r.Context(), uids)
 	if err != nil {
 		if status, ok := err.(countsHTTPError); ok {
-			s.proxyAuth.Logger.ErrorContext(r.Context(), "Agora message counts request rejected", "namespace", counts.namespace, "statusCode", int(status))
+			counts.logger.ErrorContext(r.Context(), "Agora message counts request rejected", "namespace", counts.namespace, "statusCode", int(status))
 		} else {
-			s.proxyAuth.Logger.ErrorContext(r.Context(), "Agora message counts request failed", "namespace", counts.namespace, "error", err)
+			counts.logger.ErrorContext(r.Context(), "Agora message counts request failed", "namespace", counts.namespace, "error", err)
 		}
 		return nil, http.StatusBadGateway
 	}

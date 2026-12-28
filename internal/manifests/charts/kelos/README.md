@@ -452,12 +452,18 @@ To let another agent send messages to a specific Session, set
 `senders.json`. See [Sending messages between agents](../../../../docs/reference.md#sending-messages-between-agents)
 for the credential format and CLI example.
 
-For private [Agora message counts](../../../../docs/reference.md#agora-message-counts),
-set `consoleServer.agoraMessageCounts.enabled` with OIDC or GitHub authentication.
-Provide a watched `namespace` separate from the release namespace, the Agora
-HTTPS base `url` and a dedicated `secretName` with the counts-only `token`.
-An optional `caSecretName` supplies `ca.crt` for this connection. Both Secrets
-belong in the release namespace. Counts are disabled by default.
+[Agora message counts](../../../../docs/reference.md#agora-message-counts)
+are disabled by default. Set `consoleServer.agoraMessageCounts.enabled=true`
+to show counts in Graph. With `staticToken`, everyone who signs in with the
+shared token can see the same counts. With OIDC or GitHub, each viewer needs
+Session list access and chat access to both ends of each flow.
+
+Under `consoleServer.agoraMessageCounts`, provide a watched `namespace`
+separate from the release namespace, the Agora HTTPS base `url` and a dedicated
+`secretName` with the counts-only `token`. Keep this Secret separate from
+Console login, send-only and Agora provisioning credentials. The optional
+`caSecretName` can reference the same counts Secret or another Secret containing
+`ca.crt`. Store the Secrets in the release namespace.
 
 ### Console OIDC authentication
 

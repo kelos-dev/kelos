@@ -115,6 +115,20 @@ Record the handle before retiring a Session and disable it explicitly.
 kubectl -n aloop exec deployment/aloop-agora -- agora-server disable HANDLE
 ```
 
+### Dev Console message counts
+
+When `KELOS_NAMESPACE` is `default`, [Deploy to Dev](../.github/workflows/deploy-dev.yaml)
+enables Agora message counts if the operator provides `kelos-system/agora-counts`.
+This Secret must contain the dedicated counts token for `default` in `token`
+and the PEM CA bundle for `https://aloop-agora.aloop.svc` in `ca.crt`.
+Keep the counts token separate from login, enrollment and provisioning credentials.
+A missing or deleting Secret leaves counts off. A failed lookup or a missing
+or empty key stops installation.
+
+Everyone signed in with the shared dev Console token can see traffic counts
+between verified native Session mailboxes in `default`. Manually enrolled
+mailboxes are excluded. Counts do not include message text.
+
 ## Spawners
 
 | Spawner | Trigger | Agent | Description |

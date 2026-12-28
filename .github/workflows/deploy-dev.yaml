@@ -170,6 +170,7 @@ jobs:
             --ignore-not-found
 
           artifact_args=()
+          counts_args=()
           if [ "${KELOS_NAMESPACE}" = default ]; then
             # A Pending claim can bind on first use, but a deleting claim blocks scheduling.
             artifact_claim=$(kubectl get pvc kelos-console-artifacts --namespace kelos-system --ignore-not-found \
@@ -179,6 +180,22 @@ jobs:
                 --set consoleServer.replicas=1
                 --set-string consoleServer.artifacts.namespace=default
                 --set-string consoleServer.artifacts.claimName=kelos-console-artifacts
+              )
+            fi
+
+            counts_secret=$(kubectl get secret agora-counts --namespace kelos-system --ignore-not-found \
+              -o go-template='{{if not .metadata.deletionTimestamp}}{{if and .data.token (index .data "ca.crt")}}ready{{else}}invalid{{end}}{{end}}')
+            if [ "$counts_secret" = invalid ]; then
+              echo "Secret kelos-system/agora-counts requires nonempty token and ca.crt keys" >&2
+              exit 1
+            fi
+            if [ "$counts_secret" = ready ]; then
+              counts_args=(
+                --set consoleServer.agoraMessageCounts.enabled=true
+                --set-string consoleServer.agoraMessageCounts.namespace=default
+                --set-string consoleServer.agoraMessageCounts.url=https://aloop-agora.aloop.svc
+                --set-string consoleServer.agoraMessageCounts.secretName=agora-counts
+                --set-string consoleServer.agoraMessageCounts.caSecretName=agora-counts
               )
             fi
           fi
@@ -237,6 +254,7 @@ jobs:
           EOF
           bin/kelos install -f /tmp/kelos-dev-values.yaml \
             "${artifact_args[@]}" \
+            "${counts_args[@]}" \
             --set-string consoleServer.defaultNamespace="${KELOS_NAMESPACE}"
           kubectl patch service kelos-console-server -n kelos-system --type=merge \
             --patch '{"spec":{"ports":[{"name":"http","nodePort":30080,"port":80,"protocol":"TCP","targetPort":"http"}]}}'

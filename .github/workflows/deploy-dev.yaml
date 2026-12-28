@@ -169,6 +169,20 @@ jobs:
             clusterrolebinding/kelos-session-server-rolebinding \
             --ignore-not-found
 
+          artifact_args=()
+          if [ "${KELOS_NAMESPACE}" = default ]; then
+            # A Pending claim can bind on first use, but a deleting claim blocks scheduling.
+            artifact_claim=$(kubectl get pvc kelos-console-artifacts --namespace kelos-system --ignore-not-found \
+              -o go-template='{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{end}}')
+            if [ -n "$artifact_claim" ]; then
+              artifact_args=(
+                --set consoleServer.replicas=1
+                --set-string consoleServer.artifacts.namespace=default
+                --set-string consoleServer.artifacts.claimName=kelos-console-artifacts
+              )
+            fi
+          fi
+
           cat > /tmp/kelos-dev-values.yaml <<'EOF'
           image:
             tag: main
@@ -222,6 +236,7 @@ jobs:
                 memory: 128Mi
           EOF
           bin/kelos install -f /tmp/kelos-dev-values.yaml \
+            "${artifact_args[@]}" \
             --set-string consoleServer.defaultNamespace="${KELOS_NAMESPACE}"
           kubectl patch service kelos-console-server -n kelos-system --type=merge \
             --patch '{"spec":{"ports":[{"name":"http","nodePort":30080,"port":80,"protocol":"TCP","targetPort":"http"}]}}'

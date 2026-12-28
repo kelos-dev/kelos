@@ -1595,10 +1595,16 @@ the finalizer manually can leave a usable mailbox and block name reuse.
 A Session can publish up to **eight private, self-contained HTML pages** on
 its Console. This feature is
 [off by default](../internal/manifests/charts/kelos/README.md#private-session-artifacts)
-and requires OIDC or GitHub sign-in. Each page has its own
-`/artifacts/{id}/` link. Every load checks that the owning Session still has
-the same UID and the signed-in viewer has chat access to that Session.
-Sharing a link grants no access.
+and uses the Console's existing sign-in. Each page has its own
+`/artifacts/{id}/` link. Sharing a link grants no access. Every load checks
+the owning Session's UID and the viewer's chat access.
+
+With a **shared Console token**, everyone who signs in has the same
+permissions. All token holders can view and remove pages and enable or
+revoke publishing for any Session in the configured artifact namespace.
+Enter the token on the Console sign-in page and keep it out of links.
+With **GitHub or OIDC**, Console checks each user's permissions for the
+owning Session.
 
 Choose **Artifacts** in the chat header to see published pages by name.
 The badge shows the number of pages when there are any. In **Graph**,

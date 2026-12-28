@@ -786,10 +786,16 @@ provider instance, use a separate cookie secret and identity prefixes.
 
 ### Private Session artifacts
 
-Artifacts are disabled by default. For a Console already using OIDC or GitHub
-authentication, set both values below to support [private Session
+Artifacts are disabled by default. To enable [private Session
 artifacts](../../../../docs/reference.md#private-session-artifacts) in one watched
-workload namespace. Keep the existing authentication settings.
+workload namespace, add both artifact values below to your existing Console
+settings. Keep the same Console authentication settings for Helm or `kelos install`.
+
+With `staticToken`, keep `consoleServer.secretName` set to the existing token
+Secret. Everyone with that token shares the Console's permissions, including
+viewing and managing artifacts across Sessions in the selected namespace.
+With `oidc` or `github`, each viewer needs chat access to the owning Session
+and managing artifacts also requires permission to patch it.
 
 ```yaml
 consoleServer:

@@ -90,14 +90,16 @@ vm.runInThisContext(slice('async function loadIdentity(', 'async function loadCo
     return identity;
   };
   for (const username of ['oidc:alice', 'oidc:bob', undefined]) {
+    const artifactNamespace = username ? 'team-a' : 'team-b';
     let requests = 0;
     global.fetch = async path => {
       assert.equal(path, '/api/config');
       requests++;
-      return {status: 200, ok: true, json: async () => ({defaultNamespace: 'team-a', username})};
+      return {status: 200, ok: true, json: async () => ({defaultNamespace: 'team-a', username, artifactNamespace})};
     };
     await loadIdentity();
     assert.equal(requests, 1);
+    assert.equal(state.artifactNamespace, artifactNamespace);
     assert.equal(identity.hidden, !username);
     assert.equal(identity.textContent, username ? `Signed in as ${username}` : '');
   }
@@ -120,7 +122,7 @@ vm.runInThisContext(slice('async function loadIdentity(', 'async function loadCo
 
   const loginSource = fs.readFileSync(path.join(__dirname, '../web/login.js'), 'utf8');
   for (const SearchParams of [URLSearchParams, SearchParamsWithoutSize]) {
-    for (const [search, destination] of [
+    for (const [search, destination, signedIn = false] of [
       ['', '/'],
       ['?namespace=team-a&session=worker&uid=instance', '/?namespace=team-a&session=worker&uid=instance'],
       ['?next=%2Fnamespaces%2Fteam-a%2Fresources%2Ftasks%2Fbuild', '/namespaces/team-a/resources/tasks/build'],
@@ -128,11 +130,17 @@ vm.runInThisContext(slice('async function loadIdentity(', 'async function loadCo
       ['?next=%2Fnamespaces%2Fteam-a%2Fsessions%2Fworker', '/namespaces/team-a/sessions/worker'],
       ['?next=%2Fnamespaces%2Fteam-a%2Fsessions%2Fworker&uid=instance', '/namespaces/team-a/sessions/worker?uid=instance'],
       ['?next=%2Fnamespaces%2Fteam-a%2Fresources%2Fsessions%2Fworker', '/namespaces/team-a/resources/sessions/worker'],
+      ['?next=%2Fartifacts%2FABCDEFGHIJKLMNOPQRSTUVWXYZ%2F&token=secret-token&uid=instance', '/artifacts/ABCDEFGHIJKLMNOPQRSTUVWXYZ/'],
+      ['?next=/artifacts/ABCDEFGHIJKLMNOPQRSTUVWXYZ/&token=secret-token', '/artifacts/ABCDEFGHIJKLMNOPQRSTUVWXYZ/', true],
+      ['?next=%2Fartifacts%2F..%2F%2Fevil.example%2F&token=secret-token', '/'],
+      ['?next=/artifacts/ABCDEFGHIJKLMNOPQRSTUVWXYZ/%3Ftoken%3Dsecret-token', '/'],
+      ['?next=/artifacts/ABCDEFGHIJKLMNOPQRSTUVWXYZ%5Cevil.example/', '/'],
       ['?next=https%3A%2F%2Fexample.com', '/'],
       ['?next=%2F%2Fexample.com', '/'],
       ['?next=%2Fnamespaces%2Fteam-a%2Fresources%2Ftasks%2Fbuild%5Cexample.com', '/'],
     ]) {
       let submit;
+      let cookieChecks = 0;
       const loginRedirects = [];
       const nodes = {
         '#login-form': {addEventListener(_event, listener) { submit = listener; }},
@@ -146,13 +154,22 @@ vm.runInThisContext(slice('async function loadIdentity(', 'async function loadCo
         document: {querySelector: selector => nodes[selector]},
         window: {location: {search, replace: value => loginRedirects.push(value)}},
         fetch: async (url, options) => {
+          if (url === '/api/config') {
+            cookieChecks++;
+            return {ok: signedIn};
+          }
           assert.equal(url, '/api/login');
           assert.equal(options.method, 'POST');
           assert.deepEqual(JSON.parse(options.body), {token: 'secret-token'});
           return {ok: true};
         },
       });
-      await submit({preventDefault() {}});
+      await new Promise(setImmediate);
+      assert.equal(cookieChecks, destination.startsWith('/artifacts/') ? 1 : 0);
+      if (!signedIn) {
+        assert.deepEqual(loginRedirects, []);
+        await submit({preventDefault() {}});
+      }
       assert.deepEqual(loginRedirects, [destination]);
     }
   }

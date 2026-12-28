@@ -39,19 +39,19 @@ func (s *Server) RunArtifacts(ctx context.Context) {
 	for {
 		if time.Now().After(nextCleanup) {
 			if err := s.cleanArtifacts(ctx); err != nil {
-				s.proxyAuth.Logger.ErrorContext(ctx, "Artifact cleanup failed", "error", err)
+				s.artifacts.Logger.ErrorContext(ctx, "Artifact cleanup failed", "error", err)
 			}
 			nextCleanup = time.Now().Add(time.Minute)
 		}
 		var pending kelos.SessionList
 		err := s.client.List(ctx, &pending, client.InNamespace(s.artifacts.Namespace), client.HasLabels{sessionartifact.RequestLabel})
 		if err != nil {
-			s.proxyAuth.Logger.ErrorContext(ctx, "Listing artifact requests failed", "error", err)
+			s.artifacts.Logger.ErrorContext(ctx, "Listing artifact requests failed", "error", err)
 		}
 		for i := range pending.Items {
 			session := &pending.Items[i]
 			if err := s.publishArtifact(ctx, session); err != nil {
-				s.proxyAuth.Logger.ErrorContext(ctx, "Artifact publication failed", "namespace", session.Namespace, "session", session.Name, "error", err)
+				s.artifacts.Logger.ErrorContext(ctx, "Artifact publication failed", "namespace", session.Namespace, "session", session.Name, "error", err)
 			}
 		}
 		select {

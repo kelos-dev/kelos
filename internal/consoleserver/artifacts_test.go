@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -396,6 +397,30 @@ func TestArtifactCleanupContinuesAfterCorruptRecord(t *testing.T) {
 	}
 }
 
+func TestArtifactDocument(t *testing.T) {
+	const page = "<script>start()</script><p>é</p>"
+	for _, prefix := range []string{
+		"", "<!DOCTYPE html>", "\ufeff<!-- page -->\n<!doctype html>",
+		`<!DOCTYPE html SYSTEM "about:legacy-compat">`,
+	} {
+		input := prefix + page
+		got := string(artifactDocument([]byte(input)))
+		if got != prefix+artifactLinks+page {
+			t.Errorf("link script misplaced for prefix %q", prefix)
+		}
+	}
+}
+
+func TestArtifactLinks(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	if output, err := exec.Command(node, "testdata/artifact_viewer_test.js").CombinedOutput(); err != nil {
+		t.Fatalf("artifact viewer: %v\n%s", err, output)
+	}
+}
+
 func TestArtifactLifecycle(t *testing.T) {
 	s := artifactTestServer(t)
 	version := enableArtifacts(t, s)
@@ -415,11 +440,15 @@ func TestArtifactLifecycle(t *testing.T) {
 	checkPage := func(page string) {
 		w := artifactResponse(t, s, "GET", viewerPath, 200)
 		body := w.Body.String()
-		if strings.Contains(body, page) || !strings.Contains(body, `sandbox="allow-scripts" referrerpolicy="no-referrer" src="data:text/html;charset=utf-8;base64,`+base64.StdEncoding.EncodeToString([]byte(page))+`"`) {
+		if strings.Contains(body, page) || !strings.Contains(body, `sandbox="allow-scripts" referrerpolicy="no-referrer" src="data:text/html;charset=utf-8;base64,`+base64.StdEncoding.EncodeToString([]byte(artifactLinks+page))+`"`) {
 			t.Fatal("artifact bytes escaped the isolated document or wrong revision served")
 		}
 		policy := w.Header().Get("Content-Security-Policy")
-		for _, directive := range []string{"sandbox allow-scripts;", "frame-src data:", "default-src 'none'", "connect-src 'none'", "form-action 'none'", "worker-src 'none'", "frame-ancestors 'none'"} {
+		for _, directive := range []string{
+			"sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox;",
+			"frame-src data:;", "default-src 'none';", "connect-src 'none'", "form-action 'none';",
+			"worker-src 'none';", "frame-ancestors 'none';", "img-src data:;", "script-src 'unsafe-inline';",
+		} {
 			if !strings.Contains(policy, directive) {
 				t.Fatalf("missing %s", directive)
 			}
@@ -640,7 +669,7 @@ func TestArtifactStaticToken(t *testing.T) {
 	id := settings.Artifacts[0].ID
 	path := "/artifacts/" + id + "/"
 	login := "/login?next=" + url.QueryEscape(path)
-	encoded := base64.StdEncoding.EncodeToString([]byte(page))
+	encoded := base64.StdEncoding.EncodeToString([]byte(artifactLinks + page))
 	for _, method := range []string{"GET", "HEAD"} {
 		r := httptest.NewRequest(method, path+"?token="+config.Token+"&next=//example.com", nil)
 		w := serve(r, 302)
@@ -678,7 +707,7 @@ func TestArtifactStaticToken(t *testing.T) {
 		}
 	}
 	w = serve(browser("GET", path), 200)
-	if !strings.Contains(w.Body.String(), "base64,"+encoded) || !strings.Contains(w.Header().Get("Content-Security-Policy"), "sandbox allow-scripts;") {
+	if !strings.Contains(w.Body.String(), "base64,"+encoded) || !strings.Contains(w.Body.String(), `sandbox="allow-scripts"`) {
 		t.Fatal("missing sandboxed page")
 	}
 	serve(browser("GET", settingsPath), 200)
@@ -836,7 +865,7 @@ func publishPage(t *testing.T, s *Server, name, html string) string {
 func checkArtifactPage(t *testing.T, s *Server, id, html string) {
 	t.Helper()
 	body := artifactResponse(t, s, "GET", "/artifacts/"+id+"/", 200).Body.String()
-	if !strings.Contains(body, "base64,"+base64.StdEncoding.EncodeToString([]byte(html))+`"`) {
+	if !strings.Contains(body, "base64,"+base64.StdEncoding.EncodeToString([]byte(artifactLinks+html))+`"`) {
 		t.Fatalf("wrong page for %s", id)
 	}
 }

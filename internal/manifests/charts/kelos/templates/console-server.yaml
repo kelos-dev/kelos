@@ -60,6 +60,21 @@ subjects:
 {{- end }}
 {{- $provider := get $auth $auth.mode | default dict }}
 {{- include "kelos.console.validateAuth" . }}
+{{- $counts := .Values.consoleServer.agoraMessageCounts | default dict }}
+{{- if $counts.enabled }}
+{{- if not (and $proxyMode $counts.namespace $counts.secretName) }}
+{{- fail "consoleServer.agoraMessageCounts requires oidc or github, namespace and secretName" }}
+{{- end }}
+{{- if or (eq $counts.namespace .Release.Namespace) (and .Values.watchNamespaces (not (has $counts.namespace .Values.watchNamespaces))) }}
+{{- fail "consoleServer.agoraMessageCounts.namespace must be watched and separate from the release namespace" }}
+{{- end }}
+{{- if or (eq $counts.secretName $provider.secretName) (eq $counts.secretName .Values.agora.provisioningSecretName) }}
+{{- fail "consoleServer.agoraMessageCounts.secretName must be a dedicated Secret" }}
+{{- end }}
+{{- if not (regexMatch "^https://[^/?#@$[:space:]]+(/[^?#$[:space:]]*)?$" $counts.url) }}
+{{- fail "consoleServer.agoraMessageCounts.url must be an HTTPS base URL" }}
+{{- end }}
+{{- end }}
 {{- $secretName := .Values.consoleServer.secretName }}
 {{- if $proxyMode }}
 ---
@@ -135,6 +150,14 @@ spec:
             - --message-senders-file=/var/run/secrets/kelos-message-senders/senders.json
             {{- end }}
             {{- end }}
+            {{- if $counts.enabled }}
+            - {{ printf "--agora-counts-url=%s" $counts.url | quote }}
+            - {{ printf "--agora-counts-namespace=%s" $counts.namespace | quote }}
+            - --agora-counts-token-file=/var/run/secrets/kelos-agora-counts/token
+            {{- if $counts.caSecretName }}
+            - --agora-counts-ca-file=/var/run/secrets/kelos-agora-counts-ca/ca.crt
+            {{- end }}
+            {{- end }}
             {{- if .Values.consoleServer.webPush.enabled }}
             - --web-push-namespace={{ .Values.consoleServer.webPush.storageNamespace }}
             - {{ printf "--web-push-subject=%s" .Values.consoleServer.webPush.subject | quote }}
@@ -178,6 +201,16 @@ spec:
             - name: message-senders
               mountPath: /var/run/secrets/kelos-message-senders
               readOnly: true
+            {{- end }}
+            {{- if $counts.enabled }}
+            - name: agora-counts
+              mountPath: /var/run/secrets/kelos-agora-counts
+              readOnly: true
+            {{- if $counts.caSecretName }}
+            - name: agora-counts-ca
+              mountPath: /var/run/secrets/kelos-agora-counts-ca
+              readOnly: true
+            {{- end }}
             {{- end }}
             {{- if .Values.consoleServer.webPush.enabled }}
             - name: web-push-keys
@@ -287,6 +320,22 @@ spec:
             items:
               - key: senders.json
                 path: senders.json
+        {{- end }}
+        {{- if $counts.enabled }}
+        - name: agora-counts
+          secret:
+            secretName: {{ $counts.secretName | quote }}
+            items:
+              - key: token
+                path: token
+        {{- if $counts.caSecretName }}
+        - name: agora-counts-ca
+          secret:
+            secretName: {{ $counts.caSecretName | quote }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
         {{- end }}
         {{- if .Values.consoleServer.webPush.enabled }}
         - name: web-push-keys

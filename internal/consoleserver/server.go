@@ -89,6 +89,7 @@ type Config struct {
 	Clientset        *kubernetes.Clientset
 	RESTConfig       *rest.Config
 	HTTPClient       *http.Client
+	MessageCounts    *MessageCountsConfig
 	DefaultNamespace string
 	WatchNamespaces  watchscope.Namespaces
 	SecureCookie     bool
@@ -108,6 +109,7 @@ type Server struct {
 	clientset        *kubernetes.Clientset
 	restConfig       *rest.Config
 	httpClient       *http.Client
+	messageCounts    *messageCountsClient
 	defaultNamespace string
 	watchNamespaces  watchscope.Namespaces
 	secureCookie     bool
@@ -368,6 +370,15 @@ func New(config Config) (*Server, error) {
 			return nil, err
 		}
 	}
+	if config.MessageCounts != nil {
+		if server.proxyAuth == nil || !config.WatchNamespaces.Allows(config.MessageCounts.Namespace) {
+			return nil, errors.New("Agora message counts require OIDC or GitHub authentication and a watched namespace")
+		}
+		server.messageCounts, err = newMessageCountsClient(*config.MessageCounts)
+		if err != nil {
+			return nil, err
+		}
+	}
 	server.bridge = server.bridgeExec
 	server.podExecutor = remotecommand.NewSPDYExecutor
 	server.taskLogStream = server.openTaskLogStream
@@ -541,6 +552,10 @@ func (s *Server) api(writer http.ResponseWriter, request *http.Request) {
 	}
 
 	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) == 2 && parts[0] == "session-message-counts" && request.Method == http.MethodGet {
+		s.sessionMessageCounts(writer, request, parts[1])
+		return
+	}
 	if parts[0] == "admin" {
 		s.admin(writer, request, parts[1:])
 		return

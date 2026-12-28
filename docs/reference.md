@@ -1669,6 +1669,7 @@ namespace. Named reads and actions are checked against the exact resource name.
 | Suspend a TaskSpawner | `get taskspawners` and `create taskspawners/suspend` |
 | Resume a TaskSpawner | `get taskspawners` and `create taskspawners/resume` |
 | Session list | `list sessions` |
+| [Agora message counts](#agora-message-counts) | `list sessions`, plus `get sessions` and `create sessions/connect` on each named endpoint |
 | Session creation options | `list sessions`, `list workspaces`, and `list agentconfigs` |
 | Read or clone a Session source | `get sessions` |
 | Create a Session | `create sessions` |
@@ -1752,6 +1753,73 @@ and name. They do not include prompts, transcripts, commands, logs, file data,
 cookies, or provider credentials. Kubernetes resource operations run as the
 Console ServiceAccount, so Kubernetes resource audit entries identify that
 ServiceAccount; use Console audit events for the human identity.
+
+### Agora message counts
+
+The optional Console endpoint `GET /api/session-message-counts/{namespace}`
+returns a private snapshot of retained Agora deliveries. It accepts no query
+parameters or request body. It requires [OIDC or GitHub authentication](#console-authentication-and-authorization)
+and permission to list Sessions. Each sender and recipient must also pass
+the same named access checks as chat. Neither mailbox provisioning nor
+enabling the Console turns counts on.
+
+For example, a response for `team` might contain
+
+```json
+{"uids":["uid-a","uid-b"],"pairs":[{"sender":"uid-a","recipient":"uid-b","count":3}]}
+```
+
+Here A sent three messages to B and B sent zero to A. **A missing pair means
+zero only between two listed UIDs.** Counts involving any other UID are
+unknown. Agora matches enabled, controller-provisioned [mailboxes](#agora-mailboxes)
+by namespace and Session UID, including idle mailboxes. Deleting Sessions,
+manually enrolled mailboxes and unverified handles do not establish coverage.
+Each retained message counts once per recipient, including group messages,
+replies and acknowledged deliveries. The response contains no message text,
+timestamps or receipts.
+
+To enable counts for one watched namespace, use an Agora server supporting
+[`POST /v1/kelos/message-counts`](https://github.com/kelos-dev/agora/blob/363171b7209698c1a69ca132bb8fd812b5eb8f12/README.md#session-message-counts)
+as in Agora `363171b7`.
+Set `AGORA_MESSAGE_COUNTS_NAMESPACE` to the namespace and
+`AGORA_MESSAGE_COUNTS_TOKEN` to a dedicated high-entropy bearer token of
+printable ASCII characters without spaces. Store the same token in key
+`token` of a separate Secret in the Helm release namespace. Anyone with this
+token can query private traffic volumes for known UIDs in that namespace.
+Keep the release namespace separate from workers and restrict who can read
+or mount its Secrets. Never reuse provisioning, mailbox or login credentials.
+
+Add these values to an existing proxy-authenticated Console installation.
+
+```yaml
+consoleServer:
+  agoraMessageCounts:
+    enabled: true
+    namespace: team
+    url: https://agora.example.org
+    secretName: agora-counts
+```
+
+Use the HTTPS base URL for the Agora server that provisions these Sessions.
+The Console sends only the namespace and authorized Session UIDs, including
+those that Agora may not match. It makes at most one counts request per
+snapshot and rejects redirects. For a private CA, set
+`consoleServer.agoraMessageCounts.caSecretName` to a Secret with a PEM bundle
+in `ca.crt`. The bundle replaces system roots for this connection only.
+Restart the Console after replacing the token or CA file.
+
+For a standalone Console use `--agora-counts-namespace`, `--agora-counts-url`,
+`--agora-counts-token-file` and optionally `--agora-counts-ca-file`.
+Only standalone configuration also accepts HTTP on a literal loopback IP.
+
+Request snapshots on demand. Each Console replica allows one snapshot at a
+time and at most one start every ten seconds across users (429 when busy).
+The request budget is 20 seconds, including up to seven seconds for Agora.
+Counts are unavailable for namespaces with more than 200 Sessions (503),
+when disabled or outside the configured namespace (404), or if the Agora
+request fails (502). Check Console logs for authorization or transport
+failures and the upstream HTTP status of rejected requests. Treat errors as
+unknown and avoid polling.
 
 
 ## SessionSpawner

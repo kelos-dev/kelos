@@ -452,6 +452,13 @@ To let another agent send messages to a specific Session, set
 `senders.json`. See [Sending messages between agents](../../../../docs/reference.md#sending-messages-between-agents)
 for the credential format and CLI example.
 
+For private [Agora message counts](../../../../docs/reference.md#agora-message-counts),
+set `consoleServer.agoraMessageCounts.enabled` with OIDC or GitHub authentication.
+Provide a watched `namespace` separate from the release namespace, the Agora
+HTTPS base `url` and a dedicated `secretName` with the counts-only `token`.
+An optional `caSecretName` supplies `ca.crt` for this connection. Both Secrets
+belong in the release namespace. Counts are disabled by default.
+
 ### Console OIDC authentication
 
 OIDC mode adds an OAuth2 Proxy sidecar and authorizes Console operations with

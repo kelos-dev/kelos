@@ -85,6 +85,13 @@ consoleServer:
   tokenKey: token
   # Optional Secret with senders.json for send-only Session access in staticToken mode.
   messageSendersSecret: ""
+  agoraMessageCounts:
+    enabled: false
+    namespace: ""
+    url: ""
+    # Dedicated counts-only token in key token. Optional private CA in key ca.crt.
+    secretName: ""
+    caSecretName: ""
   auth:
     mode: staticToken
     oidc: {}

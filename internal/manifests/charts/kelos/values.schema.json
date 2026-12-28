@@ -57,6 +57,17 @@
           }
         },
         "messageSendersSecret": { "type": "string" },
+        "agoraMessageCounts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "namespace": { "type": "string" },
+            "url": { "type": "string" },
+            "secretName": { "type": "string" },
+            "caSecretName": { "type": "string" }
+          }
+        },
         "auth": {
           "type": "object",
           "additionalProperties": false,

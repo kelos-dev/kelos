@@ -14,7 +14,8 @@ the agents they spawn operate on the Kanon repository.
 
 Every spawner references the root [`base-agent`](../base-agent.yaml) for shared
 instructions and skills. The issue and PR pick-up SessionSpawners also use
-[`agora-session`](../README.md#agora-mailboxes) for messaging and
+[`session-artifacts`](../README.md#private-session-artifacts) for private HTML
+publishing guidance, [`agora-session`](../README.md#agora-mailboxes) for messaging and
 [`aloop-session`](../README.md#aloop-mcp) for Aloop MCP.
 TaskSpawners add repository- or role-specific
 instructions where needed: triage and squash-commits share `agentconfig.yaml`
@@ -68,6 +69,7 @@ squash-commits spawners:
 kubectl apply -f self-development/workspaces.yaml
 kubectl apply -f self-development/session-workspaces.yaml
 kubectl apply -f self-development/base-agent.yaml
+kubectl apply -f self-development/session-artifacts.yaml
 kubectl apply -f self-development/agora-session.yaml
 kubectl apply -f self-development/aloop-session.yaml
 kubectl apply -f self-development/kanon/

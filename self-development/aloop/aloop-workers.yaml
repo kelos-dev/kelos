@@ -66,6 +66,7 @@ spec:
             value: "gjkim042@gmail.com"
       agentConfigRefs:
         - name: base-agent
+        - name: session-artifacts
         - name: agora-session
         - name: aloop-session
     initialBranch: "aloop-task-{{.Number}}"

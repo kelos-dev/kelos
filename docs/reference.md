@@ -1656,6 +1656,30 @@ Revocation cannot recall content already delivered.
 See [Console authentication and authorization](#console-authentication-and-authorization)
 for the effect of RBAC and identity provider changes on existing logins.
 
+#### Links in a Session artifact
+
+Use an HTML anchor with an absolute HTTP or HTTPS address. Clicking the
+link or pressing Enter on it opens a new tab and keeps the artifact in
+place, subject to your browser's popup settings. No JavaScript or special
+target is required.
+
+```html
+<a href="https://github.com/kelos-dev/kelos/pull/2023">PR #2023</a>
+<a href="https://example.org/guide" target="_blank">Guide</a>
+<a href="#details">Jump to details</a>
+```
+
+Fragment links stay on the page. Use URL encoding for spaces and omit
+credentials. The viewer ignores other protocols and synthetic clicks.
+Set the destination before the click. A page can handle a click itself
+by calling `preventDefault()` in the link's handler. Avoid
+`stopImmediatePropagation()`, which can prevent the viewer from handling
+the link. If the artifact reloads itself, refresh the whole viewer to
+restore external links.
+
+Only follow links in artifacts you trust. The page controls link labels
+and destinations. The new tab gets no opener or referrer from the viewer.
+
 ### Console authentication and authorization
 
 The Console chart supports `consoleServer.auth.mode: staticToken` (default),

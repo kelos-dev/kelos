@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"context"
 	"crypto/rand"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -417,6 +419,21 @@ func isArtifactPath(path string) bool {
 	return prefix && suffix && sessionartifact.ValidID(id)
 }
 
+//go:embed artifact_viewer.html
+var artifactViewer string
+
+//go:embed artifact_links.html
+var artifactLinks string
+
+// Keep the UTF-8 BOM and HTML doctype first without letting page scripts
+// run before the link handler. Only skip comments with no internal '>'.
+var artifactPreamble = regexp.MustCompile(`(?i)^\x{FEFF}?(?:\s|<!--[^>]*-->)*(?:<!doctype\s+html(?:\s+[^<>]*)?>)?`)
+
+func artifactDocument(page []byte) []byte {
+	n := len(artifactPreamble.Find(page))
+	return slices.Concat(page[:n], []byte(artifactLinks), page[n:])
+}
+
 func (s *Server) viewArtifact(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	id := r.PathValue("id")
@@ -440,15 +457,17 @@ func (s *Server) viewArtifact(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	// The only variable in the viewer is base64. The data document gets a
-	// fresh opaque origin and inherits the viewer's network restrictions.
+	// Only the trusted viewer can open a new tab. The iframe's own sandbox
+	// restricts the artifact and its descendants to scripts, and they inherit
+	// the viewer's network restrictions.
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; frame-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; worker-src 'none'; connect-src 'none'")
+	h.Set("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; frame-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; worker-src 'none'; connect-src 'none'")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("X-DNS-Prefetch-Control", "off")
 	if r.Method == http.MethodHead {
 		return
 	}
-	fmt.Fprintf(w, `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Session artifact · Kelos</title><style>body{margin:0}iframe{display:block;border:0;width:100%%;height:100dvh}</style><iframe title="Session artifact" sandbox="allow-scripts" referrerpolicy="no-referrer" src="data:text/html;charset=utf-8;base64,%s"></iframe></html>`, base64.StdEncoding.EncodeToString(record.Pages[name].HTML))
+	encoded := base64.StdEncoding.EncodeToString(artifactDocument(record.Pages[name].HTML))
+	_, _ = io.WriteString(w, strings.Replace(artifactViewer, "{{ARTIFACT}}", encoded, 1))
 }

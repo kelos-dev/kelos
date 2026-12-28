@@ -1,0 +1,35 @@
+<script data-kelos-links>
+(() => {
+  // Set up a private port before page scripts run. A window message alone
+  // could turn an unrelated user gesture into permission to open a tab.
+  const {port1, port2} = new MessageChannel();
+  parent.postMessage('kelos:links', '*', [port2]);
+  const send = port1.postMessage.bind(port1);
+
+  // Use the browser's event path and attributes even if the page replaces DOM methods.
+  const path = Function.call.bind(Event.prototype.composedPath);
+  const find = Function.call.bind(Array.prototype.find);
+  const matches = Function.call.bind(Element.prototype.matches);
+  const attribute = Function.call.bind(Element.prototype.getAttribute);
+  const listen = Function.call.bind(EventTarget.prototype.addEventListener);
+  window.addEventListener('click', event => {
+    const nodes = path(event);
+    const link = find(nodes, node => node instanceof Element && matches(node, 'a[href]'));
+    if (!link) return;
+    const href = attribute(link, 'href');
+
+    // Wait for page handlers to cancel the click. Links in clickable rows
+    // often stop propagation, so also check where bubbling stops.
+    function follow(click) {
+      if (click !== event || click.defaultPrevented) return;
+      if (!click.cancelBubble && click.currentTarget !== window) return;
+      const target = attribute(link, 'href');
+      if (target === null || target[0] === '#') return;
+      click.preventDefault();
+      if (click.isTrusted && href === target) send(href);
+    }
+    const signal = AbortSignal.timeout(0);
+    for (const node of nodes) listen(node, 'click', follow, {signal});
+  }, true);
+})();
+</script>

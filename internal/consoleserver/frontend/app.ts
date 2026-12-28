@@ -458,6 +458,8 @@ const elements = requireElements({
   sessionActionNotifications: document.querySelector('#session-action-notifications'),
   sessionNotificationsLabel: document.querySelector('#session-notifications-label'),
   sessionActionArtifact: document.querySelector('#session-action-artifact'),
+  sessionArtifacts: document.querySelector('#session-artifacts'),
+  artifactCount: document.querySelector('#artifact-count'),
   sessionActionLifecycle: document.querySelector('#session-action-lifecycle'),
   sessionActionReset: document.querySelector('#session-action-reset'),
   sessionActionDelete: document.querySelector('#session-action-delete'),
@@ -1305,6 +1307,7 @@ function setConsoleView(view: string, {updateLocation = true} = {}) {
   }
   if (updateLocation && state.consoleView === 'sessions' && !state.selected && state.sessions.length) selectSession(state.sessions[0]);
   if (state.consoleView === 'sessionGraph') renderSessionGraph();
+  syncSessionArtifacts();
   if (state.consoleView === 'sessions') {
     if (state.connectionDeferred) connectSocket();
     resizeComposer();
@@ -3776,7 +3779,8 @@ function inspectSessionNode(session: SessionSummary, metrics: SessionGraphMetric
   }
   const details = elements.sessionGraphDetails;
   const active = document.activeElement;
-  const focusedLink = active && details.contains(active) && (active as HTMLElement).className;
+  const focusArtifacts = active?.id === 'session-graph-artifacts';
+  const focusedLink = !focusArtifacts && active && details.contains(active) && (active as HTMLElement).className;
   const info = document.createElement('div');
   const title = document.createElement('strong');
   const label = sessionDisplayName(session);
@@ -3808,6 +3812,18 @@ function inspectSessionNode(session: SessionSummary, metrics: SessionGraphMetric
   details.replaceChildren(info);
   const pr = createPullRequestLink(session.pullRequest, 'session-graph-pr');
   if (pr) details.append(pr);
+  if (artifactEndpoint(session)) {
+    const artifacts = document.createElement('button');
+    artifacts.type = 'button';
+    artifacts.id = 'session-graph-artifacts';
+    artifacts.className = 'secondary-button';
+    artifacts.textContent = 'Artifacts';
+    artifacts.setAttribute('aria-label', `Artifacts for ${session.name}`);
+    artifacts.setAttribute('aria-haspopup', 'dialog');
+    artifacts.addEventListener('click', () => openArtifactDialog(session));
+    details.append(artifacts);
+    if (focusArtifacts) artifacts.focus({preventScroll: true});
+  }
   details.append(open);
   if (focusedLink) Array.from(details.querySelectorAll('a')).find(link => link.className === focusedLink)?.focus({preventScroll: true});
 }
@@ -4246,6 +4262,7 @@ function renderSessionSearch(search: SessionSearch) {
 function renderSessions() {
   renderSessionAttentionCount();
   if (state.consoleView === 'sessionGraph') renderSessionGraph();
+  syncSessionArtifacts();
   scheduleCompletionRead();
   if (state.sessionActionKey) state.sessionActionTrigger = null;
   elements.list.replaceChildren();
@@ -4493,16 +4510,89 @@ interface ArtifactSettings {
   limit: number;
 }
 
+function artifactEndpoint(session: SessionSummary | null) {
+  if (!session?.uid || session.namespace !== state.artifactNamespace || session.namespace !== state.namespace) return '';
+  const key = [session.namespace, session.name].map(encodeURIComponent).join('/');
+  return `/api/sessions/${key}/artifacts/${encodeURIComponent(session.uid)}`;
+}
+
+let artifactHeader: {endpoint: string; notification?: string; controller: AbortController} | null = null;
+let artifactDialog: {endpoint: string; current(): boolean; close(): void} | null = null;
+const artifactWrites = new Map<string, Promise<ArtifactSettings>>();
+
+function readArtifacts(endpoint: string, signal: AbortSignal) {
+  const read = () => api<ArtifactSettings>(endpoint, {method: 'GET', signal});
+  // Authorized changes continue after the dialog closes. Reopening must read their outcome.
+  const pending = artifactWrites.get(endpoint);
+  return pending ? pending.then(read, read) : read();
+}
+
+function syncSessionArtifacts() {
+  if (artifactDialog && !artifactDialog.current()) artifactDialog.close();
+  const session = state.consoleView === 'sessions' ? state.selected : null;
+  const endpoint = artifactEndpoint(session);
+  elements.sessionArtifacts.hidden = !endpoint;
+  const visible = endpoint && !document.hidden;
+  const notification = session?.lastNotification?.id;
+  if (visible && artifactDialog?.endpoint === endpoint) return;
+  if (visible && artifactHeader?.endpoint === endpoint && artifactHeader.notification === notification) return;
+  artifactHeader?.controller.abort();
+  elements.artifactCount.textContent = '';
+  artifactHeader = null;
+  if (!visible) return;
+  const controller = new AbortController();
+  artifactHeader = {endpoint, notification, controller};
+  void readArtifacts(endpoint, controller.signal).then(result => {
+    if (!controller.signal.aborted) elements.artifactCount.textContent = String(result.artifacts.length || '');
+  }).catch(() => {
+    // Keep background failures quiet. Opening the dialog retries and explains any failure.
+  });
+}
+
 function openArtifactDialog(session: SessionSummary) {
-  if (!session.uid || session.namespace !== state.artifactNamespace) return;
+  const endpoint = artifactEndpoint(session);
+  if (!endpoint) return;
+  artifactDialog?.close();
   const dialog = requiredElement<HTMLDialogElement>('#artifact-dialog');
   const toggle = requiredElement<HTMLButtonElement>('#artifact-toggle');
+  const reload = requiredElement<HTMLButtonElement>('#artifact-refresh');
   const list = requiredElement('#artifact-list');
   const message = requiredElement('#artifact-message');
-  const key = [session.namespace, session.name].map(encodeURIComponent).join('/');
-  const endpoint = `/api/sessions/${key}/artifacts/${encodeURIComponent(session.uid)}`;
   const controller = new AbortController();
-  dialog.onclose = () => controller.abort();
+  let busy = false;
+  const view = state.consoleView;
+  const selected = state.selected && sessionViewKey(state.selected);
+  const key = sessionViewKey(session);
+  const current = () => state.consoleView === view && selected === (state.selected && sessionViewKey(state.selected))
+    && (view !== 'sessionGraph' || inspectedSession === key)
+    && state.sessions.some(item => sessionViewKey(item) === key && artifactEndpoint(item) === endpoint);
+  function clear() {
+    list.replaceChildren();
+    toggle.hidden = true;
+    toggle.onclick = null;
+    requiredElement('#artifact-instructions').hidden = true;
+    requiredElement('#artifact-description').textContent = '';
+    requiredElement('#artifact-limit').textContent = '';
+    message.textContent = '';
+  }
+  function close() {
+    controller.abort();
+    artifactDialog = null;
+    clear();
+    reload.onclick = null;
+    if (dialog.open) dialog.close();
+  }
+  artifactDialog = {endpoint, current, close};
+  dialog.onclose = () => {
+    if (dialog.open || controller.signal.aborted) return;
+    close();
+    if (busy && artifactHeader?.endpoint === endpoint) artifactHeader = null;
+    syncSessionArtifacts();
+    if (view === 'sessionGraph' && current()) {
+      elements.sessionGraphDetails.querySelector<HTMLButtonElement>('#session-graph-artifacts')?.focus({preventScroll: true});
+    }
+  };
+  reload.onclick = () => refresh('GET');
   requiredElement('#artifact-session').textContent = `${session.namespace} / ${session.name}`;
 
   function row(name: string, id: string, canManage: boolean) {
@@ -4527,9 +4617,9 @@ function openArtifactDialog(session: SessionSummary) {
     copy.onclick = async () => {
       try {
         await writeClipboardText(link.href, dialog);
-        if (!controller.signal.aborted) message.textContent = `Copied link for ${name}`;
+        if (list.contains(copy)) message.textContent = `Copied link for ${name}`;
       } catch (error) {
-        if (!controller.signal.aborted) message.textContent = errorMessage(error);
+        if (list.contains(copy)) message.textContent = errorMessage(error);
       }
     };
     item.append(details, link, copy);
@@ -4550,26 +4640,35 @@ function openArtifactDialog(session: SessionSummary) {
   }
 
   async function refresh(method: 'GET' | 'PUT' | 'DELETE', url = endpoint, version?: string) {
-    toggle.hidden = true;
-    list.replaceChildren();
-    requiredElement('#artifact-instructions').hidden = true;
-    requiredElement('#artifact-description').textContent = '';
-    requiredElement('#artifact-limit').textContent = '';
+    if (busy || controller.signal.aborted) return;
+    busy = true;
+    reload.setAttribute('aria-disabled', 'true');
+    if (artifactHeader?.endpoint === endpoint) {
+      artifactHeader.controller.abort();
+      elements.artifactCount.textContent = '';
+    }
+    clear();
     message.textContent = 'Loading…';
     try {
-      const result = await api<ArtifactSettings>(url, {
-        method, signal: method === 'GET' ? controller.signal : undefined, headers: version ? {'If-Match': `"${version}"`} : {},
-      });
+      const request = method === 'GET' ? readArtifacts(endpoint, controller.signal)
+        : api<ArtifactSettings>(url, {method, headers: version ? {'If-Match': `"${version}"`} : {}});
+      if (method !== 'GET') artifactWrites.set(endpoint, request);
+      const result = await request;
       if (controller.signal.aborted) return;
+      if (artifactHeader?.endpoint === endpoint) elements.artifactCount.textContent = String(result.artifacts.length || '');
       message.textContent = '';
       requiredElement('#artifact-description').textContent = !result.version
         ? 'Publishing is disabled for this Session.'
-        : result.artifacts.length ? 'Only signed-in users with chat access to this Session can open these pages.'
-        : 'Publishing is enabled. No pages have been published yet.';
-      requiredElement('#artifact-limit').textContent = `${result.artifacts.length} of ${result.limit} pages · 1 MiB per page`;
+        : !result.artifacts.length ? 'No pages yet. Refresh after publishing.'
+        : result.canManage ? 'Only signed-in users with chat access to this Session can open these pages.'
+        : 'View only. You can open pages and copy links. Recipients need chat access to this Session.';
+      requiredElement('#artifact-limit').textContent = result.canManage
+        ? `${result.artifacts.length} of ${result.limit} pages · 1 MiB per page`
+        : `${result.artifacts.length} published ${result.artifacts.length === 1 ? 'page' : 'pages'}`;
       list.replaceChildren(...result.artifacts.map(page => row(page.name, page.id, result.canManage)));
-      requiredElement('#artifact-instructions').hidden = !result.version;
-      toggle.hidden = !result.canManage;
+      requiredElement('#artifact-instructions').hidden = !result.version || !result.canManage;
+      if (!result.canManage) return;
+      toggle.hidden = false;
       toggle.textContent = result.version ? 'Revoke publishing' : 'Enable publishing';
       toggle.className = result.version ? 'secondary-button' : 'primary-button';
       toggle.onclick = () => {
@@ -4580,7 +4679,13 @@ function openArtifactDialog(session: SessionSummary) {
         }
       };
     } catch (error) {
-      if (!controller.signal.aborted) message.textContent = errorMessage(error);
+      if (controller.signal.aborted) return;
+      if (artifactHeader?.endpoint === endpoint) artifactHeader = null;
+      message.textContent = errorMessage(error);
+    } finally {
+      if (method !== 'GET') artifactWrites.delete(endpoint);
+      busy = false;
+      if (!controller.signal.aborted) reload.removeAttribute('aria-disabled');
     }
   }
   void refresh('GET');
@@ -4623,7 +4728,7 @@ function updateSessionActionsMenu(session: SessionSummary) {
   elements.sessionActionNotifications.disabled = !session.uid || state.notificationUpdates.has(sessionViewKey(session));
   const action = sessionLifecycleAction(session);
   elements.sessionActionLifecycle.textContent = action === 'resume' ? 'Resume' : 'Suspend';
-  elements.sessionActionArtifact.hidden = !session.uid || session.namespace !== state.artifactNamespace;
+  elements.sessionActionArtifact.hidden = !artifactEndpoint(session);
   elements.sessionActionReset.disabled = Boolean(session.resetting);
   elements.sessionActionsMenu.setAttribute('aria-label', `Actions for ${sessionDisplayName(session)}`);
 }
@@ -9105,8 +9210,11 @@ elements.sessionActionNotifications.addEventListener('click', event => {
 });
 elements.sessionActionArtifact.addEventListener('click', () => {
   const session = sessionActionsTarget();
-  closeSessionActionsMenu();
+  closeSessionActionsMenu(true);
   if (session) openArtifactDialog(session);
+});
+elements.sessionArtifacts.addEventListener('click', () => {
+  if (state.selected) openArtifactDialog(state.selected);
 });
 elements.sessionActionLifecycle.addEventListener('click', event => {
   void runSessionMenuAction(event, toggleSessionSuspension);
@@ -9318,6 +9426,7 @@ window.addEventListener('focus', renderBrowserAlerts);
 window.addEventListener('focus', scheduleCompletionRead);
 window.addEventListener('resize', scheduleCompletionRead);
 document.addEventListener('visibilitychange', scheduleCompletionRead);
+document.addEventListener('visibilitychange', syncSessionArtifacts);
 navigator.serviceWorker?.addEventListener('message', event => {
   if (event.data?.type === 'notification.clicked' && event.data.session) void openNotificationSession(event.data.session);
 });

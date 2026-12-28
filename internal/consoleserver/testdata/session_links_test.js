@@ -66,7 +66,7 @@ function harness(url = 'https://console.example/', sessions = []) {
   for (const name of [
     'savePromptDraft', 'closeSessionSectionEditor', 'closeSocket', 'saveCurrentSessionView',
     'setActiveView', 'restorePromptDraft', 'renderPendingAttachments', 'renderSessions',
-    'renderHeader', 'renderSessionGraph', 'clearSessionFlows', 'resetCurrentSessionView', 'activateSessionView', 'scheduleBottomAnchor',
+    'renderHeader', 'renderSessionGraph', 'clearSessionFlows', 'syncSessionArtifacts', 'resetCurrentSessionView', 'activateSessionView', 'scheduleBottomAnchor',
     'resizeComposer', 'updateCurrentRequest', 'updateJumpToLatest', 'setSidebarOpen',
     'scheduleCompletionRead', 'syncCompletionReads', 'pruneBrowserNotifications',
     'notifySessions', 'renderSectionOptions', 'discardSessionView', 'renderResources',

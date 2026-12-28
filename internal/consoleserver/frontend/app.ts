@@ -474,7 +474,6 @@ const elements = requireElements({
   sessionGraphCount: document.querySelector('#session-graph-count'),
   sessionGraphCurrent: document.querySelector('#session-graph-current'),
   sessionGraphRates: document.querySelector('#session-graph-rates'),
-  sessionGraphFlows: document.querySelector('#session-graph-flows'),
   sessionGraphRefresh: document.querySelector('#session-graph-refresh'),
   sessionGraphCoverage: document.querySelector('#session-graph-coverage'),
   sessionGraphFlowKey: document.querySelector('#session-graph-flow-key'),
@@ -1285,6 +1284,7 @@ function resourceCollections() {
 function setConsoleView(view: string, {updateLocation = true} = {}) {
   if (state.consoleView === 'sessionGraph' && view !== 'sessionGraph') clearSessionFlows();
   state.consoleView = ['overview', 'sessions', 'sessionGraph', 'resources', 'resource', 'admin'].includes(view) ? view : 'overview';
+  if (state.consoleView === 'sessionGraph' && !sessionFlows) void refreshSessionFlows();
   if (state.resourceDetail && state.consoleView !== 'resource') closeResourceDetail(false, {updateLocation: false});
   elements.overviewView.hidden = state.consoleView !== 'overview';
   elements.sessionsView.hidden = state.consoleView !== 'sessions';
@@ -3726,29 +3726,40 @@ function validSessionCounts(data: SessionMessageCounts) {
 }
 
 interface SessionFlows {
-  generation: number;
   controller: AbortController;
   status: string;
   counts?: SessionMessageCounts & {capturedAt: number};
 }
 
 let sessionFlows: SessionFlows | undefined;
+let sessionFlowCooldown: {namespace: string; until: number} | undefined;
 
 function clearSessionFlows() {
   sessionFlows?.controller.abort();
   sessionFlows = undefined;
-  elements.sessionGraphFlows.checked = false;
   elements.sessionGraphRefresh.disabled = false;
 }
 
-async function refreshSessionFlows() {
-  const {namespace, namespaceGeneration: generation} = state;
-  if (state.consoleView !== 'sessionGraph' || !namespace || !elements.sessionGraphFlows.checked || elements.sessionGraphRefresh.disabled) return;
+async function refreshSessionFlows({manual = false} = {}) {
+  const {namespace} = state;
+  if (state.consoleView !== 'sessionGraph' || !namespace || elements.sessionGraphRefresh.disabled) return;
   const controller = new AbortController();
-  const snapshot: SessionFlows = {generation, controller, status: 'Loading Agora deliveries…'};
+  const snapshot: SessionFlows = {controller, status: 'Loading Agora deliveries…'};
   sessionFlows = snapshot;
   elements.sessionGraphRefresh.disabled = true;
-  renderSessionGraph();
+  if (manual) renderSessionGraph();
+  // The server limits snapshot starts to one per ten seconds. Delay a quick return without retaining private counts.
+  const delay = !manual && sessionFlowCooldown?.namespace === namespace ? sessionFlowCooldown.until - Date.now() : 0;
+  if (delay > 0) {
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, delay);
+      controller.signal.addEventListener('abort', () => {
+        clearTimeout(timer);
+        resolve();
+      }, {once: true});
+    });
+    if (sessionFlows !== snapshot) return;
+  }
   const timeout = setTimeout(() => controller.abort(), 25000);
   try {
     const response = await fetch(`/api/session-message-counts/${encodeURIComponent(namespace)}`,
@@ -3766,6 +3777,7 @@ async function refreshSessionFlows() {
     clearTimeout(timeout);
   }
   if (sessionFlows !== snapshot) return;
+  if (snapshot.counts) sessionFlowCooldown = {namespace, until: snapshot.counts.capturedAt + 10000};
   elements.sessionGraphRefresh.disabled = false;
   renderSessionGraph();
 }
@@ -3900,12 +3912,7 @@ function zoomSessionGraph(factor: number, x = elements.sessionGraph.clientWidth 
 
 function bindSessionGraph() {
   const graph = elements.sessionGraph;
-  elements.sessionGraphFlows.addEventListener('change', () => {
-    if (elements.sessionGraphFlows.checked) return refreshSessionFlows();
-    clearSessionFlows();
-    renderSessionGraph();
-  });
-  elements.sessionGraphRefresh.addEventListener('click', refreshSessionFlows);
+  elements.sessionGraphRefresh.addEventListener('click', () => refreshSessionFlows({manual: true}));
   const pointers = new Map<number, PointerEvent>();
   function gesture() {
     const [a, b = a] = pointers.values();
@@ -4016,7 +4023,7 @@ function sessionGraphLayout(graph: ReturnType<typeof sessionRelationships>, metr
   }
   const partial = covered.size < graph.nodeCount();
   coverage.textContent = covered.size < 2 ? `Agora counts unavailable · ${covered.size}/${graph.nodeCount()} Sessions covered`
-    : `${total} retained deliveries · ${partial ? `Partial coverage (${covered.size}/${graph.nodeCount()} Sessions)` : 'All visible Sessions covered'}`;
+    : `Agora · ${total} retained deliveries · ${partial ? `Partial coverage (${covered.size}/${graph.nodeCount()} Sessions)` : 'All visible Sessions covered'}`;
   for (const [session, node] of metrics) {
     const stats = session.uid && covered.get(session.uid);
     node.deliveries = stats && covered.size > 1
@@ -4148,7 +4155,6 @@ let sessionGraphScope = '';
 
 function renderSessionGraph() {
   const {sessionGraph: canvas, sessionGraphTeam: scope} = elements;
-  if (sessionFlows && sessionFlows.generation !== state.namespaceGeneration) clearSessionFlows();
   const search = state.sessionSearch;
   const namespaceSessions = state.sessions.filter(session => session.namespace === state.namespace);
   const sessions = namespaceSessions.filter(session => !search || search.matches.get(sessionViewKey(session))?.length);
@@ -4195,7 +4201,6 @@ function renderSessionGraph() {
   elements.sessionGraphEmpty.hidden = Boolean(visible.size);
   elements.sessionGraphDetails.hidden = !visible.size;
   elements.sessionGraphRates.hidden = !visible.size;
-  elements.sessionGraphFlows.disabled = !state.namespace;
   elements.sessionGraphRefresh.hidden = elements.sessionGraphCoverage.hidden = !sessionFlows || !visible.size;
   elements.sessionGraphFlowKey.hidden = true;
   if (!visible.size) {
@@ -5269,6 +5274,11 @@ async function switchNamespace(namespace, {updateLocation = true} = {}) {
   const hadLoadedSource = Boolean(state.loadedSource);
   if (state.resourceDetail) closeResourceDetail(false, {updateLocation: false});
   state.namespace = namespace;
+  if (state.consoleView === 'sessionGraph') {
+    clearSessionFlows();
+    // History navigation loads counts in setConsoleView once the destination is known.
+    if (updateLocation) void refreshSessionFlows();
+  }
   if (state.consoleView === 'resource') setConsoleView('resources', {updateLocation: false});
   clearSessionSearch();
   elements.sessionSearchInput.value = '';

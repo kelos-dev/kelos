@@ -320,7 +320,7 @@ async function testSessionGraph() {
   const elements = Object.fromEntries([
     'sessionGraph', 'sessionGraphTeam', 'sessionGraphCurrent', 'sessionGraphClear', 'sessionGraphCount',
     'sessionGraphContent', 'sessionGraphZoom', 'sessionGraphDetails', 'sessionGraphEmpty',
-    'sessionGraphRates', 'sessionGraphFlows', 'sessionGraphRefresh', 'sessionGraphCoverage', 'sessionGraphFlowKey',
+    'sessionGraphRates', 'sessionGraphRefresh', 'sessionGraphCoverage', 'sessionGraphFlowKey',
   ].map(name => [name, resourceElement()]));
   const session = (name, managerUID, fields) => ({
     namespace: 'demo', name, uid: name + '-id', managerUID, phase: 'Ready', active: false, provider: 'codex',
@@ -391,8 +391,8 @@ async function testSessionGraph() {
     uids: [peer.uid, workers[0].uid],
     pairs: [{sender: peer.uid, recipient: workers[0].uid, count: 5}],
   })});
-  elements.sessionGraphFlows.checked = true;
-  await elements.sessionGraphFlows.handlers.change();
+  await context.refreshSessionFlows();
+  assert.equal(elements.sessionGraphRefresh.hidden, false);
   assert.equal(graph.querySelectorAll('text').length, 1);
   assertInView(manager);
   assertInView(detached);
@@ -405,8 +405,6 @@ async function testSessionGraph() {
   await elements.sessionGraphRefresh.click();
   assert.equal(graph.querySelectorAll('text').length, 6);
   assertInView(manager);
-  elements.sessionGraphFlows.checked = false;
-  await elements.sessionGraphFlows.handlers.change();
   graph.handlers.keydown({key: '0', preventDefault() {}});
   assert.ok(parseInt(elements.sessionGraphZoom.textContent) < 88);
   state.sessions = sessions;
@@ -548,8 +546,7 @@ async function testSessionGraph() {
     return {ok: true, json: () => counts};
   };
   const flows = () => graph.querySelectorAll('path').filter(path => path.attributes.class === 'session-flow');
-  elements.sessionGraphFlows.checked = true;
-  await elements.sessionGraphFlows.handlers.change();
+  await elements.sessionGraphRefresh.click();
   assert.equal(elements.sessionGraphContent.attributes.transform, original);
   assert.deepEqual(flows().map(path => [path.dataset.source, path.dataset.target, path.attributes['marker-end']]).sort(),
     [[worker, child], [child, worker]].map(([a, b]) => [context.sessionViewKey(a), context.sessionViewKey(b), 'url(#flow-arrow)']).sort());
@@ -595,25 +592,19 @@ async function testSessionGraph() {
     assert.deepEqual(graph.querySelectorAll('text').map(label => label.textContent).sort(), ['2', '7']);
     assert.ok(width(worker) > 0 && Number.isFinite(width(worker)));
   }
-  for (const response of [{ok: false, status: 404}, {ok: true, json: () => ({uids: [], pairs: []})},
+  for (const response of [{ok: false, status: 403}, {ok: false, status: 404}, {ok: true, json: () => ({uids: [], pairs: []})},
     {ok: true, json: () => ({uids: [worker.uid], pairs: counts.pairs})}]) {
     context.fetch = async () => response;
     await refreshCounts.click();
     assert.equal(flows().length, 0);
     assert.equal(elements.sessionGraphFlowKey.hidden, true);
     assert.match(elements.sessionGraphCoverage.textContent, /unavailable/);
+    assert.ok(node(child));
+    assert.equal(refreshCounts.disabled, false);
   }
-  let finish;
-  context.fetch = () => new Promise(resolve => { finish = resolve; });
-  const pending = refreshCounts.click();
-  assert.ok(refreshCounts.disabled);
-  state.namespaceGeneration++;
-  context.renderSessionGraph();
-  finish({ok: true, json: () => counts});
-  await pending;
-  assert.equal(flows().length, 0);
-  assert.equal(elements.sessionGraphFlows.checked, false);
-  assert.equal(elements.sessionGraphCoverage.hidden, true);
+  context.fetch = async () => ({ok: false, status: 429});
+  await refreshCounts.click();
+  assert.match(elements.sessionGraphCoverage.textContent, /Agora busy/);
   state.sessionSearch = {matches: new Map([[context.sessionViewKey(child), [{id: ''}]]]), pending: false};
   context.renderSessionGraph();
   assert.deepEqual(names(), ['child']);

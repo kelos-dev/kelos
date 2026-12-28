@@ -121,26 +121,44 @@ async function testSelectionReloadAndHistory() {
   assert.equal(c.state.selected, second);
 }
 
+function useSessionFlows({c, requests}) {
+  Object.assign(c, {AbortController, setTimeout, clearTimeout});
+  c.elements.sessionGraphRefresh = element();
+  c.fetch = async path => {
+    requests.push(path);
+    return {ok: false, status: 404};
+  };
+  vm.runInContext(slice('function validSessionCounts', 'let inspectedSession'), c);
+}
+
 async function testGraphNavigation() {
   const url = 'https://console.example/namespaces/team-a/sessions?sessionView=graph';
   const h = harness(url, [first, second]);
+  useSessionFlows(h);
   const {c} = h;
+  const counts = '/api/session-message-counts/team-a';
   await c.applyConsoleLocation();
   assert.equal(c.state.selected, null, 'Graph links must bypass automatic selection');
   assert.equal(c.state.consoleView, 'sessionGraph');
   assert.equal(c.elements.sessionsView.hidden, true);
   assert.equal(c.elements.sessionGraphView.hidden, false);
+  assert.deepEqual(h.requests, [counts]);
+  c.setConsoleView('sessionGraph');
+  assert.deepEqual(h.requests, [counts], 'A failed snapshot must not trigger an automatic retry');
   c.setConsoleView('sessions');
   c.selectSession(second);
   c.setConsoleView('sessionGraph');
+  assert.deepEqual(h.requests, [counts, counts]);
   assert.equal(c.window.location.href, url);
   assert.equal(c.state.selected, second);
   await h.move(-1);
   assert.equal(c.state.consoleView, 'sessions');
+  assert.deepEqual(h.requests, [counts, counts]);
   assert.equal(c.state.selected, second);
   assert.equal(c.window.location.search, '');
   await h.move(1);
   assert.equal(c.state.consoleView, 'sessionGraph');
+  assert.deepEqual(h.requests, [counts, counts, counts]);
   assert.equal(c.state.selected, second);
   vm.runInContext(slice('function connectSocket', 'function ensureConversation'), c);
   useSessionLoader(h);
@@ -151,6 +169,87 @@ async function testGraphNavigation() {
   c.connectSocket = () => { connections++; };
   c.setConsoleView('sessions');
   assert.equal(connections, 1);
+  assert.deepEqual(h.toasts, []);
+}
+
+async function testQuickGraphReturn() {
+  const h = harness();
+  useSessionFlows(h);
+  const {c} = h;
+  let now = 0;
+  c.Date = {now: () => now};
+  const timers = new Map();
+  c.setTimeout = (fn, delay) => { timers.set(fn, delay); return fn; };
+  c.clearTimeout = fn => timers.delete(fn);
+  let calls = 0;
+  c.fetch = async () => {
+    calls++;
+    return {ok: true, json: () => ({uids: [first.uid, second.uid], pairs: []})};
+  };
+  c.setConsoleView('sessionGraph');
+  await new Promise(setImmediate);
+  c.setConsoleView('overview');
+  now = 3000;
+  c.setConsoleView('sessionGraph');
+  c.setConsoleView('sessionGraph');
+  assert.deepEqual([...timers.values()], [7000]);
+  assert.equal(vm.runInContext('sessionFlows.counts', c), undefined);
+  c.setConsoleView('overview');
+  assert.equal(timers.size, 0);
+  await new Promise(setImmediate);
+  assert.equal(calls, 1, 'Leaving Graph must cancel the delayed request');
+  now = 9000;
+  c.setConsoleView('sessionGraph');
+  assert.deepEqual([...timers.values()], [1000]);
+  now = 10000;
+  const [fire] = timers.keys();
+  timers.delete(fire);
+  fire();
+  await new Promise(setImmediate);
+  assert.equal(calls, 2);
+  assert.equal(timers.size, 0);
+  assert.equal(c.elements.sessionGraphRefresh.disabled, false);
+}
+
+async function testGraphNamespaceSwitch() {
+  const h = harness();
+  useSessionFlows(h);
+  const {c} = h;
+  c.window.localStorage = {setItem() {}, removeItem() {}};
+  c.elements.namespaceLabels = [];
+  for (const name of ['sessionSearchInput', 'memberDialog', 'memberList', 'memberGroups', 'memberError',
+    'adminEditor', 'adminCollections', 'activeNamespace', 'namespace', 'yaml']) c.elements[name] = element();
+  for (const name of ['clearSessionSearch', 'resetNamespaceReferences', 'renderSessionSourceOptions',
+    'renderCredentialOptions', 'renderWorkspaceOptions', 'renderAgentConfigOptions', 'renderOverview',
+    'renderResourceKindOptions', 'loadOptions', 'loadResources']) c[name] = () => {};
+  vm.runInContext(slice('async function switchNamespace', 'function addOption'), c);
+  const requests = [];
+  c.fetch = (path, {signal}) => new Promise(resolve => requests.push({path, signal, resolve}));
+  await c.applyConsoleLocation();
+  await c.switchNamespace('team-b');
+  assert.equal(requests.length, 0);
+  c.setConsoleView('sessionGraph');
+  c.setConsoleView('sessionGraph');
+  await c.refreshSessionFlows();
+  assert.equal(requests.length, 1);
+  await c.switchNamespace('team-a');
+  assert.deepEqual(requests.map(r => r.path), ['/api/session-message-counts/team-b', '/api/session-message-counts/team-a']);
+  assert.ok(requests[0].signal.aborted);
+  requests[0].resolve({ok: true, json: () => ({uids: ['other'], pairs: []})});
+  await new Promise(setImmediate);
+  assert.equal(c.elements.sessionGraphRefresh.disabled, true, 'A late response must leave the current request pending');
+  requests[1].resolve({ok: true, json: () => ({uids: [first.uid, second.uid], pairs: []})});
+  await new Promise(setImmediate);
+  assert.equal(c.elements.sessionGraphRefresh.disabled, false);
+  assert.deepEqual(vm.runInContext('sessionFlows.counts.uids', c), [first.uid, second.uid]);
+  await h.move(-1);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].path, '/api/session-message-counts/team-b');
+  await h.move(-2);
+  assert.equal(c.state.consoleView, 'overview');
+  assert.ok(requests[2].signal.aborted);
+  requests[2].resolve({ok: false, status: 403});
+  assert.equal(requests.length, 3, 'Cross-namespace history to Overview must not request counts');
   assert.deepEqual(h.toasts, []);
 }
 
@@ -413,6 +512,8 @@ async function testSessionResourcePath() {
 (async () => {
   await testSelectionReloadAndHistory();
   await testGraphNavigation();
+  await testQuickGraphReturn();
+  await testGraphNamespaceSwitch();
   await testCrossNamespaceAndOptionalUID();
   await testUnavailableTargets();
   await testNavigationDuringPendingRequest();

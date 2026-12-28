@@ -10,7 +10,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-func TestDevInstallConsoleArtifacts(t *testing.T) {
+func TestDevInstallConsoleArtifactsAndAgoraCounts(t *testing.T) {
 	data, err := os.ReadFile("../../.github/workflows/deploy-dev.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -32,50 +32,95 @@ func TestDevInstallConsoleArtifacts(t *testing.T) {
 	start := strings.Index(install, "artifact_args=()")
 	end := strings.Index(install, "cat > /tmp/kelos-dev-values.yaml")
 	if start < 0 || end < start {
-		t.Fatal("missing dev artifact setup")
+		t.Fatal("missing dev Console setup")
 	}
 	setup := install[start:end]
-	_, format, _ := strings.Cut(setup, "go-template='")
-	format, _, _ = strings.Cut(format, "'")
-	claimName := template.Must(template.New("pvc").Parse(format))
+	lookupFormat := func(command string) string {
+		_, lookup, _ := strings.Cut(setup, command)
+		_, format, _ := strings.Cut(lookup, "go-template='")
+		format, _, _ = strings.Cut(format, "'")
+		return format
+	}
+	claimFormat := lookupFormat("kubectl get pvc kelos-console-artifacts")
+	secretFormat := lookupFormat("kubectl get secret agora-counts")
+	claimName := template.Must(template.New("pvc").Parse(claimFormat))
+	secretStatus := template.Must(template.New("secret").Parse(secretFormat))
 	_, values, _ := strings.Cut(install[end:], "<<'EOF'\n")
 	values, _, _ = strings.Cut(values, "\nEOF\n")
 	_, args, _ := strings.Cut(install, "bin/kelos install ")
 	args, _, _ = strings.Cut(args, "\nkubectl patch")
 	args = strings.Replace(args, "/tmp/kelos-dev-values.yaml", "-", 1)
 	const stub = `kubectl() {
-  [ "$*" = "get pvc kelos-console-artifacts --namespace kelos-system --ignore-not-found -o go-template=$FORMAT" ] || return 2
-  [ "$CLAIM" != denied ] || return 1
-  printf '%s' "$RESULT"
+  case "$*" in
+    "get pvc kelos-console-artifacts --namespace kelos-system --ignore-not-found -o go-template=$CLAIM_FORMAT")
+      [ "$CLAIM" != denied ] || return 1
+      printf '%s' "$CLAIM_RESULT" ;;
+    "get secret agora-counts --namespace kelos-system --ignore-not-found -o go-template=$SECRET_FORMAT")
+      [ "$SECRET" != denied ] || return 1
+      printf '%s' "$SECRET_RESULT" ;;
+    *) return 2 ;;
+  esac
 }
 `
 	for _, tc := range []struct {
-		namespace, claim string
-		enabled, fails   bool
+		namespace, claim, secret string
+		artifacts, counts, fails bool
 	}{
-		{"default", "present", true, false},
-		{"default", "absent", false, false},
-		{"default", "deleting", false, false},
-		{"default", "denied", false, true},
-		{"other", "present", false, false},
+		{"default", "present", "absent", true, false, false},
+		{"default", "absent", "absent", false, false, false},
+		{"default", "deleting", "absent", false, false, false},
+		{"default", "denied", "absent", false, false, true},
+		{"default", "absent", "present", false, true, false},
+		{"default", "present", "present", true, true, false},
+		{"default", "present", "deleting", true, false, false},
+		{"default", "absent", "missing-token", false, false, true},
+		{"default", "absent", "missing-ca", false, false, true},
+		{"default", "absent", "empty-ca", false, false, true},
+		{"default", "absent", "denied", false, false, true},
+		{"other", "present", "present", false, false, false},
+		{"other", "denied", "denied", false, false, false},
 	} {
-		t.Run(tc.namespace+"/"+tc.claim, func(t *testing.T) {
-			var result strings.Builder
+		t.Run(tc.namespace+"/"+tc.claim+"/"+tc.secret, func(t *testing.T) {
+			var claim, secret strings.Builder
 			if tc.claim == "present" || tc.claim == "deleting" {
 				metadata := map[string]string{"name": "kelos-console-artifacts"}
 				if tc.claim == "deleting" {
 					metadata["deletionTimestamp"] = "2026-01-01T00:00:00Z"
 				}
-				if err := claimName.Execute(&result, map[string]any{"metadata": metadata}); err != nil {
+				if err := claimName.Execute(&claim, map[string]any{"metadata": metadata}); err != nil {
 					t.Fatal(err)
 				}
 			}
+			if tc.secret != "absent" && tc.secret != "denied" {
+				metadata := map[string]any{}
+				keys := map[string]any{"token": "synthetic-token", "ca.crt": "synthetic-ca"}
+				switch tc.secret {
+				case "deleting":
+					metadata["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+				case "missing-token":
+					delete(keys, "token")
+				case "missing-ca":
+					delete(keys, "ca.crt")
+				case "empty-ca":
+					keys["ca.crt"] = ""
+				}
+				if err := secretStatus.Execute(&secret, map[string]any{"metadata": metadata, "data": keys}); err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(secret.String(), "synthetic-") {
+					t.Fatal("Secret lookup exposed data")
+				}
+			}
 			cmd := exec.Command("bash", "-ec", stub+setup+"printf '%s\\n' "+args)
-			cmd.Env = []string{"KELOS_NAMESPACE=" + tc.namespace, "CLAIM=" + tc.claim, "FORMAT=" + format, "RESULT=" + result.String()}
-			output, err := cmd.CombinedOutput()
+			cmd.Env = []string{
+				"KELOS_NAMESPACE=" + tc.namespace,
+				"CLAIM=" + tc.claim, "CLAIM_FORMAT=" + claimFormat, "CLAIM_RESULT=" + claim.String(),
+				"SECRET=" + tc.secret, "SECRET_FORMAT=" + secretFormat, "SECRET_RESULT=" + secret.String(),
+			}
+			output, err := cmd.Output()
 			if tc.fails {
 				if err == nil || len(output) != 0 {
-					t.Fatalf("denied lookup reached install: %s, %v", output, err)
+					t.Fatalf("expected failure before install, got %s, %v", output, err)
 				}
 				return
 			}
@@ -100,9 +145,25 @@ func TestDevInstallConsoleArtifacts(t *testing.T) {
 				}
 			}
 			for _, setting := range []string{"--artifact-namespace=default", `claimName: "kelos-console-artifacts"`} {
-				if strings.Contains(manifest, setting) != tc.enabled {
-					t.Errorf("expected %s enabled=%t", setting, tc.enabled)
+				if strings.Contains(manifest, setting) != tc.artifacts {
+					t.Errorf("expected %s enabled=%t", setting, tc.artifacts)
 				}
+			}
+			for _, setting := range []string{
+				"--agora-counts-namespace=default", "--agora-counts-url=https://aloop-agora.aloop.svc",
+				"--agora-counts-token-file=/var/run/secrets/kelos-agora-counts/token",
+				"--agora-counts-ca-file=/var/run/secrets/kelos-agora-counts-ca/ca.crt",
+			} {
+				if strings.Contains(manifest, setting) != tc.counts {
+					t.Errorf("expected %s enabled=%t", setting, tc.counts)
+				}
+			}
+			wantVolumes := 0
+			if tc.counts {
+				wantVolumes = 2
+			}
+			if got := strings.Count(manifest, `secretName: "agora-counts"`); got != wantVolumes {
+				t.Errorf("got %d agora-counts Secret volumes, want %d", got, wantVolumes)
 			}
 		})
 	}

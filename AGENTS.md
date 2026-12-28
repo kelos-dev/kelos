@@ -89,6 +89,7 @@
 - If the PR does not introduce a user-facing change, write "NONE" in the `release-note` block.
 - If the PR introduces a new API field, CRD change, or user-facing feature, write a meaningful release note describing the change — do not write "NONE".
 - PRs that only modify files under `self-development/` are internal agent improvements — use `/kind cleanup` and write "NONE" in the `release-note` block.
+- **State what must happen before a PR can merge.** Merging to `main` also deploys: after each successful Release run, `.github/workflows/deploy-dev.yaml` installs `main` on the dev cluster and applies `self-development/`. When a change needs another PR, in this or another repository, or a Secret, setting, or rollout that is not in place yet, write "Hold merge until ..." in the PR description, not "hold deployment". Name each prerequisite and say whether it must be merged, deployed, or created by an operator. When a test can check the change against its prerequisite, such as by rendering the chart with the new values, add one that fails until the prerequisite is in the branch.
 
 ## Directory Structure
 - `cmd/` — CLI entrypoints

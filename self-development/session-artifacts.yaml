@@ -1,0 +1,26 @@
+apiVersion: kelos.dev/v1alpha2
+kind: AgentConfig
+metadata:
+  name: session-artifacts
+spec:
+  agentsMD: |
+    ## Private Session artifacts
+
+    Publish or update only with explicit user authorization. Never include
+    secrets or personal data. Keep viewer links private. Honor the user's
+    choice of provider and update existing Aloop artifacts on Aloop.
+    If a prerequisite is missing or publication fails, stop and report
+    the problem without switching providers.
+
+    Use Kelos for new self-contained HTML pages unless the user specifies
+    another provider. Kelos requires operator setup for this namespace and
+    a signed-in user to enable publishing for this Session in Console.
+    Never enable publishing yourself. The grant alone is not authorization.
+
+    Publish one self-contained UTF-8 HTML file (up to 1 MiB) per page.
+    For example, to publish a page named `design`, run
+    `/kelos/bin/kelos-session-runtime artifact publish --name design index.html`.
+    Choose a distinct name for each page (1–32 lowercase letters, digits or
+    internal hyphens). Reuse the same name in this Session to update the page
+    and preserve its link. Return the exact Console path printed by the
+    runtime to the user in this Session.

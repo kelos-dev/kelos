@@ -196,7 +196,7 @@ func TestSelfDevelopmentRoleAgentConfigsDoNotDuplicateBaseSkills(t *testing.T) {
 func TestSelfDevelopmentSpawnersUseBaseAgent(t *testing.T) {
 	t.Parallel()
 
-	sessionRefs := []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}, {Name: "aloop-session"}}
+	sessionRefs := []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "session-artifacts"}, {Name: "agora-session"}, {Name: "aloop-session"}}
 	tests := []struct {
 		dir  string
 		file string
@@ -1093,7 +1093,7 @@ func TestManualFakeStrategistTaskStickyIssueCommands(t *testing.T) {
 func TestInteractiveDevelopmentSessionWorker(t *testing.T) {
 	t.Parallel()
 
-	aloopRefs := []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}, {Name: "aloop-session"}}
+	aloopRefs := []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "session-artifacts"}, {Name: "agora-session"}, {Name: "aloop-session"}}
 	for _, tt := range []struct {
 		name             string
 		args             []string
@@ -1119,7 +1119,7 @@ func TestInteractiveDevelopmentSessionWorker(t *testing.T) {
 			args:             []string{"dev"},
 			contextNamespace: "sandbox",
 			wantNamespace:    "sandbox",
-			refs:             []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "agora-session"}},
+			refs:             []kelos.AgentConfigReference{{Name: "base-agent"}, {Name: "session-artifacts"}, {Name: "agora-session"}},
 		},
 		{
 			name:             "aloop flag targets default",
@@ -1858,6 +1858,35 @@ func developmentWebhookPayload(t *testing.T, repository string, filter kelos.Git
 		t.Fatalf("marshal payload: %v", err)
 	}
 	return data
+}
+
+func TestSelfDevelopmentSessionArtifacts(t *testing.T) {
+	t.Parallel()
+
+	config := readAgentConfigFromDir(t, "self-development", "session-artifacts.yaml")
+	if config.Name != "session-artifacts" || !reflect.DeepEqual(config.Spec, kelos.AgentConfigSpec{AgentsMD: config.Spec.AgentsMD}) {
+		t.Fatal("expected session-artifacts to supply only agent instructions")
+	}
+	guidance := strings.Join(strings.Fields(config.Spec.AgentsMD), " ")
+	for _, instruction := range []string{
+		"Publish or update only with explicit user authorization",
+		"Never include secrets or personal data",
+		"Keep viewer links private",
+		"Honor the user's choice of provider",
+		"update existing Aloop artifacts on Aloop",
+		"stop and report the problem without switching providers",
+		"operator setup for this namespace",
+		"a signed-in user to enable publishing for this Session",
+		"Never enable publishing yourself",
+		"Use Kelos for new self-contained HTML pages",
+		"/kelos/bin/kelos-session-runtime artifact publish --name design index.html",
+		"Reuse the same name in this Session",
+		"exact Console path printed by the runtime",
+	} {
+		if !strings.Contains(guidance, instruction) {
+			t.Errorf("session-artifacts agentsMD missing %q", instruction)
+		}
+	}
 }
 
 func TestSelfDevelopmentSessionMCP(t *testing.T) {

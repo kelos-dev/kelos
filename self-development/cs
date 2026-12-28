@@ -50,6 +50,7 @@ spec:
   worker:
     agentConfigRefs:
       - name: base-agent
+      - name: session-artifacts
       - name: agora-session
 ${aloop_ref}
     workspaceRef:

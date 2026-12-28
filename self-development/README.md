@@ -37,16 +37,19 @@ locally when needed, for example to diagnose a CI failure.
 
 Tasks and TaskSpawners add a second role-specific AgentConfig when they need
 local identity, conventions, or workflow instructions. All 11 SessionSpawner
-templates and `cs` in `default` also reference [`agora-session`](agora-session.yaml)
-for messaging and [`aloop-session`](aloop-session.yaml) for Aloop MCP. Tasks
-receive neither integration.
+templates and `cs` use [`session-artifacts`](#private-session-artifacts) for
+publishing guidance and [`agora-session`](agora-session.yaml) for messaging.
+All SessionSpawner templates also use
+[`aloop-session`](aloop-session.yaml) for Aloop MCP, as does `cs` in `default`.
+Tasks receive none of these three configurations.
 
-Complete the [Agora](#agora-mailboxes) and [Aloop MCP](#aloop-mcp) setup
-before starting Sessions or deploying the spawners. Apply the shared
-AgentConfigs in the same namespace as the Sessions.
+Complete the [Agora](#agora-mailboxes) setup and, where used, the
+[Aloop MCP](#aloop-mcp) setup before starting Sessions or deploying the
+spawners. Apply the referenced AgentConfigs in the Session namespace.
 
 ```bash
 kubectl apply -f self-development/base-agent.yaml
+kubectl apply -f self-development/session-artifacts.yaml
 kubectl apply -f self-development/agora-session.yaml
 kubectl apply -f self-development/aloop-session.yaml
 ```
@@ -450,13 +453,14 @@ Workspace, credentials Secret, effort and Git identity as `kelos-workers`.
 It leaves resource requests and limits to namespace defaults.
 
 The Session requires the [Agora setup](#agora-mailboxes), `base-agent`,
+[`session-artifacts`](#private-session-artifacts), the
 `kelos-session-agent` Workspace, `personal-github-token` Secret and
 `kelos-credentials` Secret. Its `10Gi` workspace persists across Pod
 replacement and is deleted with the Session.
 
 `cs` uses the current kubectl context. If its namespace is `default` or
 unspecified, the Session also requires [Aloop MCP](#aloop-mcp). In other
-namespaces, `cs NAME` keeps just `base-agent` and `agora-session`.
+namespaces, `cs NAME` omits `aloop-session`.
 `cs --aloop NAME` always targets `default` and includes `aloop-session` once.
 
 Add this directory to your `PATH` and run the script from any directory.
@@ -468,6 +472,38 @@ cs my-session
 
 The script fails if the name already exists and prints the namespaced
 `kelos session connect` command after creation.
+
+## Private Session artifacts
+
+[`session-artifacts`](session-artifacts.yaml) supplies instructions only.
+Apply it in each Session namespace even when publishing is disabled. It
+adds no tools, credentials or permissions. Template changes apply to future
+Sessions.
+
+Kelos publishing is off by default. An operator must first
+[configure Console artifacts](../internal/manifests/charts/kelos/README.md#private-session-artifacts)
+for the Session namespace. A signed-in user with the required permissions
+must then select **Artifacts → Enable publishing** for that trusted Session.
+The agent still needs explicit user authorization for each publication or
+update. Keep secrets and personal data out of pages.
+
+For a new self-contained HTML page, the agent uses Kelos unless the user
+requests another provider. This example publishes `index.html` as `design`.
+
+```bash
+/kelos/bin/kelos-session-runtime artifact publish --name design index.html
+```
+
+Publishing under the same name in the same Session replaces the page and
+preserves its link. The agent shares the exact path printed by the runtime
+only in the private Session chat. Only signed-in viewers with chat
+access to that Session can open it. See the
+[artifact reference](../docs/reference.md#private-session-artifacts) for
+file limits and link lifetime.
+
+Keep existing Aloop links and updates on [Aloop](#aloop-mcp). If setup or
+authorization is missing or publication fails, stop and report the problem
+without switching providers.
 
 ## Aloop MCP
 

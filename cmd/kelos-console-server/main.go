@@ -117,6 +117,7 @@ func main() {
 				os.Exit(1)
 			}
 		}
+		counts.Logger = slog.New(slog.NewJSONHandler(os.Stdout, nil))
 		config.MessageCounts = &counts
 	}
 	if messageSendersFile != "" {

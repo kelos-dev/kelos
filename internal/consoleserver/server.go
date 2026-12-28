@@ -378,8 +378,11 @@ func New(config Config) (*Server, error) {
 		}
 	}
 	if config.MessageCounts != nil {
-		if server.proxyAuth == nil || !config.WatchNamespaces.Allows(config.MessageCounts.Namespace) {
-			return nil, errors.New("Agora message counts require OIDC or GitHub authentication and a watched namespace")
+		if !config.WatchNamespaces.Allows(config.MessageCounts.Namespace) {
+			return nil, errors.New("Agora message counts require a watched namespace")
+		}
+		if config.Token != "" && config.MessageCounts.Token == config.Token {
+			return nil, errors.New("Agora message counts must not reuse the Console login token")
 		}
 		server.messageCounts, err = newMessageCountsClient(*config.MessageCounts)
 		if err != nil {

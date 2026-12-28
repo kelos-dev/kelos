@@ -60,22 +60,22 @@ subjects:
 {{- end }}
 {{- $provider := get $auth $auth.mode | default dict }}
 {{- include "kelos.console.validateAuth" . }}
+{{- $secretName := .Values.consoleServer.secretName }}
 {{- $counts := .Values.consoleServer.agoraMessageCounts | default dict }}
 {{- if $counts.enabled }}
-{{- if not (and $proxyMode $counts.namespace $counts.secretName) }}
-{{- fail "consoleServer.agoraMessageCounts requires oidc or github, namespace and secretName" }}
+{{- if not (and $counts.namespace $counts.secretName) }}
+{{- fail "consoleServer.agoraMessageCounts requires namespace and secretName" }}
 {{- end }}
 {{- if or (eq $counts.namespace .Release.Namespace) (and .Values.watchNamespaces (not (has $counts.namespace .Values.watchNamespaces))) }}
 {{- fail "consoleServer.agoraMessageCounts.namespace must be watched and separate from the release namespace" }}
 {{- end }}
-{{- if or (eq $counts.secretName $provider.secretName) (eq $counts.secretName .Values.agora.provisioningSecretName) }}
+{{- if has $counts.secretName (list $secretName $provider.secretName .Values.consoleServer.messageSendersSecret .Values.agora.provisioningSecretName) }}
 {{- fail "consoleServer.agoraMessageCounts.secretName must be a dedicated Secret" }}
 {{- end }}
 {{- if not (regexMatch "^https://[^/?#@$[:space:]]+(/[^?#$[:space:]]*)?$" $counts.url) }}
 {{- fail "consoleServer.agoraMessageCounts.url must be an HTTPS base URL" }}
 {{- end }}
 {{- end }}
-{{- $secretName := .Values.consoleServer.secretName }}
 {{- if $proxyMode }}
 ---
 apiVersion: v1

@@ -1792,10 +1792,15 @@ ServiceAccount; use Console audit events for the human identity.
 
 The optional Console endpoint `GET /api/session-message-counts/{namespace}`
 returns a private snapshot of retained Agora deliveries. It accepts no query
-parameters or request body. It requires [OIDC or GitHub authentication](#console-authentication-and-authorization)
-and permission to list Sessions. Each sender and recipient must also pass
-the same named access checks as chat. Neither mailbox provisioning nor
-enabling the Console turns counts on.
+parameters or request body. Counts are off by default, even when the Console
+and mailbox provisioning are enabled.
+
+Counts use the [existing Console login](#console-authentication-and-authorization).
+With `staticToken`, everyone who signs in with the shared token can see the
+same counts for the configured namespace. Send-only credentials grant no
+access to counts. With OIDC or GitHub, each viewer needs permission to list
+Sessions and the same chat access to both sender and recipient (`get sessions`
+and `create sessions/connect`). No separate counts role is required.
 
 For example, a response for `team` might contain
 
@@ -1823,7 +1828,7 @@ token can query private traffic volumes for known UIDs in that namespace.
 Keep the release namespace separate from workers and restrict who can read
 or mount its Secrets. Never reuse provisioning, mailbox or login credentials.
 
-Add these values to an existing proxy-authenticated Console installation.
+Add these Helm values to your existing Console configuration.
 
 ```yaml
 consoleServer:
@@ -1839,7 +1844,9 @@ The Console sends only the namespace and authorized Session UIDs, including
 those that Agora may not match. It makes at most one counts request per
 snapshot and rejects redirects. For a private CA, set
 `consoleServer.agoraMessageCounts.caSecretName` to a Secret with a PEM bundle
-in `ca.crt`. The bundle replaces system roots for this connection only.
+in `ca.crt`. You can store `ca.crt` alongside `token` in the dedicated counts
+Secret and use its name for both fields. The bundle replaces system roots
+for this connection only.
 Restart the Console after replacing the token or CA file.
 
 For a standalone Console use `--agora-counts-namespace`, `--agora-counts-url`,

@@ -5,6 +5,7 @@ const vm = require('node:vm');
 
 global.renderSessionAttentionCount = () => false;
 global.scheduleCompletionRead = () => false;
+global.syncSessionArtifacts = () => {};
 global.updateConsoleLocation = () => {};
 
 vm.runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'web', 'dagre.min.js'), 'utf8'), {filename: 'dagre.min.js'});
@@ -344,6 +345,7 @@ async function testSessionGraph() {
     session('outside', manager.uid, {namespace: 'another'})];
   const state = {sessions, namespace: 'demo', namespaceGeneration: 1, selected: manager, consoleView: 'sessionGraph'};
   const actions = [];
+  const artifactRequests = [];
   let now = Date.parse('2025-01-01T01:00:00Z');
   const context = vm.createContext({
     URL, window: {location: {origin: 'https://console.example'}}, document,
@@ -352,10 +354,12 @@ async function testSessionGraph() {
     requiredElement: () => resourceElement(),
     ResizeObserver: class { observe() {} },
     selectSession: (target, resume, options) => actions.push([target, resume, options.subsessionID]),
+    openArtifactDialog: target => artifactRequests.push(target),
     setConsoleView: view => actions.push(view),
   });
   for (const [start, end] of [
     ['function sessionKey', 'function selectedSubsession'],
+    ['function artifactEndpoint', 'let artifactHeader'],
     ['function hasUnreadCompletion', 'function syncCompletionReads'],
     ['function formatSessionRuntimeTokens', 'function sessionRuntimeStatusText'],
     ['function providerLabel', 'function clearSessionSearch'],
@@ -475,6 +479,21 @@ async function testSessionGraph() {
     inspect(target);
     assert.ok(elements.sessionGraphDetails.querySelectorAll('div').some(item => item.textContent === expected), expected);
   }
+  const artifactButton = () => elements.sessionGraphDetails.querySelectorAll('button')[0];
+  assert.equal(artifactButton(), undefined);
+  state.artifactNamespace = 'demo';
+  inspect(sessions.find(item => item.name === 'no-uid'));
+  assert.equal(artifactButton(), undefined);
+  inspect(suspended);
+  artifactButton().focus();
+  inspect(suspended);
+  assert.equal(document.activeElement, artifactButton());
+  assert.equal(artifactButton().attributes['aria-label'], 'Artifacts for suspended');
+  assert.deepEqual(artifactRequests, []);
+  artifactButton().click();
+  assert.deepEqual(artifactRequests, [suspended]);
+  assert.equal(state.selected, manager);
+  assert.deepEqual(actions, []);
   elements.sessionGraphCurrent.checked = true;
   context.renderSessionGraph();
   assert.deepEqual(names(), ['Manager', 'child', 'failed', 'suspended', 'worker']);

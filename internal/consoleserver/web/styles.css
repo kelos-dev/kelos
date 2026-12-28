@@ -399,6 +399,11 @@ a.graph-resource:hover, a.graph-resource:focus-visible { background: color-mix(i
 .session-display-name-button:hover { background: var(--line-soft); color: var(--ink); }
 .session-display-name-button:disabled { opacity: .45; cursor: default; }
 .session-display-name-button[hidden] { display: none; }
+.conversation-header:has(#session-artifacts:not([hidden])) { flex-wrap: wrap; row-gap: 6px; }
+.session-heading:has(#session-artifacts:not([hidden])) { flex-basis: 310px; }
+#session-artifacts { flex: none; padding: 5px 9px; border: 0; border-radius: 9px; background: var(--panel); color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer; }
+#session-artifacts:hover { background: var(--line-soft); color: var(--ink); }
+#artifact-count:not(:empty) { display: inline-grid; place-items: center; min-width: 18px; height: 18px; margin-left: 2px; border-radius: 50%; background: var(--accent); color: var(--card); font-size: 11px; }
 .session-meta { display: flex; align-items: center; gap: 5px; overflow: hidden; margin-top: 2px; color: var(--muted); font-size: 11px; white-space: nowrap; }
 .session-meta-details { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-meta-separator, .session-meta a, .session-meta-time { flex: none; }
@@ -693,7 +698,10 @@ a.graph-resource:hover, a.graph-resource:focus-visible { background: color-mix(i
 .artifact-dialog p { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .artifact-dialog code { display: block; margin-top: 8px; padding: 12px; background: var(--code-bg); border-radius: 8px; font-size: 12px; user-select: all; }
 #artifact-instructions strong { white-space: nowrap; }
-#artifact-limit { color: var(--muted); margin-bottom: 6px; font-size: 12px; }
+.artifact-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+#artifact-limit { color: var(--muted); font-size: 12px; }
+#artifact-refresh { padding: 7px 12px; }
+#artifact-refresh[aria-disabled="true"] { opacity: .55; cursor: wait; }
 #artifact-list { list-style: none; padding: 0; margin: 0; max-height: 38dvh; overflow-y: auto; }
 #artifact-list li { display: flex; align-items: center; gap: 14px; padding: 13px 4px; border-top: 1px solid var(--line); font-size: 14px; }
 #artifact-list li:last-child { border-bottom: 1px solid var(--line); }
@@ -704,6 +712,7 @@ a.graph-resource:hover, a.graph-resource:focus-visible { background: color-mix(i
 .artifact-remove, #artifact-toggle.secondary-button { color: var(--danger); }
 #artifact-message:empty { display: none; }
 @media (max-width: 600px) {
+  #artifact-list { max-height: none; }
   #artifact-list li { flex-wrap: wrap; gap: 8px 16px; }
   #artifact-list li > div { flex-basis: 100%; }
 }
@@ -875,6 +884,8 @@ a.graph-resource:hover, a.graph-resource:focus-visible { background: color-mix(i
   .session-heading { grid-area: heading; }
   .session-heading { text-align: center; }
   .session-title-row { justify-content: center; }
+  #session-artifacts, #session-graph-artifacts, #artifact-refresh, #artifact-list button { min-height: 44px; }
+  #artifact-list a { padding-block: 12px; }
   .session-meta, .session-section-control:not(.mobile-open), .session-display-name-button { display: none; }
   .session-section-control.mobile-open { justify-content: center; margin-top: 7px; }
   .session-section-control.mobile-open > label { display: none; }

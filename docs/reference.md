@@ -1600,6 +1600,14 @@ and requires OIDC or GitHub sign-in. Each page has its own
 the same UID and the signed-in viewer has chat access to that Session.
 Sharing a link grants no access.
 
+Choose **Artifacts** in the chat header to see published pages by name.
+The badge shows the number of pages when there are any. In **Graph**,
+select a Session and choose **Artifacts** to see the same list without
+opening chat or resuming the Session. Choose **Refresh** to check for
+new pages. Anyone with chat access can **Open** a page or **Copy link**.
+Enabling or revoking publishing and removing pages also require permission
+to patch the Session.
+
 1. Open the Session's **…** menu, choose **Artifacts** and select
    **Enable publishing**. Enable it only for a trusted workload. This
    allows processes in that Session to publish and replace pages.
@@ -1618,8 +1626,7 @@ Sharing a link grants no access.
    opaque origin. Separate asset files, external scripts, network fetches,
    forms, popups and service workers are unsupported. Keep credentials and
    personal information out of published pages.
-3. The command prints the page's Console path. Reopen **Artifacts** to
-   **Open**, **Copy link** or **Remove** a page. Publishing the same name
+3. The command prints the page's Console path. Publishing the same name
    atomically replaces just that page and preserves its ID. A different
    name creates a separate page even for the same file. At the eight-page
    limit, updates still work. Remove a page before adding another name.

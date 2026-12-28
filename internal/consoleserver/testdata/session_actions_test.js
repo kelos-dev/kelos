@@ -152,6 +152,8 @@ function resetHarness() {
     sessionActionNotifications: new TestNode('button'),
     sessionNotificationsLabel: new TestNode('span'),
     sessionActionArtifact: new TestNode('button'),
+    sessionArtifacts: new TestNode('button'),
+    artifactCount: new TestNode('span'),
     sessionActionLifecycle: new TestNode('button'),
     sessionActionReset: new TestNode('button'),
     sectionForm: new TestNode('form'),
@@ -163,6 +165,7 @@ function resetHarness() {
   elements.sessionActionsMenu.hidden = true;
   document.activeElement = null;
   global.state = {
+    namespace: 'default',
     sessions: [],
     selected: null,
     currentView: null,
@@ -278,15 +281,26 @@ function testOpenMenuSurvivesSessionRefresh() {
   assert.equal(elements.sessionActionsMenu.hidden, true);
 }
 
-async function testArtifactDialog() {
+function setupArtifacts() {
   resetHarness();
-  state.artifactNamespace = 'team';
+  state.consoleView = 'sessions';
+  state.namespace = state.artifactNamespace = 'team';
+  state.selected = {namespace: 'team', name: 'worker', uid: '2'};
+  state.sessions = [state.selected];
   const nodes = {};
   global.requiredElement = selector => nodes[selector] ??= new TestNode('div');
-  requiredElement('#artifact-dialog').showModal = () => {};
+  const dialog = requiredElement('#artifact-dialog');
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  vm.runInThisContext(applicationSlice('elements.sessionArtifacts.addEventListener', 'elements.sessionActionLifecycle.addEventListener'));
+  return dialog;
+}
+
+async function testArtifactDialog() {
+  const dialog = setupArtifacts();
   const requests = [];
   const endpoint = '/api/sessions/team/worker/artifacts/2';
-  const session = {namespace: 'team', name: 'worker', uid: '2'};
+  const session = state.selected;
   const pages = [{name: 'design', id: 'design-id'}, {name: 'status', id: 'status-id'}];
   let version = '';
   let artifacts = [];
@@ -299,17 +313,22 @@ async function testArtifactDialog() {
     if (method === 'DELETE') artifacts = artifacts.filter(page => version && !path.endsWith('/' + page.id));
     return {canManage, version, artifacts, limit: 8};
   };
-  openArtifactDialog(session);
+  syncSessionArtifacts();
   await Promise.resolve();
+  assert.equal(elements.sessionArtifacts.hidden, false);
+  assert.equal(elements.artifactCount.textContent, '');
+  await elements.sessionArtifacts.dispatch('click');
+  assert.equal(dialog.open, true);
   const toggle = requiredElement('#artifact-toggle');
   const list = requiredElement('#artifact-list');
+  const reload = requiredElement('#artifact-refresh');
   assert.equal(toggle.textContent, 'Enable publishing');
   await toggle.onclick();
   assert.equal(toggle.textContent, 'Revoke publishing');
   assert.equal(requiredElement('#artifact-instructions').hidden, false);
   artifacts = pages;
-  openArtifactDialog(session);
-  await Promise.resolve();
+  await reload.onclick();
+  assert.equal(elements.artifactCount.textContent, '2');
   assert.equal(requiredElement('#artifact-limit').textContent, '2 of 8 pages · 1 MiB per page');
   assert.equal(list.children.length, 2);
   const [details, open, copy, remove] = list.children[0].children;
@@ -322,16 +341,20 @@ async function testArtifactDialog() {
   window.confirm = () => false;
   await remove.onclick();
   await toggle.onclick();
-  assert.equal(requests.length, 3);
+  assert.deepEqual(requests.map(([path, method]) => [path, method]), [
+    [endpoint, 'GET'], [endpoint, 'GET'], [endpoint, 'PUT'], [endpoint, 'GET'],
+  ]);
   window.confirm = () => true;
   await remove.onclick();
   assert.deepEqual(requests.at(-1), [endpoint + '/design-id', 'DELETE', {}]);
   assert.equal(list.children.length, 1);
+  assert.equal(elements.artifactCount.textContent, '1');
   assert.equal(list.children[0].children[1].href, '/artifacts/status-id/');
   await toggle.onclick();
   assert.deepEqual(requests.at(-1), [endpoint, 'DELETE', {'If-Match': '"enabled"'}]);
   assert.equal(toggle.textContent, 'Enable publishing');
   assert.equal(list.children.length, 0);
+  assert.equal(elements.artifactCount.textContent, '');
   assert.equal(requiredElement('#artifact-instructions').hidden, true);
 
   canManage = false;
@@ -340,7 +363,162 @@ async function testArtifactDialog() {
   openArtifactDialog(session);
   await Promise.resolve();
   assert.equal(toggle.hidden, true);
+  assert.equal(toggle.onclick, null);
+  assert.equal(requiredElement('#artifact-instructions').hidden, true);
+  assert.match(requiredElement('#artifact-description').textContent, /View only/);
   assert.equal(list.children[0].children.length, 3);
+  const [, viewerOpen, viewerCopy] = list.children[1].children;
+  assert.equal(viewerOpen.attributes.get('aria-label'), 'Open status');
+  assert.equal(viewerOpen.href, '/artifacts/status-id/');
+  assert.equal(viewerOpen.rel, 'noopener noreferrer');
+  assert.equal(viewerCopy.attributes.get('aria-label'), 'Copy link for status');
+  await viewerCopy.onclick();
+  assert.equal(copied, viewerOpen.href);
+  state.selected = null;
+  syncSessionArtifacts();
+  assert.equal(dialog.open, false);
+  assert.equal(list.children.length, 0);
+}
+
+async function testArtifactDiscovery() {
+  const dialog = setupArtifacts();
+  const session = state.selected;
+  const requests = [];
+  global.api = (path, {signal, method}) => new Promise((resolve, reject) => {
+    requests.push({path, signal, method, resolve, reject});
+  });
+  const settings = {version: 'v', canManage: false, artifacts: [{name: 'one', id: 'page'}]};
+  const count = elements.artifactCount;
+  const list = requiredElement('#artifact-list');
+  state.consoleView = 'sessionGraph';
+  syncSessionArtifacts();
+  state.consoleView = 'sessions';
+  state.selected = {...session, uid: ''};
+  syncSessionArtifacts();
+  state.selected = {...session, namespace: 'other'};
+  syncSessionArtifacts();
+  assert.equal(requests.length, 0);
+
+  state.selected = session;
+  syncSessionArtifacts();
+  state.selected = {...session, lastActivityAt: '2026-01-02T03:04:05Z'};
+  syncSessionArtifacts();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, 'GET');
+  const replacement = {...session, uid: '3'};
+  state.sessions = [replacement];
+  state.selected = replacement;
+  syncSessionArtifacts();
+  assert.ok(requests[0].signal.aborted);
+  assert.equal(requests[1].path, '/api/sessions/team/worker/artifacts/3');
+  requests[1].resolve(settings);
+  requests[0].resolve({...settings, artifacts: []});
+  await Promise.resolve();
+  assert.equal(count.textContent, '1');
+  replacement.lastNotification = {type: 'TurnCompleted', id: 'turn'};
+  syncSessionArtifacts();
+  assert.equal(count.textContent, '');
+  openArtifactDialog(replacement);
+  assert.ok(requests[2].signal.aborted);
+  requests[3].resolve({...settings, artifacts: []});
+  requests[2].resolve(settings);
+  await Promise.resolve();
+  assert.equal(count.textContent, '');
+  assert.match(requiredElement('#artifact-description').textContent, /Refresh after publishing/);
+  const reload = requiredElement('#artifact-refresh');
+  const refreshed = reload.onclick();
+  await reload.onclick();
+  assert.equal(requests.length, 5);
+  requests[4].resolve(settings);
+  await refreshed;
+  assert.equal(count.textContent, '1');
+  assert.equal(list.children.length, 1);
+  const failed = reload.onclick();
+  assert.equal(count.textContent, '');
+  assert.equal(list.children.length, 0);
+  requests[5].reject(new Error('Access denied'));
+  await failed;
+  assert.equal(requiredElement('#artifact-message').textContent, 'Access denied');
+  const pending = reload.onclick();
+  state.namespace = 'other';
+  syncSessionArtifacts();
+  assert.ok(requests[6].signal.aborted);
+  assert.equal(dialog.open, false);
+  assert.equal(elements.sessionArtifacts.hidden, true);
+  requests[6].resolve(settings);
+  await pending;
+  assert.equal(list.children.length, 0);
+  assert.equal(count.textContent, '');
+}
+
+async function testArtifactTabReturnAndRetry() {
+  const dialog = setupArtifacts();
+  let reads = 0;
+  let unavailable = false;
+  global.api = async () => {
+    reads++;
+    if (unavailable) throw new Error('Temporarily unavailable');
+    return {version: 'v', canManage: false, artifacts: [{name: 'design', id: 'page'}]};
+  };
+  syncSessionArtifacts();
+  await elements.sessionArtifacts.dispatch('click');
+  document.hidden = true;
+  syncSessionArtifacts();
+  document.hidden = false;
+  syncSessionArtifacts();
+  assert.equal(reads, 2);
+  assert.equal(elements.sessionArtifacts.hidden, false, 'The dialog needs a visible focus target before close');
+  assert.equal(requiredElement('#artifact-list').children.length, 1);
+  dialog.close();
+  dialog.onclose();
+  await Promise.resolve();
+  assert.equal(elements.artifactCount.textContent, '1');
+
+  await elements.sessionArtifacts.dispatch('click');
+  unavailable = true;
+  await requiredElement('#artifact-refresh').onclick();
+  assert.equal(elements.artifactCount.textContent, '');
+  unavailable = false;
+  dialog.close();
+  dialog.onclose();
+  await Promise.resolve();
+  assert.equal(elements.artifactCount.textContent, '1');
+  state.selected = null;
+  syncSessionArtifacts();
+}
+
+async function testReopenDuringArtifactRevocation() {
+  const dialog = setupArtifacts();
+  const list = requiredElement('#artifact-list');
+  let finish;
+  const requests = [];
+  const enabled = {version: 'enabled', canManage: true, artifacts: [{name: 'design', id: 'page'}]};
+  const disabled = {version: '', canManage: true, artifacts: []};
+  global.api = (path, {method, signal}) => {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    requests.push(method);
+    if (method === 'DELETE') return new Promise(resolve => { finish = resolve; });
+    return Promise.resolve(finish ? disabled : enabled);
+  };
+  syncSessionArtifacts();
+  await elements.sessionArtifacts.dispatch('click');
+  requiredElement('#artifact-toggle').onclick();
+  assert.equal(elements.artifactCount.textContent, '');
+  assert.equal(list.children.length, 0);
+  dialog.close();
+  dialog.onclose();
+  await elements.sessionArtifacts.dispatch('click');
+  assert.deepEqual(requests, ['GET', 'GET', 'DELETE']);
+  finish(disabled);
+  await new Promise(setImmediate);
+  assert.deepEqual(requests, ['GET', 'GET', 'DELETE', 'GET']);
+  assert.equal(requiredElement('#artifact-toggle').textContent, 'Enable publishing');
+  assert.equal(list.children.length, 0);
+  assert.equal(elements.artifactCount.textContent, '');
+  state.sessions = [{...state.selected, uid: 'other'}];
+  state.selected = state.sessions[0];
+  syncSessionArtifacts();
+  assert.equal(dialog.open, false);
 }
 
 async function testSessionNotifications() {
@@ -688,6 +866,9 @@ testEverySessionRowHasActionsMenu()
   .then(() => testSessionRowOpensMainConversation())
   .then(() => testSessionDragDoesNotCaptureActions())
   .then(testArtifactDialog)
+  .then(testArtifactDiscovery)
+  .then(testArtifactTabReturnAndRetry)
+  .then(testReopenDuringArtifactRevocation)
   .then(testSessionNotifications)
   .then(testSessionNotificationErrorsAndStaleResponses)
   .then(() => {

@@ -396,6 +396,7 @@
             <div class="session-title" id="session-title">Choose a session</div>
             <span class="conversation-status" id="conversation-status" hidden></span>
             <button class="session-display-name-button" id="session-display-name" type="button" disabled hidden>Rename</button>
+            <button id="session-artifacts" type="button" aria-haspopup="dialog" aria-controls="artifact-dialog" hidden>Artifacts <span id="artifact-count"></span></button>
           </div>
           <div class="session-meta" id="session-meta">Select an existing conversation or create one.</div>
           <form class="session-section-control" id="session-section-form" hidden>
@@ -755,7 +756,10 @@
         <button class="icon-button" aria-label="Close artifact dialog">×</button>
       </div>
       <p id="artifact-description"></p>
-      <p id="artifact-limit"></p>
+      <div class="artifact-toolbar">
+        <span id="artifact-limit" aria-live="polite"></span>
+        <button id="artifact-refresh" class="secondary-button" type="button">Refresh</button>
+      </div>
       <ul id="artifact-list" aria-label="Published pages"></ul>
       <p id="artifact-instructions" hidden>Publish a self-contained HTML page. Reuse its name to update it or omit <strong>--name</strong> for the default page.
         <code>/kelos/bin/kelos-session-runtime artifact publish --name design index.html</code>

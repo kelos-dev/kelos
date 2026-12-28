@@ -1011,6 +1011,14 @@ kubectl annotate session review-worker kelos.dev/manager-uid="$manager_uid"
 ```
 
 Select a **Team** to focus on a manager and its workers at all levels.
+Managers appear to the left of their workers, with each level farther
+to the right. A Session with a reported pull request shows a
+link such as `acme/console #317` below its usage rate. Open it in a new
+tab without selecting the node or opening the chat. Long names are
+shortened to keep the PR number visible. The inspector also shows the
+PR state and any reported checks. Suspended Sessions normally have no
+reported pull request.
+
 Drag to pan, scroll or pinch to zoom, and choose **Fit** to see the whole
 graph. With the graph focused, use the arrow keys to pan, `+` or `-` to zoom,
 and `0` to fit. Select a node to inspect its status, links and usage totals.

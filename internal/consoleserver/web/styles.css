@@ -284,7 +284,7 @@ a.graph-resource:hover, a.graph-resource:focus-visible { background: color-mix(i
 .session-flow-label { fill: var(--card); stroke: color-mix(in srgb, var(--attention) 35%, var(--card)); }
 .session-flow-count { font-size: 15px; font-weight: 700; }
 .session-flow-count tspan { font-size: 13px; font-weight: 600; }
-.session-node { --node-color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; height: 100%; padding: 8px 1px 0; border: 0; background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; }
+.session-node { --node-color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; padding: 8px 1px 0; border: 0; background: transparent; color: var(--muted); font-size: 12px; line-height: 16px; cursor: pointer; }
 .session-node[data-status="Active"] { --node-color: var(--pr-open); }
 .session-node[data-status="Waiting for input"] { --node-color: var(--warning); }
 .session-node[data-status="Failed"] { --node-color: var(--danger); }
@@ -294,6 +294,12 @@ a.graph-resource:hover, a.graph-resource:focus-visible { background: color-mix(i
 .session-node:hover svg, .session-node:focus-visible svg { outline: 2px solid var(--attention); outline-offset: 3px; }
 .session-node strong, .session-node span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session-node strong { font-size: 14px; color: var(--ink); }
+.session-node-pr { display: flex; width: fit-content; max-width: 100%; height: 28px; margin: 0 auto; padding: 0 4px; gap: 0; border-radius: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; text-underline-offset: 2px; outline-offset: -2px; }
+.session-node-pr::before { margin-right: 5px; }
+.session-node-pr[data-state="draft"] { color: var(--muted); }
+.session-node-pr span { overflow: hidden; text-overflow: ellipsis; }
+.session-node-pr span:last-child { flex: none; margin-left: 3px; }
+.session-node-pr:hover, .session-node-pr:focus-visible { background: var(--line-soft); }
 #session-graph-empty { position: absolute; top: 45%; align-self: center; color: var(--muted); font-size: 14px; }
 #session-graph-details { border-top: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; line-height: 1.6; }
 #session-graph-details[hidden] { display: none; }

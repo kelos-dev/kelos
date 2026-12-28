@@ -251,7 +251,7 @@ function resourceElement(tagName = 'div') {
     get options() { return this.querySelectorAll('option'); },
     contains(element) { return this === element || this.querySelectorAll('*').includes(element); },
     querySelectorAll(selector) {
-      const descendants = this.children.flatMap(child => [child, ...child.querySelectorAll('*')]);
+      const descendants = this.children.flatMap(child => typeof child === 'string' ? [] : [child, ...child.querySelectorAll('*')]);
       if (selector === '*') return descendants;
       if (selector === '.graph-edge') return descendants.filter(child => child.attributes.class === 'graph-edge');
       if (selector === '[data-node]') return descendants.filter(child => child.dataset.node);
@@ -338,7 +338,7 @@ async function testSessionGraph() {
   const idle = session('idle', manager.uid);
   const b = session('b', 'c-id'), valid = session('valid', b.uid);
   const sessions = [manager, worker, child, failed, suspended, idle, session('other'),
-    session('unrelated', 'parent', {section: 'Manager', pullRequest: child.pullRequest}),
+    session('unrelated', 'parent', {section: 'Manager', pullRequest: {url: 'https://git.example/tools/demo/pull/12', state: 'Merged'}}),
     session('missing', ' parent-id'), session('self', 'self-id'), session('a', 'b-id'),
     b, session('c', 'a-id'), valid, session('no-uid', '', {uid: undefined}),
     session('outside', manager.uid, {namespace: 'another'})];
@@ -367,8 +367,49 @@ async function testSessionGraph() {
   graph.append(elements.sessionGraphContent);
   const names = () => graph.querySelectorAll('strong').map(title => title.textContent).sort();
   const links = () => elements.sessionGraphDetails.querySelectorAll('a');
-  const inspect = session => graph.querySelectorAll('button').find(button => button.dataset.node === context.sessionViewKey(session)).click();
+  const node = session => graph.querySelectorAll('foreignObject').find(object => object.children[0].dataset.node === context.sessionViewKey(session));
+  const inspect = session => node(session).children[0].click();
   context.bindSessionGraph();
+  const workers = Array.from({length: 13}, (_, index) => session(`worker-${index}`, manager.uid, {pullRequest: child.pullRequest}));
+  const detached = session('detached');
+  const peer = session('alpha');
+  state.sessions = [manager, ...workers, detached, peer];
+  context.renderSessionGraph();
+  assert.equal(elements.sessionGraphZoom.textContent, '88%');
+  function assertInView(target) {
+    const [, panY, scale] = elements.sessionGraphContent.attributes.transform.match(/-?[\d.]+/g).map(Number);
+    const box = node(target).attributes;
+    const team = elements.sessionGraphContent.children.find(group => group.contains(node(target)));
+    const [, teamY] = team.attributes.transform.match(/-?[\d.]+/g).map(Number);
+    const top = (teamY + Number(box.y)) * scale + panY;
+    assert.ok(top >= 0 && top + box.height * scale <= graph.clientHeight);
+  }
+  assertInView(manager);
+  assertInView(detached);
+  assert.ok(workers.every(worker => +node(worker).attributes.x > +node(manager).attributes.x));
+  context.fetch = async () => ({ok: true, json: () => ({
+    uids: [peer.uid, workers[0].uid],
+    pairs: [{sender: peer.uid, recipient: workers[0].uid, count: 5}],
+  })});
+  elements.sessionGraphFlows.checked = true;
+  await elements.sessionGraphFlows.handlers.change();
+  assert.equal(graph.querySelectorAll('text').length, 1);
+  assertInView(manager);
+  assertInView(detached);
+  const peers = Array.from({length: 7}, (_, index) => session(`peer-${index}`));
+  state.sessions = [manager, ...workers.slice(0, 5), ...peers];
+  context.fetch = async () => ({ok: true, json: () => ({
+    uids: peers.map(item => item.uid),
+    pairs: peers.slice(1).map(item => ({sender: peers[0].uid, recipient: item.uid, count: 2})),
+  })});
+  await elements.sessionGraphRefresh.click();
+  assert.equal(graph.querySelectorAll('text').length, 6);
+  assertInView(manager);
+  elements.sessionGraphFlows.checked = false;
+  await elements.sessionGraphFlows.handlers.change();
+  graph.handlers.keydown({key: '0', preventDefault() {}});
+  assert.ok(parseInt(elements.sessionGraphZoom.textContent) < 88);
+  state.sessions = sessions;
   context.renderSessionGraph();
   assert.match(elements.sessionGraphRates.textContent, /tokens\/hour since creation/);
   assert.deepEqual(names(), ['Manager', 'worker', 'child', 'failed', 'suspended', 'idle', 'b', 'valid',
@@ -380,6 +421,52 @@ async function testSessionGraph() {
     [[manager, worker], [manager, failed], [manager, suspended], [manager, idle], [worker, child], [b, valid]]
       .map(pair => pair.map(context.sessionViewKey)).sort());
   assert.equal(elements.sessionGraphCount.textContent, '15 of 15 Sessions · 1 active · 1 waiting · 2 failed');
+  assert.deepEqual(graph.querySelectorAll('a').map(a => a.children.map(part => part.textContent || part).join('')).sort(),
+    ['example/demo#12', 'tools/demo#12']);
+  assert.ok(+node(manager).attributes.x < +node(worker).attributes.x && +node(worker).attributes.x < +node(child).attributes.x);
+  const [button, pr] = node(child).children;
+  assert.equal(button.tagName, 'button');
+  assert.equal(pr.tagName, 'a');
+  assert.equal(pr.href, child.pullRequest.url);
+  assert.equal(pr.target, '_blank');
+  assert.equal(pr.rel, 'noopener noreferrer');
+  assert.equal(pr.draggable, false);
+  assert.equal(pr.dataset.state, 'open');
+  assert.equal(pr.attributes['aria-label'], 'example/demo PR #12 · Open for child');
+  pr.handlers.click({detail: 1, preventDefault: assert.fail});
+  assert.equal(node(manager).children[0].attributes['aria-pressed'], 'true');
+  const linkedHeight = +node(child).attributes.height;
+  const originalPR = child.pullRequest;
+  pr.focus();
+  child.pullRequest = {
+    url: 'https://git.example/another-owner/a-very-long-repository-name/pull/8132?view=1',
+    state: 'Queued', checks: {state: 'Success', completed: 2, total: 2},
+  };
+  context.renderSessionGraph();
+  assert.equal(document.activeElement, node(child).children[1]);
+  assert.equal(document.activeElement.href, child.pullRequest.url);
+  assert.equal(document.activeElement.dataset.state, 'queued');
+  assert.equal(document.activeElement.attributes['aria-label'], 'another-owner/a-very-long-repository-name PR #8132 · Queued · Checks passed for child');
+  assert.equal(document.activeElement.children.at(-1).textContent, '#8132');
+  child.pullRequest = undefined;
+  context.renderSessionGraph();
+  assert.equal(document.activeElement, node(child).children[0]);
+  assert.ok(+node(child).attributes.height < linkedHeight);
+  for (const url of ['', 'javascript:alert(1)', 'broken', '/a/b/pull/3', 'https://example.org/a/b/issues/3', 'https://example.org/a/b/pull/0']) {
+    child.pullRequest = {url, state: 'Open'};
+    context.renderSessionGraph();
+    inspect(child);
+    assert.equal(node(child).children.length, 1);
+    assert.deepEqual(links().map(a => a.textContent), ['Open chat']);
+  }
+  child.pullRequest = originalPR;
+  graph.clientWidth = 360;
+  context.renderSessionGraph();
+  assert.ok(+node(manager).attributes.x < +node(worker).attributes.x && +node(worker).attributes.x < +node(child).attributes.x);
+  assert.ok(+node(worker).attributes.width < 192);
+  assert.equal(node(child).children[1].href, originalPR.url);
+  graph.clientWidth = 1000;
+  context.renderSessionGraph();
   for (const [target, expected] of [
     [manager, 'Tokens — in / — out · Cost —'], [worker, 'Tokens 0 in / — out · Cost $0.000000123'],
     [child, 'Tokens — in / 0 out · Cost $0'],
@@ -403,6 +490,11 @@ async function testSessionGraph() {
   graph.handlers.pointerdown(pointer);
   graph.handlers.pointermove({...pointer, clientX: 92});
   document.handlers.lostpointercapture(pointer);
+  const link = node(child).children[1];
+  let prevented = false;
+  link.handlers.click({detail: 1, preventDefault() { prevented = true; }});
+  assert.ok(prevented, 'Dragging must not follow the link');
+  link.handlers.click({detail: 0, preventDefault: assert.fail});
   const moved = elements.sessionGraphContent.attributes.transform;
   assert.notEqual(moved, original);
   graph.handlers.pointermove({...pointer, clientX: 180});
@@ -461,6 +553,10 @@ async function testSessionGraph() {
   assert.equal(elements.sessionGraphContent.attributes.transform, original);
   assert.deepEqual(flows().map(path => [path.dataset.source, path.dataset.target, path.attributes['marker-end']]).sort(),
     [[worker, child], [child, worker]].map(([a, b]) => [context.sessionViewKey(a), context.sessionViewKey(b), 'url(#flow-arrow)']).sort());
+  for (const path of flows()) {
+    const coordinates = path.attributes.d.match(/-?[\d.]+/g).map(Number);
+    assert.equal(coordinates.at(-2) > coordinates[0], path.dataset.source === context.sessionViewKey(worker));
+  }
   assert.deepEqual(graph.querySelectorAll('text').map(label => label.attributes['aria-label']).sort(),
     ['child to worker: 2 retained Agora deliveries, 4 per hour on average',
       'worker to child: 7 retained Agora deliveries, 14 per hour on average']);

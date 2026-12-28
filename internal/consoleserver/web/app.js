@@ -3382,6 +3382,17 @@ ${specs[collection.resource]}`;
         const cost = usage?.costUSD ? `$${usage.costUSD}` : '—';
         return `Tokens ${tokens(usage?.inputTokens)} in / ${tokens(usage?.outputTokens)} out · Cost ${cost}`;
     }
+    function sessionGraphPullRequest(pr) {
+        if (typeof pr?.url !== 'string' || !/^https?:\/\/[^/\\\s][^\\\s]*$/i.test(pr.url))
+            return;
+        const url = safeHTTPURL(pr.url);
+        if (!url || url.username || url.password)
+            return;
+        const match = url.pathname.match(/^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?$/);
+        if (!match || !Number.isSafeInteger(Number(match[3])))
+            return;
+        return { ...pr, owner: match[1], repository: match[2], number: match[3] };
+    }
     function sessionGraphRates(sessions, now) {
         const samples = sessions.map(({ createdAt, usage }) => {
             const hours = (now - Date.parse(createdAt || '')) / 3600000;
@@ -3401,7 +3412,7 @@ ${specs[collection.resource]}`;
             // Interpolate area so even zero usage leaves room for the icon.
             const diameter = known ? Math.sqrt(36 ** 2 + (72 ** 2 - 36 ** 2) * (max ? rate / max : 0)) : 44;
             const label = known ? `${rate.toLocaleString(undefined, { maximumSignificantDigits: 3 })} ${unit}` : 'Rate unavailable';
-            return [session, { diameter, known, label }];
+            return [session, { diameter, known, label, pullRequest: sessionGraphPullRequest(session.pullRequest) }];
         }));
         return { unit, nodes };
     }
@@ -3501,12 +3512,32 @@ ${specs[collection.resource]}`;
             setConsoleView('sessions');
         });
         details.replaceChildren(info);
-        const pr = createPullRequestLink(session.pullRequest, 'session-graph-pr');
+        const pr = createPullRequestLink(metrics.pullRequest, 'session-graph-pr');
         if (pr)
             details.append(pr);
         details.append(open);
         if (focusedLink)
-            Array.from(details.querySelectorAll('a')).find(link => link.className === focusedLink)?.focus({ preventScroll: true });
+            (Array.from(details.querySelectorAll('a')).find(link => link.className === focusedLink) || open).focus({ preventScroll: true });
+    }
+    function sessionNodePullRequest(session, pr) {
+        const link = createPullRequestLink(pr, 'session-node-pr');
+        link.dataset.node = sessionViewKey(session);
+        link.draggable = false;
+        const label = [`PR #${pr.number}`, sessionPRState(pr.state), sessionPRChecks(pr.checks)?.label].filter(Boolean).join(' · ');
+        link.setAttribute('aria-label', `${pr.owner}/${pr.repository} ${label} for ${sessionDisplayName(session)}`);
+        link.title = `${label}\n${pr.url}`;
+        const owner = document.createElement('span');
+        owner.textContent = pr.owner;
+        const repository = document.createElement('span');
+        repository.textContent = pr.repository;
+        const number = document.createElement('span');
+        number.textContent = `#${pr.number}`;
+        link.replaceChildren(owner, '/', repository, number);
+        link.addEventListener('click', event => {
+            if (event.detail && sessionCamera.dragged)
+                event.preventDefault();
+        });
+        return link;
     }
     function sessionGraphNode(session, metrics, manager, parent) {
         const button = document.createElement('button');
@@ -3541,15 +3572,20 @@ ${specs[collection.resource]}`;
         elements.sessionGraphContent.setAttribute('transform', `translate(${x} ${y}) scale(${scale})`);
         elements.sessionGraphZoom.textContent = `${Math.round(scale * 100)}%`;
     }
-    function fitSessionGraph(initial = false) {
+    function fitSessionGraph(root) {
         const { clientWidth, clientHeight } = elements.sessionGraph;
         const { width, height } = sessionCamera;
         if (!width || !height)
             return;
         const fit = Math.min(1, clientWidth / width, clientHeight / height);
-        const scale = initial ? Math.max(0.88, fit) : fit;
-        moveSessionGraph((clientWidth - width * scale) / 2, Math.max(0, (clientHeight - height * scale) / 2), scale);
-        sessionCamera.automatic = initial;
+        const scale = root ? Math.max(0.88, fit) : fit;
+        // Keep the largest team's manager in view when the full graph would be too small to read.
+        function offset(viewport, size, center) {
+            const space = viewport - size * scale;
+            return space >= 0 || center === undefined ? space / 2 : Math.max(space, Math.min(0, viewport / 2 - center * scale));
+        }
+        moveSessionGraph(offset(clientWidth, width, root?.x), offset(clientHeight, height, root?.y), scale);
+        sessionCamera.automatic = Boolean(root);
     }
     function zoomSessionGraph(factor, x = elements.sessionGraph.clientWidth / 2, y = elements.sessionGraph.clientHeight / 2) {
         const camera = sessionCamera;
@@ -3578,7 +3614,7 @@ ${specs[collection.resource]}`;
                 return;
             sessionCamera.dragged = pointers.size > 0;
             pointers.set(event.pointerId, event);
-            (event.target.closest('button') || graph).setPointerCapture(event.pointerId);
+            (event.target.closest('button, a') || graph).setPointerCapture(event.pointerId);
         });
         graph.addEventListener('pointermove', event => {
             const previous = pointers.get(event.pointerId);
@@ -3668,8 +3704,8 @@ ${specs[collection.resource]}`;
             const session = graph.node(key);
             if (session.uid)
                 byUID.set(session.uid, key);
-            const { diameter } = metrics.get(session);
-            layout.setNode(key, { width, height: 70 + diameter, diameter });
+            const { diameter, pullRequest } = metrics.get(session);
+            layout.setNode(key, { width, height: 70 + diameter + (pullRequest ? 32 : 0), diameter });
         }
         for (const edge of graph.edges())
             layout.setEdge(edge, { weight: 10 });
@@ -3709,56 +3745,79 @@ ${specs[collection.resource]}`;
         elements.sessionGraphFlowKey.hidden = !total;
         return { layout, maxRate };
     }
-    function sessionEdgePath(upper, lower, points, reverse) {
-        // Dagre stops at the rectangular label boxes. Anchor arrows to the caption and circle instead.
-        const offset = points[1].x - upper.x;
-        points[0] = { x: upper.x + 40 * Math.tanh(offset / 90), y: upper.y + upper.height / 2 };
-        const cy = lower.y - lower.height / 2 + 8 + lower.diameter / 2;
-        const approach = points[points.length - 2];
-        const angle = Math.atan2(approach.x - lower.x, cy - approach.y);
-        const radius = lower.diameter / 2 + 7;
-        points[points.length - 1] = { x: lower.x + radius * Math.sin(angle), y: cy - radius * Math.cos(angle) };
+    function sessionEdgePath(layout, edge) {
+        const { points, reverse, count } = layout.edge(edge);
+        const from = layout.node(edge.v), to = layout.node(edge.w);
+        // Use Dagre's lane order so parallel arrowheads stay distinct and match their labels.
+        const parallel = layout.outEdges(edge.v, edge.w);
+        parallel.sort((a, b) => layout.edge(a).points[1].y - layout.edge(b).points[1].y);
+        const lane = (parallel.findIndex(item => item.name === edge.name) - (parallel.length - 1) / 2) * 14;
+        // Leave each circle horizontally until clear of the caption, even for very tall teams.
+        function side(node, direction) {
+            const y = node.y - node.height / 2 + 8 + node.diameter / 2 + lane;
+            return [{ x: node.x + direction * (node.diameter / 2 + 7), y }, { x: node.x + direction * node.width / 2, y }];
+        }
+        const via = count || parallel.length > 1 || points.length > 3 ? points.slice(1, -1) : [];
+        const route = [...side(from, 1), ...via, ...side(to, -1).reverse()];
         if (reverse)
-            points.reverse();
-        if (points.length !== 3)
-            return 'M' + points.map(p => `${p.x},${p.y}`).join(' L');
-        // Pass through the label at the midpoint of the quadratic curve.
-        const [a, mid, b] = points;
-        const cx = 2 * mid.x - (a.x + b.x) / 2;
-        const controlY = 2 * mid.y - (a.y + b.y) / 2;
-        return `M${a.x} ${a.y} Q${cx} ${controlY} ${b.x} ${b.y}`;
+            route.reverse();
+        // Interpolate between waypoints without overshooting into neighboring nodes.
+        let path = `M${route[0].x},${route[0].y}`;
+        for (let i = 1; i < route.length; i++) {
+            const a = route[i - 1], b = route[i];
+            const mid = (a.x + b.x) / 2;
+            path += ` C${mid} ${a.y} ${mid} ${b.y} ${b.x} ${b.y}`;
+        }
+        return path;
     }
     function drawSessionGraph(graph, metrics) {
         const content = elements.sessionGraphContent;
-        const activeKey = document.activeElement?.dataset.node;
+        const active = document.activeElement;
         content.replaceChildren();
         const available = elements.sessionGraph.clientWidth;
         const narrow = available < 560;
-        const width = narrow ? 154 : 192;
+        // Leave room for the gap and margins between two columns on a phone.
+        const width = narrow ? Math.min(154, Math.max(120, (available - 56) / 2)) : 192;
         const { layout: connections, maxRate } = sessionGraphLayout(graph, metrics, width);
-        let x = 0, y = 0, rowHeight = 0, totalWidth = 0;
-        const components = dagre.graphlib.alg.components(connections).sort((a, b) => b.length - a.length);
-        for (const keys of components) {
+        let x = 0, y = 0, rowHeight = 0, totalWidth = 0, totalHeight = 0, rowStart = 0;
+        let root;
+        // Message flows can connect separate reporting trees. Frame the largest team first.
+        const components = dagre.graphlib.alg.components(connections).map(keys => {
+            const teams = keys.filter(key => !graph.inEdges(key)?.length)
+                .map(key => ({ key, size: dagre.graphlib.alg.preorder(graph, key).length }));
+            teams.sort((a, b) => b.size - a.size);
+            return { keys, largest: teams[0] };
+        });
+        components.sort((a, b) => b.largest.size - a.largest.size || b.keys.length - a.keys.length);
+        for (const { keys, largest } of components) {
             const layout = new dagre.graphlib.Graph({ multigraph: true });
-            layout.setGraph({ rankdir: 'TB', nodesep: narrow ? 14 : 56, ranksep: narrow ? 32 : 48, edgesep: 30, marginx: 12, marginy: narrow ? 8 : 18 });
+            layout.setGraph({ rankdir: 'LR', nodesep: narrow ? 14 : 20, ranksep: narrow ? 28 : 80, edgesep: 30, marginx: narrow ? 6 : 12, marginy: narrow ? 8 : 12 });
             for (const key of keys) {
                 layout.setNode(key, connections.node(key));
                 for (const edge of connections.outEdges(key) || [])
                     layout.setEdge(edge, connections.edge(edge));
             }
             dagre.layout(layout);
+            root ??= layout.node(largest.key);
             const size = layout.graph();
+            // Pack detached Sessions beside a tall team, near its manager.
+            if (!narrow && !y && keys.length === 1 && !rowStart && rowHeight > elements.sessionGraph.clientHeight && x + size.width <= available) {
+                rowStart = x;
+                y = Math.max(0, root.y - elements.sessionGraph.clientHeight / 2);
+                rowHeight = 0;
+            }
             if (x && x + size.width > available) {
                 y += rowHeight;
-                x = rowHeight = 0;
+                x = rowStart;
+                rowHeight = 0;
             }
             const team = graphSVG('g', { transform: `translate(${x} ${y})` });
             const labels = graphSVG('g');
             for (const edge of layout.edges()) {
-                const { points, count, rate, hourly, reverse, x, y, width, height } = layout.edge(edge);
+                const { count, rate, hourly, reverse, x, y, width, height } = layout.edge(edge);
                 const from = reverse ? edge.w : edge.v, to = reverse ? edge.v : edge.w;
                 const path = graphSVG('path', { class: count ? 'session-flow' : 'session-edge', 'data-source': from, 'data-target': to,
-                    d: sessionEdgePath(layout.node(edge.v), layout.node(edge.w), points, reverse),
+                    d: sessionEdgePath(layout, edge),
                     'marker-end': count ? 'url(#flow-arrow)' : 'url(#session-arrow)' });
                 team.append(path);
                 if (count) {
@@ -3780,21 +3839,28 @@ ${specs[collection.resource]}`;
                 const object = graphSVG('foreignObject', { x: node.x - width / 2, y: node.y - height / 2, width, height });
                 const [parent] = graph.predecessors(key) || [];
                 const session = graph.node(key);
-                object.append(sessionGraphNode(session, metrics.get(session), Boolean(graph.outEdges(key)?.length), parent && graph.node(parent)));
+                const data = metrics.get(session);
+                object.append(sessionGraphNode(session, data, Boolean(graph.outEdges(key)?.length), parent && graph.node(parent)));
+                if (data.pullRequest)
+                    object.append(sessionNodePullRequest(session, data.pullRequest));
                 team.append(object);
             }
             content.append(team);
             x += size.width;
             rowHeight = Math.max(rowHeight, size.height);
             totalWidth = Math.max(totalWidth, x);
+            totalHeight = Math.max(totalHeight, y + rowHeight);
         }
         sessionCamera.width = totalWidth;
-        sessionCamera.height = y + rowHeight;
-        if (activeKey) {
+        sessionCamera.height = totalHeight;
+        if (active?.dataset.node) {
             sessionCamera.restoringFocus = true;
-            Array.from(content.querySelectorAll('button')).find(node => node.dataset.node === activeKey)?.focus({ preventScroll: true });
+            const sameNode = (node) => node.dataset.node === active.dataset.node;
+            const link = active.tagName.toLowerCase() === 'a' && Array.from(content.querySelectorAll('a')).find(sameNode);
+            (link || Array.from(content.querySelectorAll('button')).find(sameNode))?.focus({ preventScroll: true });
             sessionCamera.restoringFocus = false;
         }
+        return root;
     }
     let sessionGraphSignature = '';
     let sessionGraphScope = '';
@@ -3866,13 +3932,13 @@ ${specs[collection.resource]}`;
         const filtered = graph.filterNodes(key => visible.has(key));
         const { unit, nodes } = sessionGraphRates(filtered.nodes().map(key => graph.node(key)), now);
         elements.sessionGraphRates.textContent = `Node area · ${unit} since creation, including idle time · Dashed circle = unavailable`;
-        drawSessionGraph(filtered, nodes);
+        const root = drawSessionGraph(filtered, nodes);
         const selected = state.selected ? sessionViewKey(state.selected) : '';
         const inspect = [inspectedSession, selected, focused].find(key => visible.has(key)) || filtered.sources()[0];
         const session = graph.node(inspect);
         inspectSessionNode(session, nodes.get(session));
         if (sessionGraphScope !== view || sessionCamera.automatic)
-            fitSessionGraph(true);
+            fitSessionGraph(root);
         sessionGraphScope = view;
     }
     function clearSessionSearch() {

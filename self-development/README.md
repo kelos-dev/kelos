@@ -487,6 +487,21 @@ must then select **Artifacts → Enable publishing** for that trusted Session.
 The agent still needs explicit user authorization for each publication or
 update. Keep secrets and personal data out of pages.
 
+The [dev deployment](../.github/workflows/deploy-dev.yaml) enables artifacts
+in `default` when `KELOS_NAMESPACE` is `default` and the operator has provisioned
+the private `kelos-system/kelos-console-artifacts` PVC. Dev uses a 1 GiB
+ReadWriteOnce claim with the `standard` storage class. With
+`WaitForFirstConsumer` it can remain Pending until the Console Pod is
+scheduled. Keep the same claim across deployments to preserve links.
+A missing claim or one marked for deletion leaves artifacts off.
+A lookup error stops installation.
+The single Console replica restarts with Recreate, briefly interrupting access.
+
+Dev uses the existing Console URL and shared token. **Everyone signed in
+with that token can view pages and manage publishing for the same Sessions.**
+Keep the token and links private. Deployment grants no Session permission
+to publish.
+
 For a new self-contained HTML page, the agent uses Kelos unless the user
 requests another provider. This example publishes `index.html` as `design`.
 

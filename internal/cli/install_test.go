@@ -485,6 +485,28 @@ func TestInstallCommand_ImagePullPolicyFlag(t *testing.T) {
 	}
 }
 
+func TestInstallCommand_StaticTokenArtifacts(t *testing.T) {
+	cmd := NewRootCommand()
+	cmd.SetArgs([]string{
+		"install", "--dry-run",
+		"--set", "consoleServer.enabled=true,consoleServer.secretName=console-auth,consoleServer.secureCookie=true",
+		"--set", "consoleServer.artifacts.namespace=team-a,consoleServer.artifacts.claimName=private-pages",
+	})
+	output := captureStdout(t, func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, want := range []string{"--token-file=/var/run/secrets/kelos-console/token", "secretName: console-auth", "--secure-cookie", "--artifact-namespace=team-a", `claimName: "private-pages"`} {
+		if !strings.Contains(output, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	if strings.Contains(output, "oauth2-proxy") {
+		t.Fatal("static Console installed an auth proxy")
+	}
+}
+
 func TestInstallCommand_DryRunOmitsCRDs(t *testing.T) {
 	cmd := NewRootCommand()
 	cmd.SetArgs([]string{"install", "--dry-run"})

@@ -9,6 +9,16 @@ const form = requiredElement<HTMLFormElement>('#login-form');
 const input = requiredElement<HTMLInputElement>('#token');
 const error = requiredElement<HTMLElement>('#login-error');
 const reveal = requiredElement<HTMLButtonElement>('#reveal');
+const query = new URLSearchParams(window.location.search);
+const next = query.get('next') || '';
+const artifact = /^\/artifacts\/[A-Z2-7]{26}\/$/.test(next);
+
+if (artifact) {
+  // A link from another site omits the Strict cookie until the login page makes a same-origin request.
+  void fetch('/api/config', {cache: 'no-store', redirect: 'error'}).then(response => {
+    if (response.ok) window.location.replace(next);
+  }).catch(() => {});
+}
 
 reveal.addEventListener('click', () => {
   const hidden = input.type === 'password';
@@ -31,10 +41,14 @@ form.addEventListener('submit', async (event) => {
       const body = await response.json().catch(() => ({})) as {error?: string};
       throw new Error(body.error || 'Sign-in failed');
     }
-    const query = new URLSearchParams(window.location.search);
-    const next = query.get('next') || '';
+    if (artifact) {
+      window.location.replace(next);
+      return;
+    }
     const path = /^\/namespaces\/[a-z0-9.-]+\/(?:sessions(?:\/[a-z0-9.-]+)?|resources(?:\/[a-z]+\/[a-z0-9.-]+)?)\/?$/.test(next) ? next : '/';
-    query.delete('next');
+    for (const key of [...query.keys()]) {
+      if (!['namespace', 'session', 'uid', 'sessionView'].includes(key)) query.delete(key);
+    }
     const search = query.toString();
     window.location.replace(`${path}${search ? `?${search}` : ''}`);
   } catch (cause) {

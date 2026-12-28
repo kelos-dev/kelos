@@ -157,6 +157,7 @@ func main() {
 		config.ProxyAuth = &proxyAuth
 	}
 	if artifacts.Namespace != "" || artifacts.Directory != "" {
+		artifacts.Logger = slog.New(slog.NewJSONHandler(os.Stdout, nil))
 		config.Artifacts = &artifacts
 	}
 	handler, err := consoleserver.New(config)

@@ -8,7 +8,19 @@ import (
 )
 
 func TestArtifactChart(t *testing.T) {
-	console := consoleOIDCValues()
+	for mode, console := range map[string]map[string]any{
+		"staticToken": {"enabled": true, "secretName": "shared"},
+		"oidc":        consoleOIDCValues(),
+		"github":      consoleGitHubValues(),
+	} {
+		t.Run(mode, func(t *testing.T) {
+			testArtifactChart(t, console)
+		})
+	}
+}
+
+func testArtifactChart(t *testing.T, console map[string]any) {
+	t.Helper()
 	values := map[string]any{"consoleServer": console}
 	data, err := Render(manifests.ChartFS, values)
 	if err != nil {
@@ -28,14 +40,19 @@ func TestArtifactChart(t *testing.T) {
 			t.Errorf("missing %s", want)
 		}
 	}
-	for _, invalid := range []map[string]any{
-		{"enabled": true, "secretName": "shared", "artifacts": artifacts},
-		{"enabled": true, "auth": console["auth"], "replicas": 2, "artifacts": artifacts},
-		{"enabled": true, "auth": console["auth"], "artifacts": map[string]any{"namespace": "team-a"}},
-	} {
-		if _, err := Render(manifests.ChartFS, map[string]any{"consoleServer": invalid}); err == nil {
-			t.Fatal("invalid artifact configuration accepted")
-		}
+	console["replicas"] = 2
+	if _, err := Render(manifests.ChartFS, values); err == nil {
+		t.Fatal("multiple writers accepted")
+	}
+	console["replicas"] = 1
+	artifacts["claimName"] = ""
+	if _, err := Render(manifests.ChartFS, values); err == nil {
+		t.Fatal("missing claim accepted")
+	}
+	artifacts["claimName"] = "console-pages"
+	artifacts["namespace"] = ""
+	if _, err := Render(manifests.ChartFS, values); err == nil {
+		t.Fatal("missing namespace accepted")
 	}
 	artifacts["namespace"] = "kelos-system"
 	if _, err := Render(manifests.ChartFS, values); err == nil {
@@ -45,5 +62,12 @@ func TestArtifactChart(t *testing.T) {
 	values["watchNamespaces"] = []any{"team-b"}
 	if _, err := Render(manifests.ChartFS, values); err == nil {
 		t.Fatal("unwatched namespace accepted")
+	}
+}
+
+func TestArtifactChartRequiresConsoleAuth(t *testing.T) {
+	console := map[string]any{"enabled": true, "artifacts": map[string]any{"namespace": "team-a", "claimName": "console-pages"}}
+	if _, err := Render(manifests.ChartFS, map[string]any{"consoleServer": console}); err == nil || !strings.Contains(err.Error(), "consoleServer.secretName is required") {
+		t.Fatalf("expected missing token Secret error, got %v", err)
 	}
 }

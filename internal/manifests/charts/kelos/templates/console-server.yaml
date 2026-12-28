@@ -17,8 +17,8 @@
 {{- $proxyMode := or (eq $auth.mode "oidc") (eq $auth.mode "github") }}
 {{- $artifacts := .Values.consoleServer.artifacts }}
 {{- if or $artifacts.namespace $artifacts.claimName }}
-{{- if not (and $proxyMode $artifacts.namespace $artifacts.claimName (eq (int .Values.consoleServer.replicas) 1)) }}
-{{- fail "Session artifacts require oidc or github, one Console replica, consoleServer.artifacts.namespace and consoleServer.artifacts.claimName" }}
+{{- if not (and $artifacts.namespace $artifacts.claimName (eq (int .Values.consoleServer.replicas) 1)) }}
+{{- fail "Session artifacts require one Console replica, consoleServer.artifacts.namespace and consoleServer.artifacts.claimName" }}
 {{- end }}
 {{- if eq $artifacts.namespace .Release.Namespace }}
 {{- fail "consoleServer.artifacts.namespace must be separate from the Console storage namespace" }}

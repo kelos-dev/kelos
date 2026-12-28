@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -32,7 +33,7 @@ import (
 
 const settingsPath = "/api/sessions/team-a/chat/artifacts/uid-a"
 
-func artifactTestServer(t *testing.T) *Server {
+func artifactTestConfig(t *testing.T) Config {
 	t.Helper()
 	base := terminalTestServer(t, nil)
 	if err := appsv1.AddToScheme(base.client.Scheme()); err != nil {
@@ -49,9 +50,18 @@ func artifactTestServer(t *testing.T) *Server {
 			t.Fatal(err)
 		}
 	}
-	s, err := New(Config{AuthMode: AuthModeOIDC, ProxyAuth: oidcTestServer(t, reviewFunc(allowReview)).proxyAuth,
+	return Config{
 		Client: base.client, Clientset: base.clientset, RESTConfig: base.restConfig, HTTPClient: http.DefaultClient, DefaultNamespace: "team-a",
-		Artifacts: &ArtifactConfig{Namespace: "team-a", Directory: t.TempDir()}})
+		Artifacts: &ArtifactConfig{Namespace: "team-a", Directory: t.TempDir(), Logger: slog.New(slog.DiscardHandler)},
+	}
+}
+
+func artifactTestServer(t *testing.T) *Server {
+	t.Helper()
+	config := artifactTestConfig(t)
+	config.AuthMode = AuthModeOIDC
+	config.ProxyAuth = oidcTestServer(t, reviewFunc(allowReview)).proxyAuth
+	s, err := New(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +432,7 @@ func TestArtifactLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkPage(second)
-	store, err := newArtifactStore(s.artifacts.ArtifactConfig, s.proxyAuth.Logger)
+	store, err := newArtifactStore(s.artifacts.ArtifactConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,6 +569,167 @@ func TestArtifactPublisherIsolation(t *testing.T) {
 	}
 }
 
+func TestArtifactConfiguration(t *testing.T) {
+	for name, change := range map[string]func(*Config){
+		"missing token": func(c *Config) { c.Token = "" },
+		"unwatched namespace": func(c *Config) {
+			c.WatchNamespaces = []string{"team-a"}
+			c.Artifacts.Namespace = "team-b"
+		},
+		"missing namespace":  func(c *Config) { c.Artifacts.Namespace = "" },
+		"relative directory": func(c *Config) { c.Artifacts.Directory = "pages" },
+		"missing logger":     func(c *Config) { c.Artifacts.Logger = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := artifactTestConfig(t)
+			config.Token = "shared"
+			change(&config)
+			if _, err := New(config); err == nil {
+				t.Fatal("invalid configuration accepted")
+			}
+		})
+	}
+}
+
+func TestArtifactStaticToken(t *testing.T) {
+	config := artifactTestConfig(t)
+	config.AuthMode, config.Token, config.SecureCookie = AuthModeStaticToken, "shared-console-token", true
+	config.MessageSenders = []MessageSender{{Name: "agent", Token: "send-only", Namespace: "team-a", Session: "chat"}}
+	s, err := New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve := func(r *http.Request, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s: status %d, want %d", r.Method, r.URL.Path, w.Code, status)
+		}
+		if strings.Contains(w.Body.String(), config.Token) || strings.Contains(w.Header().Get("Location"), config.Token) {
+			t.Fatal("Console token disclosed")
+		}
+		return w
+	}
+	bearer := func(method, path string) *http.Request {
+		r := httptest.NewRequest(method, path, nil)
+		r.Header.Set("Authorization", "Bearer "+config.Token)
+		return r
+	}
+	if w := serve(bearer("GET", "/api/config"), 200); !strings.Contains(w.Body.String(), `"artifactNamespace":"team-a"`) {
+		t.Fatal("artifact controls unavailable")
+	}
+	serve(bearer("PUT", "/api/sessions/team-b/chat/artifacts/uid-a"), 404)
+	serve(bearer("PUT", settingsPath+"-stale"), 404)
+	serve(bearer("PUT", settingsPath), 200)
+	const page = "private content"
+	if err := s.publishArtifact(t.Context(), queueArtifact(t, s, "design", page, nil)); err != nil {
+		t.Fatal(err)
+	}
+	w := serve(bearer("GET", settingsPath), 200)
+	var settings struct {
+		artifactCatalog
+		CanManage bool `json:"canManage"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &settings); err != nil || !settings.CanManage || !sessionartifact.ValidID(settings.Version) {
+		t.Fatal("failed to enable publishing")
+	}
+	if len(settings.Artifacts) != 1 || settings.Artifacts[0].Name != "design" {
+		t.Fatal("missing published page")
+	}
+	id := settings.Artifacts[0].ID
+	path := "/artifacts/" + id + "/"
+	login := "/login?next=" + url.QueryEscape(path)
+	encoded := base64.StdEncoding.EncodeToString([]byte(page))
+	for _, method := range []string{"GET", "HEAD"} {
+		r := httptest.NewRequest(method, path+"?token="+config.Token+"&next=//example.com", nil)
+		w := serve(r, 302)
+		if w.Header().Get("Location") != login || strings.Contains(w.Body.String(), encoded) {
+			t.Fatal("anonymous viewer must return only a Console login redirect")
+		}
+		serve(bearer(method, path), 200)
+	}
+	for _, method := range []string{"GET", "PUT", "DELETE"} {
+		serve(httptest.NewRequest(method, settingsPath, nil), 401)
+	}
+	serve(httptest.NewRequest("DELETE", settingsPath+"/"+id, nil), 401)
+	for target, status := range map[string]int{path: 302, settingsPath: 401} {
+		r := oidcRequest("GET", target, "")
+		r.Header.Set("Authorization", "Bearer send-only")
+		r.AddCookie(&http.Cookie{Name: authCookieName, Value: "invalid"})
+		serve(r, status)
+	}
+	w = serve(httptest.NewRequest("POST", "/api/login", strings.NewReader(`{"token":"shared-console-token"}`)), 200)
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Value == config.Token || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteStrictMode {
+		t.Fatal("invalid Console login cookie")
+	}
+	browser := func(method, target string) *http.Request {
+		r := httptest.NewRequest(method, target, nil)
+		r.AddCookie(cookies[0])
+		return r
+	}
+	if w := serve(browser("GET", login+"&token="+config.Token), 302); w.Header().Get("Location") != path {
+		t.Fatal("login did not return to the requested page")
+	}
+	for _, next := range []string{path + "../", path + "?token=" + config.Token, path + `\example.com`, "/artifacts/invalid/"} {
+		if w := serve(browser("GET", "/login?next="+url.QueryEscape(next)), 302); w.Header().Get("Location") != "/" {
+			t.Fatal("login accepted an invalid artifact path")
+		}
+	}
+	w = serve(browser("GET", path), 200)
+	if !strings.Contains(w.Body.String(), "base64,"+encoded) || !strings.Contains(w.Header().Get("Content-Security-Policy"), "sandbox allow-scripts;") {
+		t.Fatal("missing sandboxed page")
+	}
+	serve(browser("GET", settingsPath), 200)
+	serve(browser("DELETE", settingsPath), 412)
+	revoke := browser("DELETE", settingsPath)
+	revoke.Header.Set("If-Match", `"`+settings.Version+`"`)
+	serve(revoke, 200)
+	serve(bearer("GET", path), 404)
+	if artifactSession(t, s).Annotations[sessionartifact.GrantAnnotation] != "" {
+		t.Fatal("publishing grant survived revocation")
+	}
+}
+
+func TestArtifactStaticTokenErrors(t *testing.T) {
+	config := artifactTestConfig(t)
+	config.Token = "shared"
+	var logs strings.Builder
+	config.Artifacts.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	if err := os.WriteFile(config.Artifacts.Directory+"/session-uid-a.tar", []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("PUT", settingsPath, nil)
+	r.Header.Set("Authorization", "Bearer "+config.Token)
+	s.ServeHTTP(w, r)
+	if w.Code != 500 || !strings.Contains(w.Body.String(), "artifact storage unavailable") {
+		t.Fatal("expected a storage error")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.client = interceptor.NewClient(s.client.(client.WithWatch), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			cancel()
+			return errors.New("offline")
+		},
+	})
+	s.RunArtifacts(ctx)
+	for _, message := range []string{"Reading artifact record failed", "Artifact storage failed", "Artifact cleanup failed", "Listing artifact requests failed"} {
+		if !strings.Contains(logs.String(), message) {
+			t.Errorf("missing log %q", message)
+		}
+	}
+	if strings.Contains(logs.String(), config.Token) {
+		t.Fatal("logged Console token")
+	}
+}
+
 func TestArtifactReaderAuthorization(t *testing.T) {
 	s := artifactTestServer(t)
 	version := enableArtifacts(t, s)
@@ -583,9 +754,14 @@ func TestArtifactReaderAuthorization(t *testing.T) {
 		if !reflect.DeepEqual(checks, want) {
 			t.Fatalf("checks = %+v", checks)
 		}
+		if w := artifactResponse(t, s, "GET", settingsPath, 200); !strings.Contains(w.Body.String(), `"canManage":false`) {
+			t.Fatal("reader without patch permission can manage publishing")
+		}
+		artifactResponse(t, s, "PUT", settingsPath, 403)
 		revokeArtifacts(t, s, version, 403)
 		allowed = false
 		artifactResponse(t, s, method, viewerPath, 403)
+		artifactResponse(t, s, "GET", settingsPath, 403)
 	}
 	s.proxyAuth.Reviewer = reviewFunc(func(context.Context, *authorizationv1.SubjectAccessReview, metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
 		return nil, errors.New("offline")
@@ -595,9 +771,6 @@ func TestArtifactReaderAuthorization(t *testing.T) {
 	s.ServeHTTP(w, httptest.NewRequest("GET", viewerPath, nil))
 	if w.Code != 401 {
 		t.Fatalf("anonymous read: %d", w.Code)
-	}
-	if _, err := New(Config{Token: "shared", Client: s.client, Clientset: s.clientset, RESTConfig: s.restConfig, HTTPClient: http.DefaultClient, DefaultNamespace: "team-a", Artifacts: &s.artifacts.ArtifactConfig}); err == nil {
-		t.Fatal("shared identity allowed")
 	}
 }
 
@@ -676,7 +849,7 @@ func TestArtifactNamedPages(t *testing.T) {
 	if design == status || publishPage(t, s, "design", "revision") != design {
 		t.Fatal("upsert did not preserve distinct IDs")
 	}
-	store, err := newArtifactStore(s.artifacts.ArtifactConfig, s.proxyAuth.Logger)
+	store, err := newArtifactStore(s.artifacts.ArtifactConfig)
 	if err != nil {
 		t.Fatal(err)
 	}

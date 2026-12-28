@@ -34,6 +34,7 @@ import (
 type ArtifactConfig struct {
 	Namespace string
 	Directory string
+	Logger    *slog.Logger
 }
 
 type artifactStore struct {
@@ -98,7 +99,10 @@ func (store *artifactStore) index(record artifactRecord) {
 	store.catalogs[record.UID] = catalog
 }
 
-func newArtifactStore(config ArtifactConfig, logger *slog.Logger) (*artifactStore, error) {
+func newArtifactStore(config ArtifactConfig) (*artifactStore, error) {
+	if config.Logger == nil {
+		return nil, errors.New("artifacts require a logger")
+	}
 	if len(validation.ValidateNamespaceName(config.Namespace, false)) != 0 || !filepath.IsAbs(config.Directory) {
 		return nil, errors.New("artifacts require a namespace and absolute storage directory")
 	}
@@ -124,7 +128,7 @@ func newArtifactStore(config ArtifactConfig, logger *slog.Logger) (*artifactStor
 		}
 		record, err := store.load(uid, "")
 		if err != nil {
-			logger.Error("Reading artifact record failed", "file", entry.Name(), "error", err)
+			config.Logger.Error("Reading artifact record failed", "file", entry.Name(), "error", err)
 			continue
 		}
 		if record.Namespace == store.Namespace {
@@ -262,7 +266,7 @@ func (store *artifactStore) remove(owner artifactOwner) error {
 
 func (s *Server) artifactSession(w http.ResponseWriter, r *http.Request, owner artifactOwner) *kelos.Session {
 	namespace, name := owner.Namespace, owner.Name
-	if s.proxyAuth == nil || s.artifacts == nil || namespace != s.artifacts.Namespace || len(validation.NameIsDNSSubdomain(name, false)) != 0 {
+	if s.artifacts == nil || namespace != s.artifacts.Namespace || len(validation.NameIsDNSSubdomain(name, false)) != 0 {
 		http.NotFound(w, r)
 		return nil
 	}
@@ -403,8 +407,14 @@ func (s *Server) setArtifactGrant(ctx context.Context, session *kelos.Session, g
 }
 
 func (s *Server) artifactStorageError(w http.ResponseWriter, r *http.Request, session *kelos.Session, err error) {
-	s.proxyAuth.Logger.ErrorContext(r.Context(), "Artifact storage failed", "namespace", session.Namespace, "session", session.Name, "error", err)
+	s.artifacts.Logger.ErrorContext(r.Context(), "Artifact storage failed", "namespace", session.Namespace, "session", session.Name, "error", err)
 	writeError(w, http.StatusInternalServerError, "artifact storage unavailable")
+}
+
+func isArtifactPath(path string) bool {
+	rest, prefix := strings.CutPrefix(path, "/artifacts/")
+	id, suffix := strings.CutSuffix(rest, "/")
+	return prefix && suffix && sessionartifact.ValidID(id)
 }
 
 func (s *Server) viewArtifact(w http.ResponseWriter, r *http.Request) {

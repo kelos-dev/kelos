@@ -363,10 +363,10 @@ func New(config Config) (*Server, error) {
 		server.upgrader.CheckOrigin = func(request *http.Request) bool { return request.Header.Get("Origin") == proxyAuth.ExternalURL }
 	}
 	if config.Artifacts != nil {
-		if server.proxyAuth == nil || !config.WatchNamespaces.Allows(config.Artifacts.Namespace) {
-			return nil, errors.New("artifacts require OIDC or GitHub authentication and a watched namespace")
+		if !config.WatchNamespaces.Allows(config.Artifacts.Namespace) {
+			return nil, errors.New("artifacts require a watched namespace")
 		}
-		server.artifacts, err = newArtifactStore(*config.Artifacts, server.proxyAuth.Logger)
+		server.artifacts, err = newArtifactStore(*config.Artifacts)
 		if err != nil {
 			return nil, err
 		}
@@ -2234,15 +2234,18 @@ func (s *Server) index(writer http.ResponseWriter, request *http.Request) {
 }
 
 func consoleLocationQuery(request *http.Request) string {
+	next := request.URL.Query().Get("next")
+	if consolePagePattern.MatchString(request.URL.Path) || isArtifactPath(request.URL.Path) {
+		next = request.URL.Path
+	}
+	if isArtifactPath(next) {
+		return "?next=" + url.QueryEscape(next)
+	}
 	query := url.Values{}
 	for _, key := range []string{"namespace", "session", "uid", "sessionView"} {
 		if value := request.URL.Query().Get(key); value != "" {
 			query.Set(key, value)
 		}
-	}
-	next := request.URL.Query().Get("next")
-	if consolePagePattern.MatchString(request.URL.Path) {
-		next = request.URL.Path
 	}
 	if consolePagePattern.MatchString(next) {
 		query.Set("next", next)

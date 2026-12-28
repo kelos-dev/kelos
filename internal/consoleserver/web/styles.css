@@ -259,9 +259,7 @@ a.graph-resource:hover, a.graph-resource:focus-visible { background: color-mix(i
 #session-list-button { margin-left: auto; flex: none; }
 .session-graph-current { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 12px; cursor: pointer; }
 .session-graph-flow-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 8px; font-size: 12px; }
-.session-graph-flow-tools label { display: flex; gap: 6px; cursor: pointer; align-items: center; }
-.session-graph-flow-tools label::after { content: '⇢'; color: var(--attention); font-size: 18px; line-height: 1; }
-.session-graph-current input, .session-graph-flow-tools input { margin: 0; accent-color: var(--accent); }
+.session-graph-current input { margin: 0; accent-color: var(--accent); }
 #session-graph-coverage { color: var(--muted); }
 #session-graph-refresh { padding: 0 4px; min-height: 24px; font-size: inherit; text-decoration: underline; text-underline-offset: 2px; }
 #session-graph-view .console-page-body { display: flex; flex-direction: column; padding-bottom: 18px; }

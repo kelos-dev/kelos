@@ -1041,12 +1041,17 @@ A solid minimum-size circle can represent zero. A dashed circle means the
 rate is unavailable, for example when the server omits usage or the creation
 time is missing or in the future. A dash in the totals means unavailable.
 
-Enable **Show Agora message flows** to request a snapshot when the Console server supports
-message counts. Solid arrows show reporting lines. Dashed arrows show the
-number of retained Agora deliveries from sender to recipient, including
-acknowledged deliveries. Each recipient counts separately. The graph requests
-counts only, without message bodies. Use **Refresh counts** to update the
-snapshot. There is no automatic refresh of message counts.
+When you open **Graph** or switch namespaces in it, the Console requests
+one snapshot of [Agora message counts](#agora-message-counts). If you return
+to the same namespace within ten seconds of a successful snapshot, the
+Console waits out the remaining time to respect the server's rate limit.
+The graph shows authorized flows automatically when counts are available.
+Solid arrows show reporting lines even when counts are unavailable.
+Dashed arrows show the number of retained Agora deliveries from sender
+to recipient, including acknowledged deliveries. Each recipient counts
+separately. The graph requests counts only, without message bodies.
+Use **Refresh counts** to update the snapshot. The graph does not poll
+for counts.
 
 Each dashed arrow shows the total and the average retained deliveries per
 hour in that direction. The average divides the total by the time from the

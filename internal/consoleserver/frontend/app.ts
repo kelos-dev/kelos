@@ -3695,6 +3695,10 @@ function sessionGraphRates(sessions: SessionSummary[], now: number) {
   const comparable = samples.filter(sample => sample.hours > 0);
   const dollars = comparable.length > 0 && comparable.every(sample => Number.isFinite(sample.cost));
   const unit = dollars ? 'USD/hour' : 'tokens/hour';
+  const rateFormat = new Intl.NumberFormat(dollars ? undefined : 'en-US', {
+    notation: dollars ? 'standard' : 'compact',
+    maximumSignificantDigits: 3,
+  });
   const rates = samples.map(({hours, cost, tokens}) => hours > 0 ? (dollars ? cost : tokens) / hours : NaN);
   const max = rates.reduce((peak, rate) => Number.isFinite(rate) ? Math.max(peak, rate) : peak, 0);
   const nodes = new Map(sessions.map((session, index) => {
@@ -3702,7 +3706,7 @@ function sessionGraphRates(sessions: SessionSummary[], now: number) {
     const known = Number.isFinite(rate) && rate >= 0;
     // Interpolate area so even zero usage leaves room for the icon.
     const diameter = known ? Math.sqrt(36 ** 2 + (72 ** 2 - 36 ** 2) * (max ? rate / max : 0)) : 44;
-    const label = known ? `${rate.toLocaleString(undefined, {maximumSignificantDigits: 3})} ${unit}` : 'Rate unavailable';
+    const label = known ? `${rateFormat.format(rate)} ${unit}` : 'Rate unavailable';
     return [session, {diameter, known, label, pullRequest: sessionGraphPullRequest(session.pullRequest)}];
   }));
   return {unit, nodes};

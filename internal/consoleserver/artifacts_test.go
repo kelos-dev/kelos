@@ -66,7 +66,15 @@ func artifactTestServer(t *testing.T) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
+	syncArtifacts(t, s)
 	return s
+}
+
+func syncArtifacts(t *testing.T, s *Server) {
+	t.Helper()
+	if err := s.syncArtifacts(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func artifactResponse(t *testing.T, s *Server, method, path string, status int) *httptest.ResponseRecorder {
@@ -89,15 +97,6 @@ func artifactSettings(t *testing.T, s *Server, method, path string) artifactCata
 	return settings
 }
 
-func enableArtifacts(t *testing.T, s *Server) string {
-	t.Helper()
-	settings := artifactSettings(t, s, "PUT", settingsPath)
-	if !sessionartifact.ValidID(settings.Version) {
-		t.Fatal("missing publishing version")
-	}
-	return settings.Version
-}
-
 func artifactID(t *testing.T, s *Server, key string) string {
 	t.Helper()
 	for _, link := range artifactSettings(t, s, "GET", settingsPath).Artifacts {
@@ -107,17 +106,6 @@ func artifactID(t *testing.T, s *Server, key string) string {
 	}
 	t.Fatalf("missing artifact %s", key)
 	return ""
-}
-
-func revokeArtifacts(t *testing.T, s *Server, version string, status int) {
-	t.Helper()
-	r := oidcRequest("DELETE", settingsPath, "")
-	r.Header.Set("If-Match", `"`+version+`"`)
-	w := httptest.NewRecorder()
-	s.ServeHTTP(w, r)
-	if w.Code != status {
-		t.Fatalf("revoke status %d, want %d: %s", w.Code, status, w.Body)
-	}
 }
 
 func artifactSession(t *testing.T, s *Server) *kelos.Session {
@@ -173,7 +161,6 @@ func queueArtifact(t *testing.T, s *Server, key, page string, duringTransfer fun
 
 func TestArtifactWorker(t *testing.T) {
 	s := artifactTestServer(t)
-	enableArtifacts(t, s)
 	session := queueArtifact(t, s, "default", "requested", nil)
 	idle := terminalTestSession()
 	idle.Name, idle.UID = "idle", "idle"
@@ -203,7 +190,9 @@ func TestArtifactWorker(t *testing.T) {
 			return nil
 		},
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-			defer cancel()
+			if obj.GetName() == session.Name {
+				defer cancel()
+			}
 			return c.Patch(ctx, obj, patch, opts...)
 		},
 	})
@@ -216,14 +205,11 @@ func TestArtifactWorker(t *testing.T) {
 	artifactResponse(t, s, "GET", viewerPath, 200)
 }
 
-func TestArtifactGrantConflict(t *testing.T) {
+func TestArtifactRemovalConflict(t *testing.T) {
 	for _, replace := range []bool{false, true} {
 		s := artifactTestServer(t)
-		version := enableArtifacts(t, s)
-		if err := sendArtifact(t, s, "private", nil); err != nil {
-			t.Fatal(err)
-		}
-		viewerPath := "/artifacts/" + artifactID(t, s, "default") + "/"
+		id := publishPage(t, s, "design", "private")
+		grant := artifactSession(t, s).Annotations[sessionartifact.GrantAnnotation]
 		conflict := true
 		s.client = interceptor.NewClient(s.client.(client.WithWatch), interceptor.Funcs{
 			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
@@ -248,44 +234,36 @@ func TestArtifactGrantConflict(t *testing.T) {
 			},
 		})
 		if replace {
-			revokeArtifacts(t, s, version, 404)
+			artifactResponse(t, s, "DELETE", settingsPath+"/"+id, 404)
 		} else {
-			revokeArtifacts(t, s, version, 200)
-			if artifactSession(t, s).Annotations[sessionartifact.GrantAnnotation] != "" {
-				t.Fatal("grant was not cleared on retry")
+			artifactResponse(t, s, "DELETE", settingsPath+"/"+id, 200)
+			if artifactSession(t, s).Annotations[sessionartifact.GrantAnnotation] == grant {
+				t.Fatal("request fence was not rotated on retry")
 			}
 		}
-		artifactResponse(t, s, "GET", viewerPath, 404)
+		artifactResponse(t, s, "GET", "/artifacts/"+id+"/", 404)
 	}
 }
 
-func TestArtifactGrantInterruption(t *testing.T) {
+func TestArtifactRemovalInterruption(t *testing.T) {
 	s := artifactTestServer(t)
 	ctx, disconnect := context.WithCancel(t.Context())
 	defer disconnect()
-	var failure error = context.Canceled
+	var failure error
 	s.client = interceptor.NewClient(s.client.(client.WithWatch), interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			if failure != nil {
 				return failure
 			}
-			disconnect()
-			if err := ctx.Err(); err != nil {
-				return err
+			if obj.GetLabels()[sessionartifact.RequestLabel] == "" && obj.GetAnnotations()[sessionartifact.ReceiptAnnotation] == "" {
+				disconnect()
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 			}
 			return c.Patch(ctx, obj, patch, opts...)
 		},
 	})
-	artifactResponse(t, s, "PUT", settingsPath, 500)
-	if artifactSettings(t, s, "GET", settingsPath).Version != "" {
-		t.Fatal("cancelled grant enabled publishing")
-	}
-	failure = nil
-	w := httptest.NewRecorder()
-	s.ServeHTTP(w, oidcRequest("PUT", settingsPath, "").WithContext(ctx))
-	if w.Code != 200 || ctx.Err() == nil {
-		t.Fatalf("authorized enable did not finish after disconnect: %d", w.Code)
-	}
 	id := publishPage(t, s, "design", "first")
 	failure = context.DeadlineExceeded
 	artifactResponse(t, s, "DELETE", settingsPath+"/"+id, 500)
@@ -294,11 +272,16 @@ func TestArtifactGrantInterruption(t *testing.T) {
 		t.Fatal("timed out removal invalidated the grant or page")
 	}
 	checkArtifactPage(t, s, id, "second")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, oidcRequest("DELETE", settingsPath+"/"+id, "").WithContext(ctx))
+	if w.Code != 200 || ctx.Err() == nil {
+		t.Fatalf("authorized removal did not finish after disconnect: %d", w.Code)
+	}
+	artifactResponse(t, s, "GET", "/artifacts/"+id+"/", 404)
 }
 
 func TestArtifactFailures(t *testing.T) {
 	s := artifactTestServer(t)
-	version := enableArtifacts(t, s)
 	if err := sendArtifact(t, s, "first", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -315,11 +298,10 @@ func TestArtifactFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	artifactResponse(t, s, "GET", viewerPath, 500)
-	artifactResponse(t, s, "PUT", settingsPath, 500)
+	artifactResponse(t, s, "DELETE", settingsPath+"/page", 500)
 	if err := sendArtifact(t, s, "private", nil); err == nil || !strings.Contains(err.Error(), "invalid artifact record") {
 		t.Fatalf("lost storage failure: %v", err)
 	}
-	revokeArtifacts(t, s, version, 200)
 	s.proxyAuth.Reviewer = reviewFunc(func(ctx context.Context, r *authorizationv1.SubjectAccessReview, opts metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
 		if r.Spec.ResourceAttributes.Verb == "patch" {
 			return nil, errors.New("offline")
@@ -331,7 +313,6 @@ func TestArtifactFailures(t *testing.T) {
 
 func TestArtifactCleanupUsesOneCompleteList(t *testing.T) {
 	s := artifactTestServer(t)
-	version := enableArtifacts(t, s)
 	stale := artifactRecord{artifactOwner: artifactOwner{Namespace: "team-a", Name: "deleted", UID: "gone"}, Version: rand.Text(), Grant: rand.Text(), Pages: map[string]artifactPage{}}
 	if err := s.artifacts.save(stale); err != nil {
 		t.Fatal(err)
@@ -360,14 +341,14 @@ func TestArtifactCleanupUsesOneCompleteList(t *testing.T) {
 		},
 	})
 	for range 2 {
-		if err := s.cleanArtifacts(t.Context()); err == nil {
+		if err := s.syncArtifacts(t.Context()); err == nil {
 			t.Fatal("cleanup accepted an incomplete snapshot")
 		}
 		if _, err := os.Stat(s.artifacts.path(stale.UID)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := s.cleanArtifacts(t.Context()); err != nil {
+	if err := s.syncArtifacts(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if lists != 3 {
@@ -376,7 +357,7 @@ func TestArtifactCleanupUsesOneCompleteList(t *testing.T) {
 	if _, err := os.Stat(s.artifacts.path(stale.UID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("deleted Session record retained: %v", err)
 	}
-	if record, err := s.artifacts.load("uid-a", ""); err != nil || record.Version != version {
+	if record, err := s.artifacts.load("uid-a", ""); err != nil || record.Grant == "" {
 		t.Fatalf("live Session record missing: %v", err)
 	}
 }
@@ -389,7 +370,7 @@ func TestArtifactCleanupContinuesAfterCorruptRecord(t *testing.T) {
 	if err := s.artifacts.save(artifactRecord{artifactOwner: artifactOwner{Namespace: "team-a", Name: "deleted", UID: "stale"}, Version: rand.Text(), Grant: rand.Text(), Pages: map[string]artifactPage{}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.cleanArtifacts(t.Context()); err == nil || !strings.Contains(err.Error(), "session-bad.tar") {
+	if err := s.syncArtifacts(t.Context()); err == nil || !strings.Contains(err.Error(), "session-bad.tar") {
 		t.Fatalf("expected a diagnostic naming the corrupt record, got %v", err)
 	}
 	if _, err := os.Stat(s.artifacts.path("stale")); !errors.Is(err, os.ErrNotExist) {
@@ -423,10 +404,6 @@ func TestArtifactLinks(t *testing.T) {
 
 func TestArtifactLifecycle(t *testing.T) {
 	s := artifactTestServer(t)
-	version := enableArtifacts(t, s)
-	if retryVersion := enableArtifacts(t, s); retryVersion != version {
-		t.Fatal("enable retry changed the publishing version")
-	}
 	const first = `<script>document.cookie</script>`
 	const second = `</iframe><script>parent.document</script>`
 	if err := sendArtifact(t, s, first, nil); err != nil {
@@ -434,7 +411,7 @@ func TestArtifactLifecycle(t *testing.T) {
 	}
 	id := artifactID(t, s, "default")
 	viewerPath := "/artifacts/" + id + "/"
-	if id == artifactSession(t, s).Annotations[sessionartifact.GrantAnnotation] || id == version {
+	if id == artifactSession(t, s).Annotations[sessionartifact.GrantAnnotation] {
 		t.Fatal("publishing state exposed in viewer URL")
 	}
 	checkPage := func(page string) {
@@ -467,8 +444,9 @@ func TestArtifactLifecycle(t *testing.T) {
 	}
 	s.artifacts = store
 	checkPage(second)
-	if enableArtifacts(t, s) != version || artifactID(t, s, "default") != id {
-		t.Fatal("enable after restart changed the ID")
+	syncArtifacts(t, s)
+	if artifactID(t, s, "default") != id {
+		t.Fatal("restart changed the ID")
 	}
 	checkPage(second)
 	if err := sendArtifact(t, s, "bad", func(snap *sessionartifact.Snapshot) { snap.SessionUID = "other" }); err == nil {
@@ -520,13 +498,13 @@ func TestArtifactLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	artifactResponse(t, s, "GET", viewerPath, 404)
-	artifactResponse(t, s, "PUT", settingsPath, 404)
-	next := artifactSettings(t, s, "PUT", "/api/sessions/team-a/chat/artifacts/uid-b")
-	if next.Version == version || len(next.Artifacts) != 0 {
+	artifactResponse(t, s, "GET", settingsPath, 404)
+	next := artifactSettings(t, s, "GET", "/api/sessions/team-a/chat/artifacts/uid-b")
+	if len(next.Artifacts) != 0 {
 		t.Fatal("replacement inherited artifacts of deleted Session")
 	}
 	artifactResponse(t, s, "GET", viewerPath, 404)
-	if err := s.cleanArtifacts(t.Context()); err != nil {
+	if err := s.syncArtifacts(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(s.artifacts.path(session.UID)); !errors.Is(err, os.ErrNotExist) {
@@ -550,7 +528,6 @@ func TestArtifactPublisherIsolation(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := artifactTestServer(t)
-			enableArtifacts(t, s)
 			if err := sendArtifact(t, s, "test", test.change); err == nil {
 				t.Fatal("invalid snapshot accepted")
 			}
@@ -560,31 +537,6 @@ func TestArtifactPublisherIsolation(t *testing.T) {
 		})
 	}
 	s := artifactTestServer(t)
-	version := enableArtifacts(t, s)
-	if err := sendArtifact(t, s, "page", nil); err != nil {
-		t.Fatal(err)
-	}
-	viewerPath := "/artifacts/" + artifactID(t, s, "default") + "/"
-	if err := sendArtifact(t, s, "late", func(*sessionartifact.Snapshot) {
-		revokeArtifacts(t, s, version, 200)
-		artifactResponse(t, s, "GET", viewerPath, 404)
-		if next := enableArtifacts(t, s); next == version {
-			t.Fatal("re-enabled artifact reused the revoked ID")
-		}
-	}); err == nil {
-		t.Fatal("revoked upload restored")
-	}
-	artifactResponse(t, s, "GET", viewerPath, 404)
-	if len(artifactSettings(t, s, "GET", settingsPath).Artifacts) != 0 {
-		t.Fatal("stale publication reached new grant")
-	}
-	if err := sendArtifact(t, s, "different page", nil); err != nil {
-		t.Fatal(err)
-	}
-	newPath := "/artifacts/" + artifactID(t, s, "default") + "/"
-	revokeArtifacts(t, s, version, http.StatusPreconditionFailed)
-	artifactResponse(t, s, "GET", viewerPath, 404)
-	artifactResponse(t, s, "GET", newPath, 200)
 	var sts appsv1.StatefulSet
 	if err := s.client.Get(t.Context(), client.ObjectKey{Namespace: "team-a", Name: "chat"}, &sts); err != nil {
 		t.Fatal(err)
@@ -648,9 +600,11 @@ func TestArtifactStaticToken(t *testing.T) {
 	if w := serve(bearer("GET", "/api/config"), 200); !strings.Contains(w.Body.String(), `"artifactNamespace":"team-a"`) {
 		t.Fatal("artifact controls unavailable")
 	}
-	serve(bearer("PUT", "/api/sessions/team-b/chat/artifacts/uid-a"), 404)
-	serve(bearer("PUT", settingsPath+"-stale"), 404)
-	serve(bearer("PUT", settingsPath), 200)
+	syncArtifacts(t, s)
+	serve(bearer("GET", "/api/sessions/team-b/chat/artifacts/uid-a"), 404)
+	serve(bearer("GET", settingsPath+"-stale"), 404)
+	serve(bearer("PUT", settingsPath), 404)
+	serve(bearer("DELETE", settingsPath), 404)
 	const page = "private content"
 	if err := s.publishArtifact(t.Context(), queueArtifact(t, s, "design", page, nil)); err != nil {
 		t.Fatal(err)
@@ -660,8 +614,8 @@ func TestArtifactStaticToken(t *testing.T) {
 		artifactCatalog
 		CanManage bool `json:"canManage"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &settings); err != nil || !settings.CanManage || !sessionartifact.ValidID(settings.Version) {
-		t.Fatal("failed to enable publishing")
+	if err := json.Unmarshal(w.Body.Bytes(), &settings); err != nil || !settings.CanManage {
+		t.Fatal("missing manager controls")
 	}
 	if len(settings.Artifacts) != 1 || settings.Artifacts[0].Name != "design" {
 		t.Fatal("missing published page")
@@ -711,14 +665,24 @@ func TestArtifactStaticToken(t *testing.T) {
 		t.Fatal("missing sandboxed page")
 	}
 	serve(browser("GET", settingsPath), 200)
-	serve(browser("DELETE", settingsPath), 412)
-	revoke := browser("DELETE", settingsPath)
-	revoke.Header.Set("If-Match", `"`+settings.Version+`"`)
-	serve(revoke, 200)
-	serve(bearer("GET", path), 404)
-	if artifactSession(t, s).Annotations[sessionartifact.GrantAnnotation] != "" {
-		t.Fatal("publishing grant survived revocation")
+	share := settingsPath + "/" + id + "/share"
+	for _, token := range []string{"", "send-only"} {
+		r := httptest.NewRequest("PUT", share, nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("If-Match", `"`+settings.Artifacts[0].Revision+`"`)
+		serve(r, 401)
 	}
+	create := browser("PUT", share)
+	create.Header.Set("If-Match", `"`+settings.Artifacts[0].Revision+`"`)
+	if err := json.Unmarshal(serve(create, 200).Body.Bytes(), &settings); err != nil || settings.Artifacts[0].ShareID == "" {
+		t.Fatal("signed-in manager could not share")
+	}
+	sharedPath := "/shared-artifacts/" + settings.Artifacts[0].ShareID + "/"
+	serve(httptest.NewRequest("GET", sharedPath, nil), 200)
+	serve(httptest.NewRequest("GET", path, nil), 302)
+	serve(browser("DELETE", settingsPath+"/"+id), 200)
+	serve(bearer("GET", path), 404)
+	serve(httptest.NewRequest("GET", sharedPath, nil), 404)
 }
 
 func TestArtifactStaticTokenErrors(t *testing.T) {
@@ -734,7 +698,7 @@ func TestArtifactStaticTokenErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest("PUT", settingsPath, nil)
+	r := httptest.NewRequest("DELETE", settingsPath+"/page", nil)
 	r.Header.Set("Authorization", "Bearer "+config.Token)
 	s.ServeHTTP(w, r)
 	if w.Code != 500 || !strings.Contains(w.Body.String(), "artifact storage unavailable") {
@@ -749,7 +713,7 @@ func TestArtifactStaticTokenErrors(t *testing.T) {
 		},
 	})
 	s.RunArtifacts(ctx)
-	for _, message := range []string{"Reading artifact record failed", "Artifact storage failed", "Artifact cleanup failed", "Listing artifact requests failed"} {
+	for _, message := range []string{"Reading artifact record failed", "Artifact storage failed", "Synchronizing artifacts failed", "Listing artifact requests failed"} {
 		if !strings.Contains(logs.String(), message) {
 			t.Errorf("missing log %q", message)
 		}
@@ -761,7 +725,6 @@ func TestArtifactStaticTokenErrors(t *testing.T) {
 
 func TestArtifactReaderAuthorization(t *testing.T) {
 	s := artifactTestServer(t)
-	version := enableArtifacts(t, s)
 	if err := sendArtifact(t, s, "protected", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -786,8 +749,9 @@ func TestArtifactReaderAuthorization(t *testing.T) {
 		if w := artifactResponse(t, s, "GET", settingsPath, 200); !strings.Contains(w.Body.String(), `"canManage":false`) {
 			t.Fatal("reader without patch permission can manage publishing")
 		}
-		artifactResponse(t, s, "PUT", settingsPath, 403)
-		revokeArtifacts(t, s, version, 403)
+		artifactResponse(t, s, "DELETE", settingsPath+"/page", 403)
+		artifactResponse(t, s, "PUT", settingsPath+"/page/share", 403)
+		artifactResponse(t, s, "DELETE", settingsPath+"/page/share", 403)
 		allowed = false
 		artifactResponse(t, s, method, viewerPath, 403)
 		artifactResponse(t, s, "GET", settingsPath, 403)
@@ -805,7 +769,6 @@ func TestArtifactReaderAuthorization(t *testing.T) {
 
 func TestArtifactIDResolvesOnlyItsOwner(t *testing.T) {
 	s := artifactTestServer(t)
-	version := enableArtifacts(t, s)
 	if err := sendArtifact(t, s, "protected", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -816,8 +779,8 @@ func TestArtifactIDResolvesOnlyItsOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	const siblingSettings = "/api/sessions/team-a/other/artifacts/uid-b"
-	otherVersion := artifactSettings(t, s, "PUT", siblingSettings).Version
-	revokeArtifacts(t, s, otherVersion, http.StatusPreconditionFailed)
+	syncArtifacts(t, s)
+	artifactResponse(t, s, "PUT", siblingSettings+"/"+id+"/share", 404)
 	artifactResponse(t, s, "DELETE", siblingSettings+"/"+id, 404)
 	artifactResponse(t, s, "GET", "/artifacts/"+id+"/", 200)
 	s.proxyAuth.Reviewer = reviewFunc(func(_ context.Context, r *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
@@ -827,14 +790,12 @@ func TestArtifactIDResolvesOnlyItsOwner(t *testing.T) {
 	})
 	artifactResponse(t, s, "GET", siblingSettings, 200)
 	artifactResponse(t, s, "GET", "/artifacts/"+id+"/", 403)
-	artifactResponse(t, s, "PUT", settingsPath, 403)
+	artifactResponse(t, s, "PUT", settingsPath+"/"+id+"/share", 403)
 	artifactResponse(t, s, "DELETE", settingsPath+"/"+id, 403)
-	revokeArtifacts(t, s, version, 403)
 }
 
-func TestArtifactRevokedDuringAuthorization(t *testing.T) {
+func TestArtifactRemovedDuringAuthorization(t *testing.T) {
 	s := artifactTestServer(t)
-	version := enableArtifacts(t, s)
 	if err := sendArtifact(t, s, "first", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -842,8 +803,7 @@ func TestArtifactRevokedDuringAuthorization(t *testing.T) {
 	var nextID string
 	s.proxyAuth.Reviewer = reviewFunc(func(ctx context.Context, r *authorizationv1.SubjectAccessReview, opts metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
 		s.proxyAuth.Reviewer = reviewFunc(allowReview)
-		revokeArtifacts(t, s, version, 200)
-		enableArtifacts(t, s)
+		artifactResponse(t, s, "DELETE", settingsPath+"/"+id, 200)
 		if err := sendArtifact(t, s, "replacement", nil); err != nil {
 			t.Fatal(err)
 		}
@@ -872,7 +832,6 @@ func checkArtifactPage(t *testing.T, s *Server, id, html string) {
 
 func TestArtifactNamedPages(t *testing.T) {
 	s := artifactTestServer(t)
-	version := enableArtifacts(t, s)
 	design := publishPage(t, s, "design", "same input")
 	status := publishPage(t, s, "status", "same input")
 	if design == status || publishPage(t, s, "design", "revision") != design {
@@ -884,7 +843,8 @@ func TestArtifactNamedPages(t *testing.T) {
 	}
 	s.artifacts = store
 	catalog := artifactSettings(t, s, "GET", settingsPath)
-	if catalog.Version != version || !reflect.DeepEqual(catalog.Artifacts, []artifactLink{{"design", design}, {"status", status}}) {
+	if len(catalog.Artifacts) != 2 || catalog.Artifacts[0].ID != design || catalog.Artifacts[0].Name != "design" ||
+		catalog.Artifacts[1].ID != status || catalog.Artifacts[1].Name != "status" {
 		t.Fatalf("unexpected catalog after restart: %+v", catalog)
 	}
 	checkArtifactPage(t, s, design, "revision")
@@ -911,18 +871,10 @@ func TestArtifactNamedPages(t *testing.T) {
 	artifactResponse(t, s, "GET", "/artifacts/"+design+"/", 404)
 	checkArtifactPage(t, s, fresh, "fresh")
 	checkArtifactPage(t, s, status, "same input")
-	revokeArtifacts(t, s, version, 200)
-	for _, id := range []string{design, status, fresh} {
-		artifactResponse(t, s, "GET", "/artifacts/"+id+"/", 404)
-	}
-	if got := artifactSettings(t, s, "GET", settingsPath); got.Version != "" || len(got.Artifacts) != 0 {
-		t.Fatal("revocation retained publishing state")
-	}
 }
 
 func TestArtifactCapacityAndDeletion(t *testing.T) {
 	s := artifactTestServer(t)
-	enableArtifacts(t, s)
 	ids := make(map[string]string)
 	for _, key := range []string{"default", "design", "status", "a", "b", "c", "d", "e"} {
 		ids[key] = publishPage(t, s, key, key)
@@ -950,7 +902,7 @@ func TestArtifactCapacityAndDeletion(t *testing.T) {
 	for _, id := range ids {
 		artifactResponse(t, s, "GET", "/artifacts/"+id+"/", 404)
 	}
-	if err := s.cleanArtifacts(t.Context()); err != nil {
+	if err := s.syncArtifacts(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range ids {
@@ -962,7 +914,6 @@ func TestArtifactCapacityAndDeletion(t *testing.T) {
 
 func TestArtifactRemovalStorageFailure(t *testing.T) {
 	s := artifactTestServer(t)
-	enableArtifacts(t, s)
 	design := publishPage(t, s, "design", "before")
 	status := publishPage(t, s, "status", "unrelated")
 	dir := s.artifacts.Directory
@@ -982,4 +933,328 @@ func TestArtifactRemovalStorageFailure(t *testing.T) {
 	if publishPage(t, s, "status", "updated") != status {
 		t.Fatal("storage failure disrupted sibling publication")
 	}
+}
+
+func TestArtifactStoredPagesWithoutRevisions(t *testing.T) {
+	s := artifactTestServer(t)
+	session := artifactSession(t, s)
+	id := rand.Text()
+	record := artifactRecord{
+		artifactOwner: artifactOwner{Namespace: session.Namespace, Name: session.Name, UID: session.UID},
+		Version:       rand.Text(), Grant: session.Annotations[sessionartifact.GrantAnnotation],
+		Pages: map[string]artifactPage{"design": {ID: id, HTML: []byte("private")}},
+	}
+	if err := s.artifacts.save(record); err != nil {
+		t.Fatal(err)
+	}
+	pending := queueArtifact(t, s, "design", "in flight", nil)
+	store, err := newArtifactStore(s.artifacts.ArtifactConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.artifacts = store
+	syncArtifacts(t, s)
+	checkArtifactPage(t, s, id, "private")
+	page := artifactSettings(t, s, "GET", settingsPath).Artifacts[0]
+	if page.ShareID != "" || !sessionartifact.ValidID(page.Revision) {
+		t.Fatal("stored page must remain private with a usable revision")
+	}
+	if err := s.publishArtifact(t.Context(), pending); err != nil {
+		t.Fatal(err)
+	}
+	checkArtifactPage(t, s, id, "in flight")
+	changeSharing(t, s, "PUT", page, 412)
+}
+
+func TestArtifactAutomaticPublishing(t *testing.T) {
+	s := artifactTestServer(t)
+	session := artifactSession(t, s)
+	grant := session.Annotations[sessionartifact.GrantAnnotation]
+	if !sessionartifact.ValidID(grant) {
+		t.Fatal("ready Session did not receive a publication fence")
+	}
+	idle := terminalTestSession()
+	idle.Name, idle.UID = "idle", "idle"
+	idle.Status.Phase = kelos.SessionPhaseSuspended
+	other := terminalTestSession()
+	other.Namespace, other.UID = "team-b", "other"
+	for _, obj := range []*kelos.Session{idle, other} {
+		if err := s.client.Create(t.Context(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	patches := 0
+	s.client = interceptor.NewClient(s.client.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if key.Name == idle.Name && patches == 0 {
+				t.Fatal("preparing a Session issued an extra read")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			patches++
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+	syncArtifacts(t, s)
+	syncArtifacts(t, s)
+	if patches != 1 {
+		t.Fatalf("got %d patches, want only the newly discovered Session", patches)
+	}
+	for _, obj := range []*kelos.Session{idle, other} {
+		if err := s.client.Get(t.Context(), client.ObjectKeyFromObject(obj), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if idle.Annotations[sessionartifact.GrantAnnotation] == "" || other.Annotations[sessionartifact.GrantAnnotation] != "" {
+		t.Fatal("publishing not scoped to the configured namespace")
+	}
+	id := publishPage(t, s, "design", "first")
+	artifactResponse(t, s, "DELETE", settingsPath+"/"+id, 200)
+	live := artifactSession(t, s)
+	rotated := live.Annotations[sessionartifact.GrantAnnotation]
+	live.Annotations[sessionartifact.GrantAnnotation] = grant
+	if err := s.client.Update(t.Context(), live); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendArtifact(t, s, "stale", func(*sessionartifact.Snapshot) { t.Fatal("executed stale request") }); err == nil {
+		t.Fatal("restoring the annotation undid a removal")
+	}
+	syncArtifacts(t, s)
+	if artifactSession(t, s).Annotations[sessionartifact.GrantAnnotation] != rotated {
+		t.Fatal("did not recover the publication fence from storage")
+	}
+}
+
+func TestArtifactSetupConflict(t *testing.T) {
+	s := artifactTestServer(t)
+	live := artifactSession(t, s)
+	grant := live.Annotations[sessionartifact.GrantAnnotation]
+	delete(live.Annotations, sessionartifact.GrantAnnotation)
+	if err := s.client.Update(t.Context(), live); err != nil {
+		t.Fatal(err)
+	}
+	pending := live.DeepCopy()
+	live.Labels = map[string]string{"team": "a"}
+	if err := s.client.Update(t.Context(), live); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.syncArtifactGrant(t.Context(), &pending.ObjectMeta); err != nil {
+		t.Fatal(err)
+	}
+	current := artifactSession(t, s)
+	if current.Labels["team"] != "a" || current.Annotations[sessionartifact.GrantAnnotation] != grant {
+		t.Fatal("setup lost concurrent Session changes or failed to restore publication")
+	}
+}
+
+func changeSharing(t *testing.T, s *Server, method string, page artifactLink, status int) artifactLink {
+	t.Helper()
+	r := oidcRequest(method, settingsPath+"/"+page.ID+"/share", "")
+	r.Header.Set("If-Match", `"`+page.Revision+`"`)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != status {
+		t.Fatalf("%s share: got %d, want %d", method, w.Code, status)
+	}
+	if status != 200 {
+		return artifactLink{}
+	}
+	var updated artifactCatalog
+	if err := json.Unmarshal(w.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range updated.Artifacts {
+		if link.ID == page.ID && link.Revision != page.Revision && sessionartifact.ValidID(link.Revision) {
+			if method == "PUT" && !sessionartifact.ValidID(link.ShareID) || method == "DELETE" && link.ShareID != "" {
+				t.Fatal("unexpected link state")
+			}
+			return link
+		}
+	}
+	t.Fatal("page revision missing")
+	return artifactLink{}
+}
+
+func anonymousArtifact(t *testing.T, s *Server, method, path string, status int) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+	if w.Code != status {
+		t.Fatalf("%s %s: got %d, want %d", method, path, w.Code, status)
+	}
+	return w
+}
+
+func TestArtifactShareLifecycle(t *testing.T) {
+	s := artifactTestServer(t)
+	id := publishPage(t, s, "design", "first")
+	sibling := publishPage(t, s, "status", "unrelated")
+	pages := artifactSettings(t, s, "GET", settingsPath).Artifacts
+	private := pages[0]
+	if private.ShareID != "" || private.ID != id {
+		t.Fatal("page should start private")
+	}
+	grant := artifactSession(t, s).Annotations[sessionartifact.GrantAnnotation]
+	artifactResponse(t, s, "PUT", settingsPath+"/"+id+"/share", 412)
+	shared := changeSharing(t, s, "PUT", private, 200)
+	if shared.ShareID == id || shared.ShareID == grant || shared.ShareID == shared.Revision {
+		t.Fatal("shared link reused a private identifier")
+	}
+	path := "/shared-artifacts/" + shared.ShareID + "/"
+	other := changeSharing(t, s, "PUT", pages[1], 200)
+	otherPath := "/shared-artifacts/" + other.ShareID + "/"
+	for _, method := range []string{"GET", "HEAD"} {
+		w := anonymousArtifact(t, s, method, path, 200)
+		for h, want := range map[string]string{"Referrer-Policy": "no-referrer", "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow, noarchive"} {
+			if w.Header().Get(h) != want {
+				t.Fatalf("missing %s", h)
+			}
+		}
+		if method == "HEAD" && w.Body.Len() != 0 {
+			t.Fatal("HEAD returned a body")
+		}
+		signedIn := artifactResponse(t, s, method, "/artifacts/"+id+"/", 200)
+		if w.Body.String() != signedIn.Body.String() || w.Header().Get("Content-Security-Policy") != signedIn.Header().Get("Content-Security-Policy") {
+			t.Fatal("shared link did not return exactly the sandboxed viewer")
+		}
+	}
+	meta, _ := json.Marshal(artifactSession(t, s))
+	if strings.Contains(string(meta), shared.ShareID) {
+		t.Fatal("shared link exposed to Session")
+	}
+	for _, invalid := range []string{id, sibling, grant, rand.Text()} {
+		anonymousArtifact(t, s, "GET", "/shared-artifacts/"+invalid+"/", 404)
+	}
+	for _, protected := range []string{settingsPath, "/artifacts/" + id + "/", "/shared-artifacts/", path + "extra", "/api/config"} {
+		anonymousArtifact(t, s, "GET", protected, 401)
+	}
+	anonymousArtifact(t, s, "POST", path, 401)
+	anonymousArtifact(t, s, "DELETE", settingsPath+"/"+id+"/share", 401)
+	artifactResponse(t, s, "GET", "/artifacts/"+shared.ShareID+"/", 404)
+
+	store, err := newArtifactStore(s.artifacts.ArtifactConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.artifacts = store
+	anonymousArtifact(t, s, "GET", path, 200)
+	stopped := changeSharing(t, s, "DELETE", shared, 200)
+	anonymousArtifact(t, s, "GET", path, 404)
+	checkArtifactPage(t, s, id, "first")
+	changeSharing(t, s, "PUT", private, 412)
+	reshared := changeSharing(t, s, "PUT", stopped, 200)
+	changeSharing(t, s, "DELETE", shared, 412)
+	resharedPath := "/shared-artifacts/" + reshared.ShareID + "/"
+	anonymousArtifact(t, s, "GET", path, 404)
+	publishPage(t, s, "design", "first")
+	anonymousArtifact(t, s, "GET", resharedPath, 200)
+	if publishPage(t, s, "design", "second") != id {
+		t.Fatal("content update replaced private ID")
+	}
+	anonymousArtifact(t, s, "GET", resharedPath, 404)
+	changeSharing(t, s, "PUT", reshared, 412)
+	if artifactSession(t, s).Annotations[sessionartifact.GrantAnnotation] != grant {
+		t.Fatal("sharing changed publication permissions")
+	}
+	revision := artifactSettings(t, s, "GET", settingsPath).Artifacts[0]
+	publishPage(t, s, "design", "first")
+	changeSharing(t, s, "PUT", revision, 412)
+	anonymousArtifact(t, s, "GET", path, 404)
+	anonymousArtifact(t, s, "GET", resharedPath, 404)
+	anonymousArtifact(t, s, "GET", otherPath, 200)
+	artifactResponse(t, s, "DELETE", settingsPath+"/"+sibling, 200)
+	publishPage(t, s, "status", "unrelated")
+	anonymousArtifact(t, s, "GET", otherPath, 404)
+}
+
+func TestArtifactShareAuthorization(t *testing.T) {
+	s := artifactTestServer(t)
+	id := publishPage(t, s, "design", "private")
+	page := changeSharing(t, s, "PUT", artifactSettings(t, s, "GET", settingsPath).Artifacts[0], 200)
+	share := settingsPath + "/" + id + "/share"
+	r := oidcRequest("DELETE", share, "")
+	r.Header.Set("Origin", "https://other.example")
+	r.Header.Set("If-Match", `"`+page.Revision+`"`)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatal("cross-origin write accepted")
+	}
+	s.proxyAuth.Reviewer = reviewFunc(func(_ context.Context, r *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
+		r.Status.Allowed = r.Spec.ResourceAttributes.Verb != "patch"
+		return r, nil
+	})
+	reader := artifactResponse(t, s, "GET", settingsPath, 200)
+	if strings.Contains(reader.Body.String(), page.ShareID) || strings.Contains(reader.Body.String(), page.Revision) {
+		t.Fatal("reader received manager-only fields")
+	}
+	changeSharing(t, s, "DELETE", page, 403)
+	changeSharing(t, s, "PUT", page, 403)
+	anonymousArtifact(t, s, "GET", "/shared-artifacts/"+page.ShareID+"/", 200)
+}
+
+func TestArtifactShareSessionLifetime(t *testing.T) {
+	s := artifactTestServer(t)
+	publishPage(t, s, "design", "private")
+	page := changeSharing(t, s, "PUT", artifactSettings(t, s, "GET", settingsPath).Artifacts[0], 200)
+	path := "/shared-artifacts/" + page.ShareID + "/"
+	session := artifactSession(t, s)
+	session.Finalizers = []string{"test.kelos.dev/hold"}
+	if err := s.client.Update(t.Context(), session); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.client.Delete(t.Context(), session); err != nil {
+		t.Fatal(err)
+	}
+	anonymousArtifact(t, s, "GET", path, 404)
+	session = artifactSession(t, s)
+	session.Finalizers = nil
+	if err := s.client.Update(t.Context(), session); err != nil {
+		t.Fatal(err)
+	}
+	anonymousArtifact(t, s, "GET", path, 404)
+	replacement := terminalTestSession()
+	replacement.UID = "uid-b"
+	if err := s.client.Create(t.Context(), replacement); err != nil {
+		t.Fatal(err)
+	}
+	anonymousArtifact(t, s, "GET", path, 404)
+	syncArtifacts(t, s)
+	if _, ok := s.artifacts.shares.Load(page.ShareID); ok {
+		t.Fatal("deleted Session still indexed")
+	}
+}
+
+func TestArtifactShareUnavailable(t *testing.T) {
+	s := artifactTestServer(t)
+	publishPage(t, s, "design", "private")
+	page := changeSharing(t, s, "PUT", artifactSettings(t, s, "GET", settingsPath).Artifacts[0], 200)
+	path := "/shared-artifacts/" + page.ShareID + "/"
+	var logs strings.Builder
+	s.artifacts.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	checkUnavailable := func(diagnostic string) {
+		t.Helper()
+		w := anonymousArtifact(t, s, "GET", path, 503)
+		if w.Body.String() != "Page temporarily unavailable\n" || w.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatal("unexpected anonymous error response")
+		}
+		if !strings.Contains(logs.String(), diagnostic) || !strings.Contains(logs.String(), `"session":"chat"`) ||
+			!strings.Contains(logs.String(), `"namespace":"team-a"`) || strings.Contains(logs.String(), page.ShareID) {
+			t.Fatal("operator diagnostic missing or leaked share ID")
+		}
+		logs.Reset()
+	}
+	base := s.client
+	s.client = interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return apierrors.NewServiceUnavailable("API offline")
+		},
+	})
+	checkUnavailable("API offline")
+	s.client = base
+	if err := os.WriteFile(s.artifacts.path("uid-a"), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkUnavailable("invalid artifact record")
 }

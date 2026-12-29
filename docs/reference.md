@@ -1640,32 +1640,26 @@ the finalizer manually can leave a usable mailbox and block name reuse.
 
 ### Private Session artifacts
 
-A Session can publish up to **eight private, self-contained HTML pages** on
-its Console. This feature is
-[off by default](../internal/manifests/charts/kelos/README.md#private-session-artifacts)
-and uses the Console's existing sign-in. Each page has its own
-`/artifacts/{id}/` link. Sharing a link grants no access. Every load checks
-the owning Session's UID and the viewer's chat access.
+[Configure artifacts](../internal/manifests/charts/kelos/README.md#private-session-artifacts)
+once to allow every Session in the selected namespace to publish up to
+**eight self-contained HTML pages**. Publishing is off by default. When
+enabled, processes in each Session can create or replace that Session's
+pages. Each page starts private. Its `/artifacts/{id}/` link always requires
+Console sign-in and chat access to the owning Session.
 
 With a **shared Console token**, everyone who signs in has the same
-permissions. All token holders can view and remove pages and enable or
-revoke publishing for any Session in the configured artifact namespace.
-Enter the token on the Console sign-in page and keep it out of links.
-With **GitHub or OIDC**, Console checks each user's permissions for the
-owning Session.
+permissions. All token holders can view, share and remove pages across
+the configured namespace. Keep the token out of links. With **GitHub or
+OIDC**, sharing, stopping sharing and removing pages require permission
+to patch the owning Session in addition to chat access.
 
-Choose **Artifacts** in the chat header to see published pages by name.
+Choose **Artifacts** in the chat header or the Session's **…** menu.
 The badge shows the number of pages when there are any. In **Graph**,
 select a Session and choose **Artifacts** to see the same list without
 opening chat or resuming the Session. Choose **Refresh** to check for
-new pages. Anyone with chat access can **Open** a page or **Copy link**.
-Enabling or revoking publishing and removing pages also require permission
-to patch the Session.
+new pages. Anyone with chat access can **Open** a page or **Copy private link**.
 
-1. Open the Session's **…** menu, choose **Artifacts** and select
-   **Enable publishing**. Enable it only for a trusted workload. This
-   allows processes in that Session to publish and replace pages.
-2. Ask the agent to publish a specific file, or run these commands in the
+1. Ask the agent to publish a specific file, or run these commands in the
    Session terminal after preparing the files.
 
    ```sh
@@ -1680,7 +1674,7 @@ to patch the Session.
    opaque origin. Separate asset files, external scripts, network fetches,
    forms, popups and service workers are unsupported. Keep credentials and
    personal information out of published pages.
-3. The command prints the page's Console path. Publishing the same name
+2. The command prints the page's private Console path. Publishing the same name
    atomically replaces just that page and preserves its ID. A different
    name creates a separate page even for the same file. At the eight-page
    limit, updates still work. Remove a page before adding another name.
@@ -1690,14 +1684,28 @@ the outcome unknown. Check the list and reload the page before retrying.
 Links survive suspension, workspace reset and Pod replacement. Viewing a
 page does not start the Pod.
 
-**Remove** permanently retires one link and leaves the other pages available.
-Pending publishes from before removal are invalidated. Start a fresh command
-to publish again. Reusing the removed name creates a new random ID.
-**Revoke publishing** disables publishing and retires all links. Deleting the
-Session also invalidates every link, even if a new Session takes its name.
-Revocation cannot recall content already delivered.
+**Remove** retires a page and both of its links. It leaves the other pages
+available and invalidates pending publishes from before removal. A fresh
+command can publish the same name again with a new private ID. Deleting
+the Session invalidates all links, even if a new Session takes its name.
 See [Console authentication and authorization](#console-authentication-and-authorization)
 for the effect of RBAC and identity provider changes on existing logins.
+
+#### Share one revision with anyone who has the link
+
+Open the page and review its contents. In **Artifacts**, choose **Share…**
+next to that page, confirm **Anyone with the link**, then choose **Copy
+shared link**. Anyone who receives or forwards that separate URL can view
+this version without signing in. They need network access to the Console.
+The link opens only that sandboxed page. The Session runtime receives only
+the private link.
+
+**Stop sharing** invalidates the shared URL and leaves the private page
+available. Sharing again creates a fresh URL. Publishing different content
+under the same name also stops sharing, even if you later restore the
+original content. Publishing identical bytes keeps the shared link active.
+If a page or its sharing state changes while the dialog is open, refresh
+and review it again. Stopping access cannot recall copies already delivered.
 
 #### Links in a Session artifact
 
@@ -1784,8 +1792,8 @@ namespace. Named reads and actions are checked against the exact resource name.
 | Resume a Session | `get sessions` and `create sessions/resume` |
 | Send a message | `create sessions/messages` |
 | Chat, terminal connection, or workspace image preview | `get sessions` and `create sessions/connect` |
-| Open a Session artifact or read its settings | `get sessions` and `create sessions/connect` |
-| Enable or revoke artifact publishing, or remove a page | `get sessions`, `create sessions/connect` and `patch sessions` |
+| Open a private Session artifact link or read its settings | `get sessions` and `create sessions/connect` |
+| Share a page, stop sharing or remove a page | `get sessions`, `create sessions/connect` and `patch sessions` |
 | Upload an attachment | `get sessions` and `create sessions/attachments` |
 | Download an attachment | `get sessions` and `get sessions/attachments` |
 

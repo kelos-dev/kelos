@@ -141,6 +141,7 @@ func testConsoleProxy(t *testing.T, mode, githubTeam string) {
 	t.Cleanup(edge.Close)
 	server, err := consoleserver.New(consoleserver.Config{
 		AuthMode:  mode,
+		Artifacts: &consoleserver.ArtifactConfig{Namespace: "team-a", Directory: t.TempDir(), Logger: slog.New(slog.DiscardHandler)},
 		ProxyAuth: &consoleserver.ProxyAuthConfig{ExternalURL: edge.URL, UsernamePrefix: prefix, GroupsPrefix: prefix, Reviewer: clientset.AuthorizationV1().SubjectAccessReviews(), Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))},
 		Client:    kube, Clientset: clientset, RESTConfig: config, HTTPClient: http.DefaultClient, DefaultNamespace: "team-a",
 	})
@@ -280,6 +281,31 @@ func testConsoleProxy(t *testing.T, mode, githubTeam string) {
 			t.Fatalf("probe %s = %d", path, status)
 		}
 	}
+	// Only the exact anonymous viewer should reach Console and get a
+	// generic missing-page response. Other requests still hit the proxy.
+	const shared = "/shared-artifacts/ABCDEFGHIJKLMNOPQRSTUVWXYZ/"
+	anonymous.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	for _, method := range []string{"GET", "HEAD"} {
+		if status, _ := request(anonymous, method, shared, "", false); status != 404 {
+			t.Fatalf("shared viewer %s = %d", method, status)
+		}
+	}
+	headersMu.Lock()
+	before := len(forwarded)
+	headersMu.Unlock()
+	for _, path := range []string{shared + "extra", "/shared-artifacts/short/", "/artifacts/ABCDEFGHIJKLMNOPQRSTUVWXYZ/"} {
+		if status, _ := request(anonymous, "GET", path, "", false); status == 404 || status < 300 {
+			t.Fatalf("unexpected proxy exemption for %s: %d", path, status)
+		}
+	}
+	if status, _ := request(anonymous, "PUT", shared, "", false); status == 404 || status < 300 {
+		t.Fatalf("unexpected proxy exemption for PUT: %d", status)
+	}
+	headersMu.Lock()
+	if len(forwarded) != before {
+		t.Error("proxy forwarded anonymous requests beyond the shared viewer")
+	}
+	headersMu.Unlock()
 	alice, bob := newBrowser(), newBrowser()
 	for _, identity := range []struct {
 		user, group string
@@ -498,6 +524,7 @@ func renderConsoleTestProxy(t *testing.T, mode, issuerURL, externalURL, githubTe
 	}
 	data, err := helmchart.Render(manifests.ChartFS, map[string]interface{}{"crds": map[string]interface{}{"install": false}, "consoleServer": map[string]interface{}{
 		"enabled": true, "auth": map[string]interface{}{"mode": mode, mode: provider},
+		"artifacts": map[string]interface{}{"namespace": "team-a", "claimName": "pages"},
 	}})
 	if err != nil {
 		t.Fatal(err)

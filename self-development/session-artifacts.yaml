@@ -13,9 +13,10 @@ spec:
     the problem without switching providers.
 
     Use Kelos for new self-contained HTML pages unless the user specifies
-    another provider. Kelos requires operator setup for this namespace and
-    a signed-in user to enable publishing for this Session in Console.
-    Never enable publishing yourself. The grant alone is not authorization.
+    another provider. Kelos requires operator setup for this namespace.
+    Publishing is private. Only a signed-in manager can share a page in
+    Console. Never create or distribute a shared link. Changing a page's
+    content invalidates its shared link.
 
     Publish one self-contained UTF-8 HTML file (up to 1 MiB) per page.
     For example, to publish a page named `design`, run

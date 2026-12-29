@@ -26,7 +26,7 @@ func testArtifactChart(t *testing.T, console map[string]any) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "kelos-console-artifacts") || strings.Contains(string(data), "--artifact-") {
+	if strings.Contains(string(data), "kelos-console-artifacts") || strings.Contains(string(data), "--artifact-") || strings.Contains(string(data), "/shared-artifacts/") {
 		t.Fatal("artifacts enabled by default")
 	}
 	artifacts := map[string]any{"namespace": "team-a", "claimName": "console-pages"}
@@ -39,6 +39,18 @@ func testArtifactChart(t *testing.T, console map[string]any) {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("missing %s", want)
 		}
+	}
+	if console["auth"] != nil {
+		for _, method := range []string{"GET", "HEAD"} {
+			if !strings.Contains(string(data), "--skip-auth-route="+method+"=^/shared-artifacts/[A-Z2-7]{26}/$") {
+				t.Errorf("missing exact %s shared viewer exception", method)
+			}
+		}
+		if strings.Count(string(data), "--skip-auth-route=") != 3 {
+			t.Fatal("expected only probes and the two shared viewer rules")
+		}
+	} else if strings.Contains(string(data), "--skip-auth-route=") {
+		t.Fatal("unexpected proxy exception in static token mode")
 	}
 	console["replicas"] = 2
 	if _, err := Render(manifests.ChartFS, values); err == nil {

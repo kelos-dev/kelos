@@ -17,6 +17,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -35,13 +36,13 @@ import (
 func (s *Server) RunArtifacts(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	var nextCleanup time.Time
+	var nextSync time.Time
 	for {
-		if time.Now().After(nextCleanup) {
-			if err := s.cleanArtifacts(ctx); err != nil {
-				s.artifacts.Logger.ErrorContext(ctx, "Artifact cleanup failed", "error", err)
+		if time.Now().After(nextSync) {
+			if err := s.syncArtifacts(ctx); err != nil {
+				s.artifacts.Logger.ErrorContext(ctx, "Synchronizing artifacts failed", "error", err)
 			}
-			nextCleanup = time.Now().Add(time.Minute)
+			nextSync = time.Now().Add(10 * time.Second)
 		}
 		var pending kelos.SessionList
 		err := s.client.List(ctx, &pending, client.InNamespace(s.artifacts.Namespace), client.HasLabels{sessionartifact.RequestLabel})
@@ -62,12 +63,12 @@ func (s *Server) RunArtifacts(ctx context.Context) {
 	}
 }
 
-func (s *Server) cleanArtifacts(ctx context.Context) error {
+func (s *Server) syncArtifacts(ctx context.Context) error {
 	store := s.artifacts
 	// Snapshot filenames first so Sessions created after the list cannot
 	// have their new records mistaken for deleted ones.
 	entries, err := os.ReadDir(store.Directory)
-	if err != nil || len(entries) == 0 {
+	if err != nil {
 		return err
 	}
 	var sessions metav1.PartialObjectMetadataList
@@ -79,12 +80,20 @@ func (s *Server) cleanArtifacts(ctx context.Context) error {
 		return errors.New("incomplete Session list")
 	}
 	live := sets.New[types.UID]()
+	var failures []error
 	for i := range sessions.Items {
-		if sessions.Items[i].DeletionTimestamp == nil {
-			live.Insert(sessions.Items[i].UID)
+		meta := &sessions.Items[i].ObjectMeta
+		if meta.DeletionTimestamp != nil || meta.UID == "" {
+			continue
+		}
+		live.Insert(meta.UID)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.syncArtifactGrant(ctx, meta); err != nil {
+			failures = append(failures, fmt.Errorf("preparing artifacts for %s: %w", meta.Name, err))
 		}
 	}
-	var failures []error
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -94,6 +103,43 @@ func (s *Server) cleanArtifacts(ctx context.Context) error {
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// The grant is a publication fence shared with the runtime. Keep the
+// authoritative value on the private volume so a Session cannot roll it
+// back by restoring its annotations after a page is removed.
+func (s *Server) syncArtifactGrant(ctx context.Context, meta *metav1.ObjectMeta) error {
+	store := s.artifacts
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	grant := store.catalogs[meta.UID].grant
+	session := &kelos.Session{ObjectMeta: *meta}
+	if grant == "" {
+		record, err := store.read(session, "")
+		if err != nil {
+			return err
+		}
+		if record.Grant != "" {
+			return errors.New("unindexed artifact record")
+		}
+		grant = rand.Text()
+		if err := store.save(artifactRecord{
+			artifactOwner: artifactOwner{Namespace: meta.Namespace, Name: meta.Name, UID: meta.UID},
+			Version:       rand.Text(), Grant: grant, Pages: make(map[string]artifactPage),
+		}); err != nil {
+			return err
+		}
+	}
+	if meta.Annotations[sessionartifact.GrantAnnotation] == grant {
+		return nil
+	}
+	// Use the resource version from the metadata list. Only a conflicting
+	// update requires another read during namespace setup.
+	err := s.patchArtifactGrant(ctx, session, grant)
+	if apierrors.IsConflict(err) {
+		return s.setArtifactGrant(ctx, session, grant)
+	}
+	return err
 }
 
 func (store *artifactStore) cleanArtifact(name string, live sets.Set[types.UID]) error {
@@ -201,7 +247,7 @@ func (s *Server) pullArtifact(ctx context.Context, session *kelos.Session, reque
 		return "", fmt.Errorf("reading artifact grant: %w", err)
 	}
 	if grant != record.Grant {
-		return "", errors.New("publishing is disabled")
+		return "", errors.New("artifact request is no longer current")
 	}
 	if err := s.artifactPod(ctx, session); err != nil {
 		return "", err
@@ -234,7 +280,7 @@ func (s *Server) pullArtifact(ctx context.Context, session *kelos.Session, reque
 		return "", fmt.Errorf("rechecking artifact grant: %w", err)
 	}
 	if grant != record.Grant {
-		return "", errors.New("publishing grant revoked")
+		return "", errors.New("artifact request is no longer current")
 	}
 	if err := s.artifactPod(ctx, session); err != nil {
 		return "", err
@@ -245,9 +291,13 @@ func (s *Server) pullArtifact(ctx context.Context, session *kelos.Session, reque
 			return "", sessionartifact.ErrFull
 		}
 		page.ID = rand.Text()
-		if _, collision := store.owners.Load(page.ID); collision {
+		if store.hasID(page.ID) {
 			return "", errors.New("artifact ID already in use")
 		}
+	}
+	if !bytes.Equal(page.HTML, snapshot.HTML) {
+		page.Revision = rand.Text()
+		page.ShareID = ""
 	}
 	page.HTML = snapshot.HTML
 	record.Pages[snapshot.Name] = page

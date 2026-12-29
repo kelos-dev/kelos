@@ -302,16 +302,19 @@ async function testArtifactDialog() {
   const endpoint = '/api/sessions/team/worker/artifacts/2';
   const session = state.selected;
   const pages = [{name: 'design', id: 'design-id'}, {name: 'status', id: 'status-id'}];
-  let version = '';
+  window.location = {origin: 'https://console.example'};
+  pages[0].revision = 'first';
   let artifacts = [];
   let canManage = true;
   global.api = async (path, {method, headers, signal}) => {
     assert.equal(!!signal, method === 'GET');
     requests.push([path, method, headers]);
-    if (method === 'PUT') version = 'enabled';
-    if (method === 'DELETE' && path === endpoint) version = '';
-    if (method === 'DELETE') artifacts = artifacts.filter(page => version && !path.endsWith('/' + page.id));
-    return {canManage, version, artifacts, limit: 8};
+    if (path.endsWith('/share')) {
+      artifacts[0] = method === 'PUT' ? {...pages[0], shareID: 'shared-id', revision: 'second'} : {...pages[0], shareID: '', revision: 'third'};
+    } else if (method === 'DELETE') {
+      artifacts = artifacts.filter(page => !path.endsWith('/' + page.id));
+    }
+    return {canManage, artifacts, limit: 8};
   };
   syncSessionArtifacts();
   await Promise.resolve();
@@ -319,19 +322,16 @@ async function testArtifactDialog() {
   assert.equal(elements.artifactCount.textContent, '');
   await elements.sessionArtifacts.dispatch('click');
   assert.equal(dialog.open, true);
-  const toggle = requiredElement('#artifact-toggle');
   const list = requiredElement('#artifact-list');
   const reload = requiredElement('#artifact-refresh');
-  assert.equal(toggle.textContent, 'Enable publishing');
-  await toggle.onclick();
-  assert.equal(toggle.textContent, 'Revoke publishing');
+  assert.doesNotMatch(index, /artifact-toggle/);
   assert.equal(requiredElement('#artifact-instructions').hidden, false);
   artifacts = pages;
   await reload.onclick();
   assert.equal(elements.artifactCount.textContent, '2');
   assert.equal(requiredElement('#artifact-limit').textContent, '2 of 8 pages · 1 MiB per page');
   assert.equal(list.children.length, 2);
-  const [details, open, copy, remove] = list.children[0].children;
+  const [details, open, copy, share, remove] = list.children[0].children;
   assert.equal(details.children[0].textContent, 'design');
   assert.equal(open.href, '/artifacts/design-id/');
   let copied;
@@ -340,30 +340,37 @@ async function testArtifactDialog() {
   assert.equal(copied, open.href);
   window.confirm = () => false;
   await remove.onclick();
-  await toggle.onclick();
+  await share.onclick();
   assert.deepEqual(requests.map(([path, method]) => [path, method]), [
-    [endpoint, 'GET'], [endpoint, 'GET'], [endpoint, 'PUT'], [endpoint, 'GET'],
+    [endpoint, 'GET'], [endpoint, 'GET'], [endpoint, 'GET'],
   ]);
+  window.confirm = prompt => {
+    assert.match(prompt, /Anyone with the link.*this version without signing in/);
+    assert.match(prompt, /Changing the content.*invalidate/);
+    return true;
+  };
+  await share.onclick();
+  assert.deepEqual(requests.at(-1), [endpoint + '/design-id/share', 'PUT', {'If-Match': '"first"'}]);
+  const [access, copyShared, stop] = list.children[0].children.at(-1).children;
+  assert.equal(access.textContent, 'Anyone with the link');
+  await copyShared.onclick();
+  assert.equal(copied, 'https://console.example/shared-artifacts/shared-id/');
+  await list.children[0].children[2].onclick();
+  assert.equal(copied, open.href);
+  await stop.onclick();
+  assert.deepEqual(requests.at(-1), [endpoint + '/design-id/share', 'DELETE', {'If-Match': '"second"'}]);
+  assert.equal(list.children[0].children[3].textContent, 'Share…');
   window.confirm = () => true;
-  await remove.onclick();
+  await list.children[0].children.at(-1).onclick();
   assert.deepEqual(requests.at(-1), [endpoint + '/design-id', 'DELETE', {}]);
   assert.equal(list.children.length, 1);
   assert.equal(elements.artifactCount.textContent, '1');
   assert.equal(list.children[0].children[1].href, '/artifacts/status-id/');
-  await toggle.onclick();
-  assert.deepEqual(requests.at(-1), [endpoint, 'DELETE', {'If-Match': '"enabled"'}]);
-  assert.equal(toggle.textContent, 'Enable publishing');
-  assert.equal(list.children.length, 0);
-  assert.equal(elements.artifactCount.textContent, '');
-  assert.equal(requiredElement('#artifact-instructions').hidden, true);
 
   canManage = false;
-  version = 'enabled';
   artifacts = pages;
   openArtifactDialog(session);
   await Promise.resolve();
-  assert.equal(toggle.hidden, true);
-  assert.equal(toggle.onclick, null);
   assert.equal(requiredElement('#artifact-instructions').hidden, true);
   assert.match(requiredElement('#artifact-description').textContent, /View only/);
   assert.equal(list.children[0].children.length, 3);
@@ -371,7 +378,7 @@ async function testArtifactDialog() {
   assert.equal(viewerOpen.attributes.get('aria-label'), 'Open status');
   assert.equal(viewerOpen.href, '/artifacts/status-id/');
   assert.equal(viewerOpen.rel, 'noopener noreferrer');
-  assert.equal(viewerCopy.attributes.get('aria-label'), 'Copy link for status');
+  assert.equal(viewerCopy.attributes.get('aria-label'), 'Copy private link for status');
   await viewerCopy.onclick();
   assert.equal(copied, viewerOpen.href);
   state.selected = null;
@@ -387,7 +394,7 @@ async function testArtifactDiscovery() {
   global.api = (path, {signal, method}) => new Promise((resolve, reject) => {
     requests.push({path, signal, method, resolve, reject});
   });
-  const settings = {version: 'v', canManage: false, artifacts: [{name: 'one', id: 'page'}]};
+  const settings = {canManage: false, artifacts: [{name: 'one', id: 'page'}]};
   const count = elements.artifactCount;
   const list = requiredElement('#artifact-list');
   state.consoleView = 'sessionGraph';
@@ -458,7 +465,7 @@ async function testArtifactTabReturnAndRetry() {
   global.api = async () => {
     reads++;
     if (unavailable) throw new Error('Temporarily unavailable');
-    return {version: 'v', canManage: false, artifacts: [{name: 'design', id: 'page'}]};
+    return {canManage: false, artifacts: [{name: 'design', id: 'page'}]};
   };
   syncSessionArtifacts();
   await elements.sessionArtifacts.dispatch('click');
@@ -487,32 +494,31 @@ async function testArtifactTabReturnAndRetry() {
   syncSessionArtifacts();
 }
 
-async function testReopenDuringArtifactRevocation() {
+async function testReopenDuringArtifactRemoval() {
   const dialog = setupArtifacts();
   const list = requiredElement('#artifact-list');
   let finish;
   const requests = [];
-  const enabled = {version: 'enabled', canManage: true, artifacts: [{name: 'design', id: 'page'}]};
-  const disabled = {version: '', canManage: true, artifacts: []};
+  const published = {canManage: true, artifacts: [{name: 'design', id: 'page'}]};
+  const removed = {canManage: true, artifacts: []};
   global.api = (path, {method, signal}) => {
     if (signal?.aborted) return Promise.reject(signal.reason);
     requests.push(method);
     if (method === 'DELETE') return new Promise(resolve => { finish = resolve; });
-    return Promise.resolve(finish ? disabled : enabled);
+    return Promise.resolve(finish ? removed : published);
   };
   syncSessionArtifacts();
   await elements.sessionArtifacts.dispatch('click');
-  requiredElement('#artifact-toggle').onclick();
+  list.children[0].children.at(-1).onclick();
   assert.equal(elements.artifactCount.textContent, '');
   assert.equal(list.children.length, 0);
   dialog.close();
   dialog.onclose();
   await elements.sessionArtifacts.dispatch('click');
   assert.deepEqual(requests, ['GET', 'GET', 'DELETE']);
-  finish(disabled);
+  finish(removed);
   await new Promise(setImmediate);
   assert.deepEqual(requests, ['GET', 'GET', 'DELETE', 'GET']);
-  assert.equal(requiredElement('#artifact-toggle').textContent, 'Enable publishing');
   assert.equal(list.children.length, 0);
   assert.equal(elements.artifactCount.textContent, '');
   state.sessions = [{...state.selected, uid: 'other'}];
@@ -868,7 +874,7 @@ testEverySessionRowHasActionsMenu()
   .then(testArtifactDialog)
   .then(testArtifactDiscovery)
   .then(testArtifactTabReturnAndRetry)
-  .then(testReopenDuringArtifactRevocation)
+  .then(testReopenDuringArtifactRemoval)
   .then(testSessionNotifications)
   .then(testSessionNotificationErrorsAndStaleResponses)
   .then(() => {

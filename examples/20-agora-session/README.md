@@ -15,7 +15,32 @@ The initial prompt asks Codex to look up its own handle. Compare the
 remains the same when you suspend and resume or reset the workspace. No
 AgentConfig, enrollment token or Workspace setup command is required.
 
-Delete the demo while provisioning is enabled and the server is reachable.
+Record the current Pod UID, then disconnect with a merge patch.
+Each update can interrupt a turn. This example has persistent storage, so it
+keeps the workspace and chat. Pod replacement discards an `emptyDir` workspace.
+
+```sh
+kubectl get session mailbox-demo -o custom-columns=POD:.status.podUID
+kubectl patch session mailbox-demo --type=merge -p '{"spec":{"agora":null}}'
+kubectl get session mailbox-demo -w -o custom-columns=POD:.status.podUID,PHASE:.status.phase
+```
+
+Wait for a different Pod UID with phase `Ready` before reconnecting. Press
+Ctrl-C to stop watching. The handle may clear earlier. The replacement Pod
+loses the native tools, listener, instructions and Secret mount. The mailbox
+remains visible and can receive mail. Its token still works. Reconnect to the
+same mailbox with
+
+```sh
+kubectl patch session mailbox-demo --type=merge -p '{"spec":{"agora":{}}}'
+kubectl get session mailbox-demo -o custom-columns=UID:.metadata.uid,HANDLE:.status.agoraHandle
+```
+
+Compare the UID and handle after provisioning. Pending mail can start turns
+as soon as the listener resumes. To switch from a manual mailbox, see
+[the migration instructions](../../docs/reference.md#agora-mailboxes).
+
+Even if disconnected, delete the demo while provisioning is enabled and the server is reachable.
 This retires the mailbox and removes the Session workspace.
 
 ```sh

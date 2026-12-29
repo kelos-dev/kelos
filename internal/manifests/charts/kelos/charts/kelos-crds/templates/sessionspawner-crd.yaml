@@ -109,9 +109,11 @@ spec:
                     description: |-
                       Agora adds messaging tools and instructions. Incoming mail from other
                       Agora users can start turns in the main conversation while the Pod runs.
-                      Startup requires controller provisioning and deletion waits for retirement.
+                      Enabling requires controller provisioning.
                       Set to an empty object ({}) to enable. Omitted or null disables it.
-                      Immutable on Sessions.
+                      Changing this field on a running Session replaces the Pod, can interrupt
+                      active turns and discards an emptyDir workspace. Disabling retains the
+                      mailbox and credential. Session deletion still waits for retirement.
                     type: object
                   idlePolicy:
                     description: |-

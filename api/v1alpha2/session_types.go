@@ -96,9 +96,11 @@ type SessionSpec struct {
 
 	// Agora adds messaging tools and instructions. Incoming mail from other
 	// Agora users can start turns in the main conversation while the Pod runs.
-	// Startup requires controller provisioning and deletion waits for retirement.
+	// Enabling requires controller provisioning.
 	// Set to an empty object ({}) to enable. Omitted or null disables it.
-	// Immutable on Sessions.
+	// Changing this field on a running Session replaces the Pod, can interrupt
+	// active turns and discards an emptyDir workspace. Disabling retains the
+	// mailbox and credential. Session deletion still waits for retirement.
 	// +optional
 	Agora *SessionAgora `json:"agora,omitempty"`
 
@@ -184,7 +186,7 @@ type SessionStatus struct {
 	// +optional
 	Phase SessionPhase `json:"phase,omitempty"`
 
-	// AgoraHandle identifies the mailbox provisioned for this Session UID.
+	// AgoraHandle identifies this Session UID's mailbox while Agora is enabled.
 	// The runtime can patch status. Verify identity in the Agora directory.
 	// +optional
 	AgoraHandle string `json:"agoraHandle,omitempty"`
@@ -282,7 +284,6 @@ type Session struct {
 
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:XValidation:rule="has(self.worker.credentials)",message="worker.credentials is required"
-	// +kubebuilder:validation:XValidation:rule="has(self.agora) == has(oldSelf.agora)",message="agora is immutable"
 	// +kubebuilder:validation:XValidation:rule="has(self.worker.type) == has(oldSelf.worker.type) && (!has(self.worker.type) || self.worker.type == oldSelf.worker.type)",message="worker.type is immutable"
 	// +kubebuilder:validation:XValidation:rule="(!has(self.worker.effort) ? '' : self.worker.effort) == (!has(oldSelf.worker.effort) ? '' : oldSelf.worker.effort)",message="worker.effort is immutable"
 	// +kubebuilder:validation:XValidation:rule="(!has(self.worker.image) ? '' : self.worker.image) == (!has(oldSelf.worker.image) ? '' : oldSelf.worker.image)",message="worker.image is immutable"

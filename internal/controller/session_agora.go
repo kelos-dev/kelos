@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -172,24 +173,28 @@ func (r *SessionReconciler) ensureAgora(ctx context.Context, s *kelos.Session, c
 	return r.ensureAgoraMailbox(ctx, s)
 }
 
+// Only a native runtime template follows successful provisioning. The Secret
+// and finalizer precede the first PUT, and the runtime can write status.
+func sessionTemplateUsesAgora(sts *appsv1.StatefulSet) bool {
+	containers := sts.Spec.Template.Spec.Containers
+	return len(containers) > 0 && slices.Contains(containers[0].Args, "--agora")
+}
+
+var errAgoraDisabled = errors.New("Agora is disabled on the controller")
+
 type agoraUnavailable struct{ error }
 
-func (r *SessionReconciler) agoraRecheckUnavailable(ctx context.Context, s *kelos.Session, err error) bool {
-	var unavailable *agoraUnavailable
-	if !errors.As(err, &unavailable) {
-		return false
-	}
+func (r *SessionReconciler) reportAgoraRecheckFailure(ctx context.Context, s *kelos.Session, err error) {
 	log.FromContext(ctx).Error(err, "Unable to recheck Agora mailbox", "session", s.Name)
 	if r.Recorder != nil {
 		r.Recorder.Event(s, corev1.EventTypeWarning, "AgoraRecheckFailed", "Unable to recheck mailbox, check Agora availability and provisioning credentials")
 	}
-	return true
 }
 
 func (r *SessionReconciler) ensureAgoraMailbox(ctx context.Context, s *kelos.Session) error {
 	p := r.Agora
 	if p == nil {
-		return invalidSessionConfiguration(errors.New("Agora is disabled on the controller"))
+		return invalidSessionConfiguration(errAgoraDisabled)
 	}
 	if s.UID == "" {
 		return errors.New("Agora requires a Session UID")

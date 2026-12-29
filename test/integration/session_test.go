@@ -919,14 +919,21 @@ spec:
 		Expect(k8sClient.Update(ctx, session)).NotTo(Succeed())
 	})
 
-	It("keeps a dedicated Agora mailbox enabled for the Session lifetime", func() {
+	It("enables, disables and re-enables native Agora on the same Session", func() {
 		session := validSession(namespace, "mailbox", "codex")
-		session.Spec.Agora = &kelos.SessionAgora{}
 		Expect(k8sClient.Create(ctx, session)).To(Succeed())
-		Expect(session.Spec.Agora).NotTo(BeNil())
-		before := session.DeepCopy()
-		session.Spec.Agora = nil
-		Expect(k8sClient.Patch(ctx, session, client.MergeFrom(before))).To(MatchError(ContainSubstring("agora is immutable")))
+		Expect(session.Spec.Agora).To(BeNil())
+		uid := session.UID
+		for _, enabled := range []bool{true, false, true} {
+			before := session.DeepCopy()
+			session.Spec.Agora = nil
+			if enabled {
+				session.Spec.Agora = &kelos.SessionAgora{}
+			}
+			Expect(k8sClient.Patch(ctx, session, client.MergeFrom(before))).To(Succeed())
+			Expect(session.Spec.Agora != nil).To(Equal(enabled))
+			Expect(session.UID).To(Equal(uid))
+		}
 	})
 
 	It("keeps Session configuration immutable", func() {
@@ -934,9 +941,6 @@ spec:
 			name   string
 			mutate func(*kelos.Session)
 		}{
-			{name: "agora", mutate: func(session *kelos.Session) {
-				session.Spec.Agora = &kelos.SessionAgora{}
-			}},
 			{name: "worker-type", mutate: func(session *kelos.Session) {
 				session.Spec.Worker.Type = "opencode"
 			}},

@@ -304,6 +304,8 @@ function testSessionGraphRates({sessionGraphRates}) {
   assert.equal(usd.nodes.get(busy).label, '1.25 USD/hour');
   assert.equal(usd.nodes.get(zero).label, '0 USD/hour');
   assert.equal(usd.nodes.get(tiny).label, '0.00000006 USD/hour');
+  const large = {createdAt, usage: {costUSD: '36000'}};
+  assert.equal(sessionGraphRates([large], now).nodes.get(large).label, '18,000 USD/hour');
   const area = session => usd.nodes.get(session).diameter ** 2;
   assert.ok(Math.abs((area(small) - area(zero)) / (area(busy) - area(zero)) - 0.25) < 1e-8);
   for (const session of invalid) assert.equal(usd.nodes.get(session).label, 'Rate unavailable');
@@ -314,6 +316,14 @@ function testSessionGraphRates({sessionGraphRates}) {
   assert.equal(tokens.nodes.get(busy).label, '75 tokens/hour');
   assert.equal(tokens.nodes.get(zero).label, '0 tokens/hour');
   for (const session of [small, missing]) assert.equal(tokens.nodes.get(session).label, 'Rate unavailable');
+
+  for (const [rate, expected] of [
+    [0.5, '0.5'], [999.5, '1K'], [1234, '1.23K'], [999499, '999K'], [999500, '1M'],
+    [18560000, '18.6M'], [2500000000, '2.5B'], [1000000000000, '1T'],
+  ]) {
+    const session = {createdAt, usage: {inputTokens: rate * 2, outputTokens: 0}};
+    assert.equal(sessionGraphRates([session], now).nodes.get(session).label, `${expected} tokens/hour`);
+  }
 }
 
 async function testSessionGraph() {
@@ -336,7 +346,7 @@ async function testSessionGraph() {
   });
   const failed = session('failed', manager.uid, {lastNotification: {type: 'TurnFailed'}});
   const suspended = session('suspended', manager.uid, {phase: 'Suspended', lastNotification: {type: 'TurnFailed'}});
-  const idle = session('idle', manager.uid);
+  const idle = session('idle', manager.uid, {usage: {inputTokens: 16000000, outputTokens: 2000000}});
   const b = session('b', 'c-id'), valid = session('valid', b.uid);
   const sessions = [manager, worker, child, failed, suspended, idle, session('other'),
     session('unrelated', 'parent', {section: 'Manager', pullRequest: {url: 'https://git.example/tools/demo/pull/12', state: 'Merged'}}),
@@ -437,6 +447,10 @@ async function testSessionGraph() {
   assert.equal(pr.attributes['aria-label'], 'example/demo PR #12 · Open for child');
   pr.handlers.click({detail: 1, preventDefault: assert.fail});
   assert.equal(node(manager).children[0].attributes['aria-pressed'], 'true');
+  const idleButton = node(idle).children[0];
+  assert.equal(idleButton.children.at(-1).textContent, '18M tokens/hour');
+  assert.match(idleButton.attributes['aria-label'], /, 18M tokens\/hour,/);
+  assert.match(idleButton.title, /\n18M tokens\/hour\nTokens 16,000,000 in \/ 2,000,000 out · Cost —/);
   const linkedHeight = +node(child).attributes.height;
   const originalPR = child.pullRequest;
   pr.focus();
@@ -472,6 +486,8 @@ async function testSessionGraph() {
   for (const [target, expected] of [
     [manager, 'Tokens — in / — out · Cost —'], [worker, 'Tokens 0 in / — out · Cost $0.000000123'],
     [child, 'Tokens — in / 0 out · Cost $0'],
+    [idle, 'Codex · Idle · Created 1 hour ago · 18M tokens/hour'],
+    [idle, 'Tokens 16,000,000 in / 2,000,000 out · Cost —'],
     [suspended, 'Codex · Last turn failed · Suspended · Created 1 hour ago · Rate unavailable'],
   ]) {
     inspect(target);

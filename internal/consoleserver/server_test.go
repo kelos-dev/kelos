@@ -1228,6 +1228,8 @@ func TestApplicationConsoleResourcesBehavior(t *testing.T) {
 		t.Skip("Node.js is not installed")
 	}
 	command := exec.Command(node, "testdata/console_resources_test.js")
+	// Korean compact notation uses units other than K/M/B/T by default.
+	command.Env = append(command.Environ(), "LC_ALL=ko_KR.UTF-8")
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("running Console resources tests: %v\n%s", err, output)
 	}

@@ -1037,6 +1037,11 @@ rate since Session creation, including idle time. The graph uses **USD/hour**
 when every visible Session with a positive age has provider-reported cost.
 Otherwise it uses **tokens/hour** for the entire view, adding input and output
 only when both are available. Filtering can change the unit and scale.
+The graph rounds token rates to at most three significant digits and
+abbreviates large rates with K, M, B and T in every browser locale.
+For example, 18,000,000 tokens per hour appears as `18M tokens/hour`.
+The inspector and node tooltip show the exact input and output token counts.
+
 A solid minimum-size circle can represent zero. A dashed circle means the
 rate is unavailable, for example when the server omits usage or the creation
 time is missing or in the future. A dash in the totals means unavailable.

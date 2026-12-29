@@ -496,8 +496,7 @@ Sessions.
 
 Kelos publishing is off by default. An operator must first
 [configure Console artifacts](../internal/manifests/charts/kelos/README.md#private-session-artifacts)
-for the Session namespace. A signed-in user with the required permissions
-must then select **Artifacts → Enable publishing** for that trusted Session.
+for the Session namespace. All Sessions there can then publish privately.
 The agent still needs explicit user authorization for each publication or
 update. Keep secrets and personal data out of pages.
 
@@ -512,9 +511,10 @@ A lookup error stops installation.
 The single Console replica restarts with Recreate, briefly interrupting access.
 
 Dev uses the existing Console URL and shared token. **Everyone signed in
-with that token can view pages and manage publishing for the same Sessions.**
-Keep the token and links private. Deployment grants no Session permission
-to publish.
+with that token can view, share and remove pages for the same Sessions.**
+Keep the token and private links confidential. Only a signed-in manager
+can create a separate **Anyone with the link** URL for one page in Console.
+Updating its content stops sharing.
 
 For a new self-contained HTML page, the agent uses Kelos unless the user
 requests another provider. This example publishes `index.html` as `design`.
@@ -524,7 +524,7 @@ requests another provider. This example publishes `index.html` as `design`.
 ```
 
 Publishing under the same name in the same Session replaces the page and
-preserves its link. The agent shares the exact path printed by the runtime
+preserves its private link. The agent shares the exact path printed by the runtime
 only in the private Session chat. Only signed-in viewers with chat
 access to that Session can open it. See the
 [artifact reference](../docs/reference.md#private-session-artifacts) for

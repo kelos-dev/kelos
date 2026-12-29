@@ -255,6 +255,10 @@ spec:
             - --cookie-refresh=5m
             - --api-route=^/api/
             - --skip-auth-route=GET=^/(healthz|readyz)$
+            {{- if $artifacts.namespace }}
+            - --skip-auth-route=GET=^/shared-artifacts/[A-Z2-7]{26}/$
+            - --skip-auth-route=HEAD=^/shared-artifacts/[A-Z2-7]{26}/$
+            {{- end }}
             - --request-logging=false
             - --auth-logging=false
             {{- if $provider.reverseProxy }}

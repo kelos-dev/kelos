@@ -419,8 +419,12 @@ func (s *Server) routes() http.Handler {
 	if s.artifacts != nil {
 		mux.Handle("GET /artifacts/{id}/{$}", s.requireAuth(http.HandlerFunc(s.viewArtifact)))
 		settings := s.requireAuth(http.HandlerFunc(s.artifactSettings))
-		mux.Handle("/api/sessions/{namespace}/{name}/artifacts/{uid}", settings)
-		mux.Handle("DELETE /api/sessions/{namespace}/{name}/artifacts/{uid}/{id}", settings)
+		mux.HandleFunc("GET /shared-artifacts/{share}/{$}", s.viewSharedArtifact)
+		const artifacts = "/api/sessions/{namespace}/{name}/artifacts/{uid}"
+		mux.Handle("GET "+artifacts, settings)
+		mux.Handle("DELETE "+artifacts+"/{id}", settings)
+		mux.Handle("PUT "+artifacts+"/{id}/share", settings)
+		mux.Handle("DELETE "+artifacts+"/{id}/share", settings)
 	}
 	mux.Handle("/api/", s.requireAuth(http.HandlerFunc(s.api)))
 	mux.Handle("/assets/", s.requireAuth(http.HandlerFunc(s.asset)))

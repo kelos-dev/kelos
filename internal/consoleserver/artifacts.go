@@ -44,7 +44,8 @@ type artifactStore struct {
 	mu       sync.Mutex
 	catalogs map[types.UID]artifactCatalog
 	// Viewer lookups need not wait for unrelated Kubernetes writes.
-	owners sync.Map // artifact ID to artifactOwner
+	owners sync.Map // private ID to artifactOwner
+	shares sync.Map // shared ID to artifactOwner
 }
 
 type artifactOwner struct {
@@ -61,17 +62,21 @@ type artifactRecord struct {
 }
 
 type artifactPage struct {
-	ID   string
-	HTML []byte `json:"-"`
+	ID       string
+	Revision string `json:",omitempty"`
+	ShareID  string `json:",omitempty"`
+	HTML     []byte `json:"-"`
 }
 
 type artifactLink struct {
-	Name string `json:"name"`
-	ID   string `json:"id"`
+	Name     string `json:"name"`
+	ID       string `json:"id"`
+	Revision string `json:"revision,omitempty"`
+	ShareID  string `json:"shareID,omitempty"`
 }
 
 type artifactCatalog struct {
-	Version   string         `json:"version"`
+	grant     string
 	Artifacts []artifactLink `json:"artifacts"`
 }
 
@@ -87,8 +92,11 @@ func (record artifactRecord) nameForID(id string) string {
 // Only link metadata is indexed and returned to Console. The private record
 // remains authoritative for the grant, owner and bytes served by the viewer.
 func (store *artifactStore) index(record artifactRecord) {
-	catalog := artifactCatalog{Version: record.Version, Artifacts: make([]artifactLink, 0, len(record.Pages))}
+	catalog := artifactCatalog{grant: record.Grant, Artifacts: make([]artifactLink, 0, len(record.Pages))}
 	for _, old := range store.catalogs[record.UID].Artifacts {
+		if old.ShareID != "" && record.Pages[old.Name].ShareID != old.ShareID {
+			store.shares.CompareAndDelete(old.ShareID, record.artifactOwner)
+		}
 		if record.Pages[old.Name].ID != old.ID {
 			store.owners.CompareAndDelete(old.ID, record.artifactOwner)
 		}
@@ -96,9 +104,18 @@ func (store *artifactStore) index(record artifactRecord) {
 	for _, name := range slices.Sorted(maps.Keys(record.Pages)) {
 		page := record.Pages[name]
 		store.owners.Store(page.ID, record.artifactOwner)
-		catalog.Artifacts = append(catalog.Artifacts, artifactLink{Name: name, ID: page.ID})
+		if page.ShareID != "" {
+			store.shares.Store(page.ShareID, record.artifactOwner)
+		}
+		catalog.Artifacts = append(catalog.Artifacts, artifactLink{Name: name, ID: page.ID, Revision: page.Revision, ShareID: page.ShareID})
 	}
 	store.catalogs[record.UID] = catalog
+}
+
+func (store *artifactStore) hasID(id string) bool {
+	_, private := store.owners.Load(id)
+	_, shared := store.shares.Load(id)
+	return private || shared
 }
 
 func newArtifactStore(config ArtifactConfig) (*artifactStore, error) {
@@ -135,7 +152,7 @@ func newArtifactStore(config ArtifactConfig) (*artifactStore, error) {
 		}
 		if record.Namespace == store.Namespace {
 			for _, page := range record.Pages {
-				if _, exists := store.owners.Load(page.ID); exists {
+				if store.hasID(page.ID) || store.hasID(page.ShareID) {
 					return nil, errors.New("duplicate artifact ID in private storage")
 				}
 			}
@@ -187,13 +204,26 @@ func (store *artifactStore) load(uid types.UID, pageID string) (artifactRecord, 
 			return artifactRecord{}, errors.New("invalid artifact record")
 		}
 		seen[page.ID] = true
-		if pageID == allArtifactPages || pageID == page.ID {
+		// Pages without a revision use the record version until their first change.
+		if page.Revision == "" {
+			page.Revision = record.Version
+		}
+		if !sessionartifact.ValidID(page.Revision) {
+			return artifactRecord{}, errors.New("invalid artifact revision")
+		}
+		if page.ShareID != "" {
+			if !sessionartifact.ValidID(page.ShareID) || seen[page.ShareID] {
+				return artifactRecord{}, errors.New("invalid shared artifact ID")
+			}
+			seen[page.ShareID] = true
+		}
+		if pageID == allArtifactPages || pageID == page.ID || pageID != "" && pageID == page.ShareID {
 			page.HTML = make([]byte, header.Size)
 			if _, err := io.ReadFull(r, page.HTML); err != nil {
 				return artifactRecord{}, err
 			}
-			record.Pages[name] = page
 		}
+		record.Pages[name] = page
 	}
 	return record, nil
 }
@@ -261,6 +291,7 @@ func (store *artifactStore) remove(owner artifactOwner) error {
 	}
 	for _, page := range store.catalogs[owner.UID].Artifacts {
 		store.owners.CompareAndDelete(page.ID, owner)
+		store.shares.CompareAndDelete(page.ShareID, owner)
 	}
 	delete(store.catalogs, owner.UID)
 	return nil
@@ -296,7 +327,7 @@ func (s *Server) artifactSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	manage := access("patch", "sessions", session.Namespace, session.Name)
 	canManage := true
-	if r.Method == http.MethodGet {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		var err error
 		canManage, err = s.allowed(r, manage)
 		if err != nil {
@@ -309,69 +340,74 @@ func (s *Server) artifactSettings(w http.ResponseWriter, r *http.Request) {
 	store := s.artifacts
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	id := r.PathValue("id")
-	revoke := r.Method == http.MethodDelete && id == ""
-	catalog := store.catalogs[session.UID]
-	if revoke {
-		// A stale dialog must not revoke a later grant. Drop the private
-		// record first so a failed Kubernetes patch cannot restore access.
-		if catalog.Version == "" || r.Header.Get("If-Match") != `"`+catalog.Version+`"` {
-			writeError(w, http.StatusPreconditionFailed, "publishing changed, reopen the Session artifacts dialog")
-			return
-		}
-		if err := store.remove(owner); err != nil {
-			s.artifactStorageError(w, r, session, err)
-			return
-		}
-		if err := s.setArtifactGrant(r.Context(), session, ""); err != nil {
-			writeKubernetesError(w, "revoking artifact publishing", err)
-			return
-		}
-	} else if r.Method != http.MethodGet {
+	if r.PathValue("id") != "" {
 		record, err := store.read(session, allArtifactPages)
 		if err != nil {
 			s.artifactStorageError(w, r, session, err)
 			return
 		}
-		previousGrant := record.Grant
-		switch r.Method {
-		case http.MethodPut:
-			if record.Grant == "" {
-				record = artifactRecord{artifactOwner: owner, Version: rand.Text(), Grant: rand.Text(), Pages: make(map[string]artifactPage)}
-			}
-		case http.MethodDelete:
-			name := record.nameForID(id)
-			if name == "" {
-				writeError(w, http.StatusNotFound, "artifact no longer exists")
+		name := record.nameForID(r.PathValue("id"))
+		if name == "" {
+			writeError(w, http.StatusNotFound, "artifact no longer exists")
+			return
+		}
+		if strings.HasSuffix(r.Pattern, "/share") {
+			page := record.Pages[name]
+			// Bind both actions to the page and sharing state shown in this dialog.
+			if r.Header.Get("If-Match") != `"`+page.Revision+`"` {
+				writeError(w, http.StatusPreconditionFailed, "Page or sharing settings changed. Refresh and review the page again.")
 				return
 			}
-			delete(record.Pages, name)
-			// Retire every queued request from before this removal, including
-			// a retry of the original create after the name has been reused.
-			record.Grant = rand.Text()
-		default:
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		if err := s.setArtifactGrant(r.Context(), session, record.Grant); err != nil {
-			writeKubernetesError(w, "updating artifact settings", err)
-			return
-		}
-		if record.Grant != previousGrant {
+			if r.Method == http.MethodPut && page.ShareID == "" {
+				page.ShareID = rand.Text()
+				if store.hasID(page.ShareID) {
+					writeError(w, http.StatusInternalServerError, "could not create share link")
+					return
+				}
+			} else if r.Method == http.MethodDelete {
+				page.ShareID = ""
+			}
+			page.Revision = rand.Text()
+			record.Pages[name] = page
 			if err := store.save(record); err != nil {
-				// The previous record is still authoritative if replacing it
-				// failed. Keep its remaining pages writable.
-				restoreErr := s.setArtifactGrant(r.Context(), session, previousGrant)
-				s.artifactStorageError(w, r, session, errors.Join(err, restoreErr))
+				s.artifactStorageError(w, r, session, err)
 				return
 			}
+		} else if !s.removeArtifact(w, r, session, record, name) {
+			return
 		}
 	}
-	catalog = store.catalogs[session.UID]
-	if catalog.Artifacts == nil {
-		catalog.Artifacts = []artifactLink{}
+	links := slices.Clone(store.catalogs[session.UID].Artifacts)
+	if links == nil {
+		links = []artifactLink{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"canManage": canManage, "version": catalog.Version, "artifacts": catalog.Artifacts, "limit": sessionartifact.MaxArtifacts})
+	if !canManage {
+		for i := range links {
+			links[i].ShareID = ""
+			links[i].Revision = ""
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"canManage": canManage, "artifacts": links, "limit": sessionartifact.MaxArtifacts})
+}
+
+func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request, session *kelos.Session, record artifactRecord, name string) bool {
+	delete(record.Pages, name)
+	// Retire every queued request from before this removal, including
+	// a retry of the original create after the name has been reused.
+	previousGrant := record.Grant
+	record.Grant = rand.Text()
+	if err := s.setArtifactGrant(r.Context(), session, record.Grant); err != nil {
+		writeKubernetesError(w, "removing artifact", err)
+		return false
+	}
+	if err := s.artifacts.save(record); err != nil {
+		// The previous record is still authoritative if replacing it
+		// failed. Keep its remaining pages writable.
+		restoreErr := s.setArtifactGrant(r.Context(), session, previousGrant)
+		s.artifactStorageError(w, r, session, errors.Join(err, restoreErr))
+		return false
+	}
+	return true
 }
 
 func (s *Server) setArtifactGrant(ctx context.Context, session *kelos.Session, grant string) error {
@@ -387,25 +423,26 @@ func (s *Server) setArtifactGrant(ctx context.Context, session *kelos.Session, g
 		if live.UID != session.UID || live.DeletionTimestamp != nil {
 			return false, apierrors.NewNotFound(kelos.GroupVersion.WithResource("sessions").GroupResource(), session.Name)
 		}
-		before := live.DeepCopy()
-		if grant == "" || live.Annotations[sessionartifact.GrantAnnotation] != grant {
-			delete(live.Labels, sessionartifact.RequestLabel)
-			delete(live.Annotations, sessionartifact.ReceiptAnnotation)
+		if live.Annotations[sessionartifact.GrantAnnotation] == grant {
+			return true, nil
 		}
-		if grant == "" {
-			delete(live.Annotations, sessionartifact.GrantAnnotation)
-		} else {
-			if live.Annotations == nil {
-				live.Annotations = map[string]string{}
-			}
-			live.Annotations[sessionartifact.GrantAnnotation] = grant
-		}
-		err := s.client.Patch(ctx, &live, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		err := s.patchArtifactGrant(ctx, &live, grant)
 		if apierrors.IsConflict(err) {
 			return false, nil
 		}
 		return err == nil, err
 	})
+}
+
+func (s *Server) patchArtifactGrant(ctx context.Context, live *kelos.Session, grant string) error {
+	before := live.DeepCopy()
+	delete(live.Labels, sessionartifact.RequestLabel)
+	delete(live.Annotations, sessionartifact.ReceiptAnnotation)
+	if live.Annotations == nil {
+		live.Annotations = map[string]string{}
+	}
+	live.Annotations[sessionartifact.GrantAnnotation] = grant
+	return s.client.Patch(ctx, live, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }
 
 func (s *Server) artifactStorageError(w http.ResponseWriter, r *http.Request, session *kelos.Session, err error) {
@@ -451,12 +488,56 @@ func (s *Server) viewArtifact(w http.ResponseWriter, r *http.Request) {
 		s.artifactStorageError(w, r, session, err)
 		return
 	}
-	// A revoke and re-enable may have replaced the record during authorization.
+	// The page may have been removed during authorization.
 	name := record.nameForID(id)
 	if name == "" {
 		http.NotFound(w, r)
 		return
 	}
+	serveArtifact(w, r, record.Pages[name].HTML)
+}
+
+func (s *Server) viewSharedArtifact(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
+	id := r.PathValue("share")
+	value, ok := s.artifacts.shares.Load(id)
+	if !ok || r.URL.EscapedPath() != "/shared-artifacts/"+id+"/" {
+		http.NotFound(w, r)
+		return
+	}
+	owner := value.(artifactOwner)
+	unavailable := func(err error) {
+		s.artifacts.Logger.ErrorContext(r.Context(), "Loading shared artifact failed", "namespace", owner.Namespace, "session", owner.Name, "error", err)
+		http.Error(w, "Page temporarily unavailable", http.StatusServiceUnavailable)
+	}
+	var session kelos.Session
+	err := s.client.Get(r.Context(), client.ObjectKey{Namespace: owner.Namespace, Name: owner.Name}, &session)
+	if err != nil && !apierrors.IsNotFound(err) {
+		unavailable(err)
+		return
+	}
+	if err != nil || session.UID != owner.UID || session.DeletionTimestamp != nil {
+		http.NotFound(w, r)
+		return
+	}
+	// Recheck the private record after the live lookup. Never return storage
+	// or Kubernetes diagnostics to an anonymous viewer.
+	record, err := s.artifacts.read(&session, id)
+	if err != nil {
+		unavailable(err)
+		return
+	}
+	for _, page := range record.Pages {
+		if page.ShareID == id {
+			serveArtifact(w, r, page.HTML)
+			return
+		}
+	}
+	http.NotFound(w, r)
+}
+
+func serveArtifact(w http.ResponseWriter, r *http.Request, html []byte) {
 	// Only the trusted viewer can open a new tab. The iframe's own sandbox
 	// restricts the artifact and its descendants to scripts, and they inherit
 	// the viewer's network restrictions.
@@ -468,6 +549,6 @@ func (s *Server) viewArtifact(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	encoded := base64.StdEncoding.EncodeToString(artifactDocument(record.Pages[name].HTML))
+	encoded := base64.StdEncoding.EncodeToString(artifactDocument(html))
 	_, _ = io.WriteString(w, strings.Replace(artifactViewer, "{{ARTIFACT}}", encoded, 1))
 }

@@ -510,7 +510,9 @@ and fails to start for invalid entries. These addresses identify trusted proxies
 never exempt clients from login. The proxy exposes the Service port, and
 Kelos listens only on loopback. HTTP and WebSockets follow the same proxy
 path. `/healthz` and `/readyz` accept unauthenticated GET probes through the
-proxy to Kelos. Incoming identity and credential headers are removed; only
+proxy to Kelos. When [artifacts](#private-session-artifacts) are enabled, the
+proxy also passes GET and HEAD requests for individual shared links.
+Incoming identity and credential headers are removed. Only
 the verified subject and group identities are passed to Kelos.
 
 Choose prefixes unique to this issuer; changing issuer while reusing its
@@ -797,11 +799,28 @@ artifacts](../../../../docs/reference.md#private-session-artifacts) in one watch
 workload namespace, add both artifact values below to your existing Console
 settings. Keep the same Console authentication settings for Helm or `kelos install`.
 
+This lets **every Session in that namespace** publish private pages,
+including existing Sessions on upgrade. Size the claim for that workload.
+Keep the same claim to retain stored pages and private IDs. Existing
+pages stay private. Console prepares publication automatically, including
+for running Pods with the named-page runtime. A new Pod may need a few
+seconds for setup. If an older runtime asks you to enable publishing,
+retry after Console has initialized the Session. Upgrade Console first.
+
 With `staticToken`, keep `consoleServer.secretName` set to the existing token
 Secret. Everyone with that token shares the Console's permissions, including
 viewing and managing artifacts across Sessions in the selected namespace.
 With `oidc` or `github`, each viewer needs chat access to the owning Session
 and managing artifacts also requires permission to patch it.
+
+A signed-in manager can create a separate unlisted link for one page
+revision. Anyone who can reach that URL can view it without signing in.
+The managed OAuth2 Proxy allows anonymous GET and HEAD only for the
+additional path pattern `^/shared-artifacts/[A-Z2-7]{26}/$` when artifacts
+are configured. If another proxy enforces login, allow just these methods
+and paths for link recipients. Keep the Console behind HTTPS and exclude
+shared URLs from access logs, analytics and caches. No Service or ingress
+is created specifically for sharing.
 
 ```yaml
 consoleServer:
@@ -820,9 +839,14 @@ replica with the Recreate strategy, so upgrades interrupt Console access.
 Each Session can publish eight pages up to 1 MiB each. Allow just over 8 MiB
 per full Session for pages and metadata, plus room for a temporary
 copy of a Session during replacement. The chart does not create or delete
-the claim. The claim holds each Session's UID, publishing grant, page names,
-IDs and contents together. Keep the same claim across Console replacements
-to preserve links. Protect backups as private Session data.
+the claim. The claim contains private pages, publication state and active
+shared links. Protect backups as private Session data. Restoring a backup
+can restore links that were active when it was made.
+
+If a Session's record is unreadable, Console cannot update or remove its
+pages. Stop the writer before repairing the volume. Restore the affected
+`session-<uid>.tar` from a trusted backup or move it out of the directory
+to start that Session with no pages. Restart Console to rebuild the index.
 
 When enabling artifacts on an existing Console with Helm 4, add
 `--server-side=false` to `helm upgrade`. Server-side apply can retain the
@@ -837,8 +861,9 @@ no new agent credential or public upload endpoint. Standalone Console servers
 use `--artifact-namespace` and `--artifact-directory` with equivalent RBAC
 and exclusive access to a private persistent directory.
 
-Revoke publishing in each Session before disabling the feature or moving the
-store. Disabling it stops serving pages and cleaning up deleted Sessions,
+Use **Stop sharing** on individual pages before disabling the feature if
+you want their shared links to stay invalid when you reuse the claim.
+Disabling artifacts stops serving pages and cleaning up deleted Sessions,
 but the claim retains its data. If using `kelos install`, remove the
 `kelos-console-artifacts` RoleBinding and Role from the old namespace when
 disabling or changing namespaces. The install command does not prune omitted

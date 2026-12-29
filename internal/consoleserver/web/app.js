@@ -4364,7 +4364,6 @@ ${specs[collection.resource]}`;
             return;
         artifactDialog?.close();
         const dialog = requiredElement('#artifact-dialog');
-        const toggle = requiredElement('#artifact-toggle');
         const reload = requiredElement('#artifact-refresh');
         const list = requiredElement('#artifact-list');
         const message = requiredElement('#artifact-message');
@@ -4378,8 +4377,6 @@ ${specs[collection.resource]}`;
             && state.sessions.some(item => sessionViewKey(item) === key && artifactEndpoint(item) === endpoint);
         function clear() {
             list.replaceChildren();
-            toggle.hidden = true;
-            toggle.onclick = null;
             requiredElement('#artifact-instructions').hidden = true;
             requiredElement('#artifact-description').textContent = '';
             requiredElement('#artifact-limit').textContent = '';
@@ -4407,7 +4404,7 @@ ${specs[collection.resource]}`;
         };
         reload.onclick = () => refresh('GET');
         requiredElement('#artifact-session').textContent = `${session.namespace} / ${session.name}`;
-        function row(name, id, canManage) {
+        function row({ name, id, revision, shareID }, canManage) {
             const item = document.createElement('li');
             const details = document.createElement('div');
             const title = document.createElement('strong');
@@ -4421,35 +4418,63 @@ ${specs[collection.resource]}`;
             link.rel = 'noopener noreferrer';
             link.textContent = 'Open';
             link.setAttribute('aria-label', `Open ${name}`);
-            const copy = document.createElement('button');
-            copy.type = 'button';
-            copy.className = 'secondary-button';
-            copy.textContent = 'Copy link';
-            copy.setAttribute('aria-label', `Copy link for ${name}`);
-            copy.onclick = async () => {
-                try {
-                    await writeClipboardText(link.href, dialog);
-                    if (list.contains(copy))
-                        message.textContent = `Copied link for ${name}`;
-                }
-                catch (error) {
-                    if (list.contains(copy))
-                        message.textContent = errorMessage(error);
-                }
-            };
-            item.append(details, link, copy);
+            function copyButton(kind, url) {
+                const copy = document.createElement('button');
+                copy.type = 'button';
+                copy.className = 'secondary-button';
+                copy.textContent = `Copy ${kind} link`;
+                copy.setAttribute('aria-label', `Copy ${kind} link for ${name}`);
+                copy.onclick = async () => {
+                    try {
+                        await writeClipboardText(url, dialog);
+                        if (list.contains(copy))
+                            message.textContent = `Copied ${kind} link for ${name}`;
+                    }
+                    catch (error) {
+                        if (list.contains(copy))
+                            message.textContent = errorMessage(error);
+                    }
+                };
+                return copy;
+            }
+            item.append(details, link, copyButton('private', link.href));
             if (canManage) {
+                const page = `${endpoint}/${encodeURIComponent(id)}`;
+                const share = document.createElement('button');
+                share.type = 'button';
+                share.className = 'secondary-button';
+                share.textContent = shareID ? 'Stop sharing' : 'Share…';
+                share.setAttribute('aria-label', shareID ? `Stop sharing ${name}` : `Share ${name}`);
+                share.onclick = () => {
+                    if (shareID) {
+                        return refresh('DELETE', `${page}/share`, revision);
+                    }
+                    if (window.confirm(`Share “${name}”? Anyone with the link can view this version without signing in. Changing the content or removing the page will invalidate the shared link.`)) {
+                        return refresh('PUT', `${page}/share`, revision);
+                    }
+                };
+                if (revision && !shareID)
+                    item.append(share);
                 const remove = document.createElement('button');
                 remove.type = 'button';
                 remove.className = 'artifact-remove';
                 remove.textContent = 'Remove';
                 remove.setAttribute('aria-label', `Remove ${name}`);
                 remove.onclick = () => {
-                    if (window.confirm(`Remove “${name}” and permanently invalidate its link? Other pages will stay available.`)) {
-                        void refresh('DELETE', `${endpoint}/${encodeURIComponent(id)}`);
+                    if (window.confirm(`Remove “${name}” and permanently invalidate all its links? Other pages will stay available.`)) {
+                        return refresh('DELETE', page);
                     }
                 };
                 item.append(remove);
+                if (shareID) {
+                    const shared = document.createElement('div');
+                    shared.className = 'artifact-sharing';
+                    const access = document.createElement('strong');
+                    access.textContent = 'Anyone with the link';
+                    const url = new URL(`/shared-artifacts/${encodeURIComponent(shareID)}/`, window.location.origin);
+                    shared.append(access, copyButton('shared', url.href), share);
+                    item.append(shared);
+                }
             }
             return item;
         }
@@ -4475,29 +4500,15 @@ ${specs[collection.resource]}`;
                 if (artifactHeader?.endpoint === endpoint)
                     elements.artifactCount.textContent = String(result.artifacts.length || '');
                 message.textContent = '';
-                requiredElement('#artifact-description').textContent = !result.version
-                    ? 'Publishing is disabled for this Session.'
-                    : !result.artifacts.length ? 'No pages yet. Refresh after publishing.'
-                        : result.canManage ? 'Only signed-in users with chat access to this Session can open these pages.'
-                            : 'View only. You can open pages and copy links. Recipients need chat access to this Session.';
+                requiredElement('#artifact-description').textContent = !result.artifacts.length
+                    ? 'No pages yet. Refresh after publishing.'
+                    : result.canManage ? 'Private links require chat access. Shared links work without sign-in and expire when the page content changes.'
+                        : 'View only. Private links require chat access to this Session.';
                 requiredElement('#artifact-limit').textContent = result.canManage
                     ? `${result.artifacts.length} of ${result.limit} pages · 1 MiB per page`
                     : `${result.artifacts.length} published ${result.artifacts.length === 1 ? 'page' : 'pages'}`;
-                list.replaceChildren(...result.artifacts.map(page => row(page.name, page.id, result.canManage)));
-                requiredElement('#artifact-instructions').hidden = !result.version || !result.canManage;
-                if (!result.canManage)
-                    return;
-                toggle.hidden = false;
-                toggle.textContent = result.version ? 'Revoke publishing' : 'Enable publishing';
-                toggle.className = result.version ? 'secondary-button' : 'primary-button';
-                toggle.onclick = () => {
-                    if (!result.version) {
-                        void refresh('PUT');
-                    }
-                    else if (window.confirm('Disable publishing and permanently invalidate all artifact links for this Session? All pages will be removed.')) {
-                        void refresh('DELETE', endpoint, result.version);
-                    }
-                };
+                list.replaceChildren(...result.artifacts.map(page => row(page, result.canManage)));
+                requiredElement('#artifact-instructions').hidden = !result.canManage;
             }
             catch (error) {
                 if (controller.signal.aborted)

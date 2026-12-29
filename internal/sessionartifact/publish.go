@@ -131,9 +131,26 @@ func Publish(ctx context.Context, client clientv1alpha2.SessionInterface, name s
 	if session.UID == "" || podUID == "" || session.Status.PodUID != podUID || session.Status.Phase != kelos.SessionPhaseReady || session.DeletionTimestamp != nil {
 		return "", errors.New("this Pod is not the ready Session Pod")
 	}
+	// Console may still be preparing the namespace after an upgrade.
+	if session.Annotations[GrantAnnotation] == "" {
+		err = wait.PollUntilContextTimeout(ctx, time.Second, 45*time.Second, false, func(ctx context.Context) (bool, error) {
+			current, err := client.Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				return false, err
+			}
+			if current.UID != session.UID || current.DeletionTimestamp != nil || current.Status.PodUID != podUID || current.Status.Phase != kelos.SessionPhaseReady {
+				return false, errors.New("Session or ready Pod changed")
+			}
+			session = current
+			return current.Annotations[GrantAnnotation] != "", nil
+		})
+		if err != nil {
+			return "", fmt.Errorf("waiting for Console artifact setup in this namespace: %w", err)
+		}
+	}
 	request := session.Annotations[GrantAnnotation] + "." + rand.Text()
 	if !ValidRequest(request) {
-		return "", errors.New("enable artifact publishing in the Console Session menu first")
+		return "", errors.New("invalid artifact publishing configuration")
 	}
 	html, err := readFile(path, MaxBytes)
 	if err != nil {

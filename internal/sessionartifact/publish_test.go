@@ -31,6 +31,17 @@ func TestArtifactPublish(t *testing.T) {
 	if err := os.WriteFile(path, page, 0600); err != nil {
 		t.Fatal(err)
 	}
+	// The first read can race Console discovering a newly started Session.
+	first := true
+	set.PrependReactor("get", "sessions", func(ktesting.Action) (bool, runtime.Object, error) {
+		if first {
+			first = false
+			pending := session.DeepCopy()
+			pending.Annotations = nil
+			return true, pending, nil
+		}
+		return false, nil, nil
+	})
 	var request string
 	id := rand.Text()
 	set.PrependReactor("patch", "sessions", func(action ktesting.Action) (bool, runtime.Object, error) {

@@ -9,11 +9,11 @@ configuration. Each needs its own persistent volume to keep its identity.
 
 - A cluster with a default StorageClass and a `codex-credentials` Secret with
   a `CODEX_API_KEY` key in the Session namespace.
-- An Agora server with token registration enabled. The
-  [Aloop dev deployment](https://github.com/kelos-dev/aloop/tree/main/examples/personal/deploy#agora-in-dev)
-  supplies the `agora-enrollment` Secret in its configured Kelos namespace.
-  For another deployment, change `--server` and supply its enrollment token
-  as the Secret's `token` key. Use HTTPS across hosts.
+- An Agora server with token registration enabled. The example uses the
+  [shared self-development server](../../self-development/README.md#agora-mailboxes).
+  For another server, change `--server` in the AgentConfig. Supply the server's
+  enrollment token as the `token` key of the manually managed `agora-enrollment`
+  Secret in the Session namespace. Use HTTPS across hosts.
 - Network access to clone the [Workspace](workspace.yaml) and install the pinned
   Agora CLI using Go in the Kelos Codex image. Setup reuses the binary on the
   Session volume when its version matches the pin. If your image includes the
@@ -34,7 +34,9 @@ kelos session connect agora-demo
 ```
 
 The [Session](session.yaml) calls `list_agents` to report its own handle and
-look for `aloop` without sending anything. Record the handle for cleanup.
+look for `aloop` without sending anything. The example works without an Aloop
+mailbox. An existing directory entry does not mean the Aloop app is listening.
+Record the Session's own handle for cleanup.
 To try a second identity, apply the same manifest with a different Session name.
 Ask either Session to send a specific message to the other handle, then ask
 the recipient to use `list_inbox` and `read_message`. Incoming messages do
@@ -43,7 +45,7 @@ not interrupt a Session. Automatic delivery and acknowledgements require an
 
 ## Clean up
 
-Deleting a Session does not disable its mailbox. For Aloop dev, replace
+Deleting a Session does not disable its mailbox. For the shared server, replace
 `HANDLE` with the handle reported by `list_agents`.
 
 ```bash

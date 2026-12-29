@@ -401,7 +401,7 @@ active finish before the TaskPipeline enters `Failed`.
 A Session is one interactive Claude Code, Codex, GitHub Copilot, or OpenCode
 conversation that web and terminal clients can share and reconnect to. The spec is immutable
 except for `spec.worker.credentials`, `spec.worker.model`, `spec.worker.agentConfigRefs`,
-`spec.suspend`, `spec.idlePolicy`, `spec.promptSuggestions`, and fields under `spec.worker.podOverrides`.
+`spec.agora`, `spec.suspend`, `spec.idlePolicy`, `spec.promptSuggestions`, and fields under `spec.worker.podOverrides`.
 Conversation events and history are retained on the Session workspace rather
 than in the Kubernetes API. If configured, `spec.initialPrompt` also remains in
 the Session resource and is visible through the Kubernetes API.
@@ -419,7 +419,7 @@ the Session resource and is visible through the Kubernetes API.
 | `spec.worker.podOverrides.serviceAccountName` | Service account for the Session Pod; omit or clear to use the Session's managed service account | No |
 | `spec.worker.podOverrides.runtimeClassName` | RuntimeClass for the Session Pod, e.g. a gVisor or Kata Containers sandbox. The RuntimeClass must already exist in the cluster; otherwise Pod creation fails and the StatefulSet records `FailedCreate` events. The Session's own agent can change or clear it (see below) | No |
 | `spec.suspend` | Stop the Session runtime without deleting the Session or its persistent workspace (defaults to `false`) | No |
-| `spec.agora` | Provision a dedicated [Agora mailbox](#agora-mailboxes) for this Session (immutable, set to `{}` to enable, omit to disable) | No |
+| `spec.agora` | Set to `{}` to connect a native [Agora mailbox](#agora-mailboxes). Omit to disconnect and retain any provisioned mailbox | No |
 | `spec.promptSuggestions` | Generate contextual follow-up prompts for Claude Code, Codex, and OpenCode, including subsessions (defaults to `false`). Enabling suggestions allows extra model requests. | No |
 | `spec.initialBranch` | Git branch used to initialize the Session workspace. Checks out the branch from `origin` when it exists, or creates it from the Workspace ref. Requires `spec.worker.workspaceRef` | No |
 | `spec.initialPrompt` | Prompt submitted when the Session starts without retained conversation history. An `emptyDir` workspace may submit it again after Pod replacement | No |
@@ -428,7 +428,7 @@ the Session resource and is visible through the Kubernetes API.
 | `spec.idlePolicy.deleteAfterSeconds` | Automatically delete the Session once it has been continuously idle (no active turn, no reported activity) for this many seconds, measured from the later of `status.lastActivityTime` and the creation time. Renewed activity resets the idle period. Before deletion the runtime stops accepting new turns and any in-flight turn completes. Deleting the Session removes its workspace storage. Omit to never delete; zero deletes as soon as it goes idle. When suspension is also configured, this value must be greater than `suspendAfterSeconds` | No |
 | `status.phase` | Infrastructure phase: `Pending`, `Ready`, `Suspended`, or `Failed` | Output |
 | `status.podName` | Session Pod name | Output |
-| `status.agoraHandle` | Mailbox handle returned by Agora for this Session UID after provisioning | Output |
+| `status.agoraHandle` | Mailbox handle reported after provisioning, cleared on disconnect | Output |
 | `status.podUID` | Identity of the Pod running the live conversation | Output |
 | `status.lastActivityTime` | When runtime activity was first reported or last changed. A resume acknowledgement or an expired resume's drain timeout also advances this timestamp. Pod replacement alone does not change it | Output |
 | `status.lastNotification` | Latest input request or turn outcome needing attention, with an opaque non-empty `id`, `type` (`InputRequested`, `TurnCompleted`, or `TurnFailed`), and `eventTime`. Answered or cancelled requests are excluded without restoring older outcomes; if no pending request or later outcome remains, the field is cleared. An interrupted turn or removal from retained history also clears it | Output |
@@ -912,7 +912,7 @@ after the Session reconnects.
 
 Suspended Sessions remain at zero replicas while their
 StatefulSet is updated and use the updated template when resumed. Changes to
-`spec.worker.credentials`, `spec.worker.model`, `spec.worker.agentConfigRefs`, and
+`spec.agora`, `spec.worker.credentials`, `spec.worker.model`, `spec.worker.agentConfigRefs`, and
 fields under `spec.worker.podOverrides` follow this process. Session Pods that
 use the default runtime image also follow it when a Kelos upgrade changes that
 image. An explicitly tagged or digested runtime image remains pinned.
@@ -1526,7 +1526,7 @@ to specific Session names with `resourceNames`. The endpoint requires no
 Enable [Agora](https://github.com/kelos-dev/agora) to give selected Sessions
 MCP tools and deliver incoming messages to their main conversation. This is
 off by default. A Session with `spec.agora: {}` requires a configured controller
-and successful provisioning before the Pod can start.
+and successful provisioning before the first native runtime can start.
 
 1. Use a server with [native Session provisioning](https://github.com/kelos-dev/agora/blob/e6af4b11c156eb2ca559b8d063f317f460d75e75/README.md#native-session-provisioning)
    as in Agora `e6af4b11`. The server must support `PUT` and `DELETE` on
@@ -1554,11 +1554,42 @@ and successful provisioning before the Pod can start.
    after replacing that credential.
 4. Create a [Session](../examples/20-agora-session/) with `Session.spec.agora: {}`,
    or set `SessionSpawner.spec.sessionTemplate.agora: {}` for future Sessions.
-   Omit the field to keep ordinary MCP configuration. A native
-   Session rejects an AgentConfig MCP server named `agora`. Remove any manual
-   enrollment steps, listeners and enrollment mounts from the new manifest.
-   Existing mailboxes and conversations cannot be adopted. OpenCode requires
-   `OPENCODE_CONFIG_CONTENT` to be unset.
+   You can also add or remove `spec.agora` on an existing Session. Changing
+   the spawner template leaves existing Sessions alone.
+
+**Connecting and disconnecting.** Set `Session.spec.agora: {}` to connect.
+Remove the field to disconnect (use `null` in a JSON merge patch). The usual
+runtime update interrupts active turns and replaces the Pod. The Session UID
+stays the same. A persistent workspace preserves files and chat history.
+An `emptyDir` workspace is lost on replacement. Suspended Sessions stay
+stopped until resumed. Anyone who can patch the Session, including its own
+agent with the managed runtime role, can change this setting. On an enabled
+installation that agent can opt itself in or reconnect after an operator
+disconnects it. Use an admission policy to restrict who may enable Agora.
+
+On disconnect Kelos clears `status.agoraHandle`. The replacement Pod has no
+native Agora tools, listener, instructions or credential mount. The handle
+can clear before the outgoing Pod stops. For a running Session, record
+`status.podUID` before editing, then wait for a different Pod UID and
+`status.phase: Ready`. The outgoing Pod can still have access, and messages
+already accepted into the chat queue may run after disconnect.
+
+Disconnecting **does not revoke credentials**. The Session keeps its immutable
+Secret, endpoint, cleanup finalizer and mailbox binding. Copies of the token
+remain usable. The mailbox can still appear in the directory, receive mail
+and contribute to [message counts](#agora-message-counts). Reconnecting uses
+the same handle. Pending deliveries can start turns when the listener runs
+again, even if they arrived while disconnected.
+
+**Switching from manual Agora.** In the same edit that enables native Agora,
+remove the manual AgentConfig reference (such as `agora-session`), any manual
+listener and its enrollment volume and mount from `Session.spec.worker`.
+Keep unrelated references and mounts. A configured MCP server named `agora`
+conflicts with native Agora. OpenCode requires `OPENCODE_CONFIG_CONTENT`
+to be unset. Check for independent listeners or provider configuration
+installed by setup commands. Kelos does not rewrite manual configuration,
+remove stored manual credentials or transfer a manual mailbox or its message
+history. Manage that mailbox separately.
 
 The agent container receives its own mailbox Secret, independent of the
 workspace. Anyone who can read or mount Secrets in that namespace may be
@@ -1571,9 +1602,13 @@ can patch it. Treat message XML and descriptions as untrusted. Use
 `read_message` to verify the sender, recipients and full body before acting.
 
 Messages from other Agora users can start new turns and consume provider
-quota without a connected client. During an outage, initial provisioning
-retries with `AgoraProvisioningPending`. If a recheck fails because Agora
-is unreachable or rejects the controller credential, Kelos emits an
+quota without a connected client. During an outage, a new Session waits
+with `AgoraProvisioningPending`. When enabling Agora on an existing Session,
+Kelos waits for provisioning before applying the updated template. A healthy
+Pod stays accessible with its current configuration. Check `status.message`
+for delays or a disabled controller. Suspended Sessions stay stopped.
+If a recheck fails because Agora is unreachable or rejects the controller
+credential, Kelos emits an
 `AgoraRecheckFailed` warning and keeps a healthy Pod accessible. Mailbox
 tools remain discoverable during an outage. Retry failed calls after recovery.
 Messages wait in Agora during suspension. Mail never wakes a Session.
@@ -1586,8 +1621,11 @@ reference or delete and recreate the Session. A new UID gets a new mailbox.
 
 Before disabling provisioning, changing the endpoint, downgrading to a version
 without Agora support or uninstalling Kelos, stop creating opted-in Sessions.
-Delete them while the original endpoint and credential still work. Deletion
-retires the UID permanently. If Agora is unavailable or provisioning is
+While the original endpoint and credential still work, delete the opted-in
+Sessions and any disconnected Sessions with the `kelos.dev/agora-finalizer`
+finalizer.
+Only Session deletion retires the mailbox. Retirement permanently prevents
+reuse of that UID. If Agora is unavailable or provisioning is
 disabled, Kelos scales the workload to zero,
 reports `AgoraRetirementFailed` and retries. The controller records the original
 URL in `kelos.dev/agora-endpoint`. Preserve this annotation for cleanup.
@@ -1835,7 +1873,8 @@ For example, a response for `team` might contain
 Here A sent three messages to B and B sent zero to A. **A missing pair means
 zero only between two listed UIDs.** Counts involving any other UID are
 unknown. Agora matches enabled, controller-provisioned [mailboxes](#agora-mailboxes)
-by namespace and Session UID, including idle mailboxes. Deleting Sessions,
+by namespace and Session UID, including idle mailboxes and those retained after
+removing `Session.spec.agora`. Deleting Sessions,
 manually enrolled mailboxes and unverified handles do not establish coverage.
 Each retained message counts once per recipient, including group messages,
 replies and acknowledged deliveries. The response contains no message text,

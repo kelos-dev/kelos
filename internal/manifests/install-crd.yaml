@@ -519,9 +519,11 @@ spec:
                 description: |-
                   Agora adds messaging tools and instructions. Incoming mail from other
                   Agora users can start turns in the main conversation while the Pod runs.
-                  Startup requires controller provisioning and deletion waits for retirement.
+                  Enabling requires controller provisioning.
                   Set to an empty object ({}) to enable. Omitted or null disables it.
-                  Immutable on Sessions.
+                  Changing this field on a running Session replaces the Pod, can interrupt
+                  active turns and discards an emptyDir workspace. Disabling retains the
+                  mailbox and credential. Session deletion still waits for retirement.
                 type: object
               idlePolicy:
                 description: |-
@@ -7686,8 +7688,6 @@ spec:
             x-kubernetes-validations:
             - message: worker.credentials is required
               rule: has(self.worker.credentials)
-            - message: agora is immutable
-              rule: has(self.agora) == has(oldSelf.agora)
             - message: worker.type is immutable
               rule: has(self.worker.type) == has(oldSelf.worker.type) && (!has(self.worker.type)
                 || self.worker.type == oldSelf.worker.type)
@@ -7722,7 +7722,7 @@ spec:
             properties:
               agoraHandle:
                 description: |-
-                  AgoraHandle identifies the mailbox provisioned for this Session UID.
+                  AgoraHandle identifies this Session UID's mailbox while Agora is enabled.
                   The runtime can patch status. Verify identity in the Agora directory.
                 type: string
               branch:
@@ -8036,9 +8036,11 @@ spec:
                     description: |-
                       Agora adds messaging tools and instructions. Incoming mail from other
                       Agora users can start turns in the main conversation while the Pod runs.
-                      Startup requires controller provisioning and deletion waits for retirement.
+                      Enabling requires controller provisioning.
                       Set to an empty object ({}) to enable. Omitted or null disables it.
-                      Immutable on Sessions.
+                      Changing this field on a running Session replaces the Pod, can interrupt
+                      active turns and discards an emptyDir workspace. Disabling retains the
+                      mailbox and credential. Session deletion still waits for retirement.
                     type: object
                   idlePolicy:
                     description: |-

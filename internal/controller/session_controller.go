@@ -269,7 +269,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 				return ctrl.Result{}, err
 			}
 		}
-		return r.createSessionStatefulSet(ctx, &session)
+		return r.prepareSessionStatefulSet(ctx, &session, nil)
 	}
 	if statefulSet.DeletionTimestamp != nil {
 		if idleSuspended {
@@ -300,14 +300,34 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		&session,
 		sessionGitHubTokenMinimumValidity(&session, &statefulSet),
 	)
-	if r.agoraRecheckUnavailable(ctx, &session, err) {
-		// This Session already has a provisioned workload. Continue observing
-		// its Pod and idle policy while retrying the binding check.
+	nativeAgora := sessionTemplateUsesAgora(&statefulSet)
+	var unavailable *agoraUnavailable
+	if errors.As(err, &unavailable) || (!nativeAgora && errors.Is(err, errAgoraDisabled)) {
+		// Keep observing the current runtime and its idle policy during outages.
 		defer func() {
 			if reconcileErr == nil && !result.Requeue && (result.RequeueAfter == 0 || result.RequeueAfter > time.Minute) {
 				result.RequeueAfter = time.Minute
 			}
 		}()
+		if !nativeAgora {
+			// Never apply an unprovisioned template or restart a stopped Pod
+			// with configuration the user may have removed in the same edit.
+			message := agoraProvisioningMessage
+			if errors.Is(err, errAgoraDisabled) {
+				message = err.Error()
+			}
+			if !runtimeStopped {
+				return r.reconcileRunningSession(ctx, &session, &statefulSet, message)
+			}
+			if idleSuspended {
+				return ctrl.Result{}, nil
+			}
+			if suspended {
+				return ctrl.Result{}, r.updateSessionStatus(ctx, &session, nil, kelos.SessionPhaseSuspended, "Session runtime is suspended: "+message, "AgoraProvisioningPending")
+			}
+			return ctrl.Result{}, r.updateSessionStatus(ctx, &session, nil, kelos.SessionPhasePending, message, "AgoraProvisioningPending")
+		}
+		r.reportAgoraRecheckFailure(ctx, &session, err)
 	} else if err != nil {
 		if isInvalidSessionConfiguration(err) {
 			message := fmt.Sprintf("Failed to resolve Session configuration: %v", err)
@@ -383,30 +403,38 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		}
 		return ctrl.Result{}, r.updateSessionStatus(ctx, &session, nil, kelos.SessionPhaseSuspended, "Session runtime is suspended", "RuntimeSuspended")
 	}
-	result = ctrl.Result{}
-	if next, err := r.refreshSessionGitHubAppTokenIfNeeded(ctx, &session, &statefulSet.Spec.Template.Spec); err != nil {
+	return r.reconcileRunningSession(ctx, &session, &statefulSet, "")
+}
+
+func (r *SessionReconciler) reconcileRunningSession(ctx context.Context, session *kelos.Session, statefulSet *appsv1.StatefulSet, provisioningMessage string) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+	result := ctrl.Result{}
+	if next, err := r.refreshSessionGitHubAppTokenIfNeeded(ctx, session, &statefulSet.Spec.Template.Spec); err != nil {
 		logger.Error(err, "Unable to refresh Session GitHub App token", "session", session.Name)
-		if runtimeStopped {
+		if statefulSet.Spec.Replicas != nil && *statefulSet.Spec.Replicas == 0 {
 			return ctrl.Result{RequeueAfter: tokenRefreshRetryInterval}, nil
 		}
 		result.RequeueAfter = tokenRefreshRetryInterval
 	} else if next > 0 {
 		result.RequeueAfter = next
 	}
-	if err := r.setSessionReplicas(ctx, &statefulSet, 1); err != nil {
+	if err := r.setSessionReplicas(ctx, statefulSet, 1); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	podName := statefulSet.Name + "-0"
 	var pod corev1.Pod
-	err = r.Get(ctx, client.ObjectKey{Namespace: session.Namespace, Name: podName}, &pod)
+	err := r.Get(ctx, client.ObjectKey{Namespace: session.Namespace, Name: podName}, &pod)
 	if apierrors.IsNotFound(err) {
-		if hasSessionRuntimeUpdateAnnotations(&session) {
-			if err := r.clearSessionRuntimeUpdateRequest(ctx, &session); err != nil {
+		if hasSessionRuntimeUpdateAnnotations(session) {
+			if err := r.clearSessionRuntimeUpdateRequest(ctx, session); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
-		if err := r.updateSessionStatus(ctx, &session, nil, kelos.SessionPhasePending, "Session Pod is starting", "PodStarting"); err != nil {
+		if provisioningMessage != "" {
+			return ctrl.Result{}, r.updateSessionStatus(ctx, session, nil, kelos.SessionPhasePending, provisioningMessage, "AgoraProvisioningPending")
+		}
+		if err := r.updateSessionStatus(ctx, session, nil, kelos.SessionPhasePending, "Session Pod is starting", "PodStarting"); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
@@ -415,18 +443,21 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		logger.Error(err, "Unable to fetch Session Pod", "session", session.Name)
 		return ctrl.Result{}, err
 	}
-	if !metav1.IsControlledBy(&pod, &statefulSet) {
+	if !metav1.IsControlledBy(&pod, statefulSet) {
 		message := fmt.Sprintf("Pod %q already exists and is not controlled by StatefulSet %q", pod.Name, statefulSet.Name)
-		return ctrl.Result{}, r.updateSessionStatus(ctx, &session, nil, kelos.SessionPhaseFailed, message, "PodConflict")
+		return ctrl.Result{}, r.updateSessionStatus(ctx, session, nil, kelos.SessionPhaseFailed, message, "PodConflict")
 	}
 	if pod.DeletionTimestamp != nil {
-		return ctrl.Result{}, r.updateSessionStatus(ctx, &session, &pod, kelos.SessionPhasePending, "Session Pod is terminating and will be recreated", "PodTerminating")
+		return ctrl.Result{}, r.updateSessionStatus(ctx, session, &pod, kelos.SessionPhasePending, "Session Pod is terminating and will be recreated", "PodTerminating")
 	}
 	phase, message, reason := sessionPhaseForPod(&pod)
-	if err := r.updateSessionStatus(ctx, &session, &pod, phase, message, reason); err != nil {
+	if provisioningMessage != "" {
+		message += ". " + provisioningMessage
+	}
+	if err := r.updateSessionStatus(ctx, session, &pod, phase, message, reason); err != nil {
 		return ctrl.Result{}, err
 	}
-	updateResult, waitingForUpdate, err := r.reconcileSessionRuntimeUpdate(ctx, &session, &statefulSet, &pod, phase)
+	updateResult, waitingForUpdate, err := r.reconcileSessionRuntimeUpdate(ctx, session, statefulSet, &pod, phase)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -437,18 +468,18 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 	// against the current Pod above, so a stale condition from a previous Pod
 	// cannot trigger suspension or deletion. A runtime update annotation patch
 	// can also reveal that deletion started during reconciliation.
-	if session.DeletionTimestamp == nil && !sessionsuspend.ResumeRequested(&session) {
-		deleteExpired, deleteRemaining := sessionIdleExpired(&session)
+	if session.DeletionTimestamp == nil && !sessionsuspend.ResumeRequested(session) {
+		deleteExpired, deleteRemaining := sessionIdleExpired(session)
 		if deleteExpired {
-			return r.reconcileIdleReap(ctx, &session, &pod)
+			return r.reconcileIdleReap(ctx, session, &pod)
 		}
-		suspendExpired, suspendRemaining := sessionIdleSuspendExpired(&session)
+		suspendExpired, suspendRemaining := sessionIdleSuspendExpired(session)
 		if suspendExpired {
-			return r.reconcileIdleSuspend(ctx, &session, &statefulSet, &pod)
+			return r.reconcileIdleSuspend(ctx, session, statefulSet, &pod)
 		}
 		// No idle action is due. Cancel any pending drain so the runtime resumes
 		// accepting turns after activity or a resume request.
-		if err := r.clearSessionIdleDrainRequest(ctx, &session); err != nil {
+		if err := r.clearSessionIdleDrainRequest(ctx, session); err != nil {
 			return ctrl.Result{}, err
 		}
 		for _, remaining := range []time.Duration{deleteRemaining, suspendRemaining} {
@@ -616,7 +647,7 @@ func (r *SessionReconciler) reapMissingWorkloadIdleSession(ctx context.Context, 
 			}
 			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 		}
-		return r.createSessionStatefulSet(ctx, session)
+		return r.prepareSessionStatefulSet(ctx, session, nil)
 	}
 	return r.reapIdleSession(ctx, session)
 }
@@ -788,16 +819,18 @@ func (r *SessionReconciler) reapIdleSession(ctx context.Context, session *kelos.
 	return ctrl.Result{}, nil
 }
 
-func (r *SessionReconciler) createSessionStatefulSet(ctx context.Context, session *kelos.Session) (ctrl.Result, error) {
+const agoraProvisioningMessage = "Waiting for Agora provisioning. Check controller credentials and service availability"
+
+func (r *SessionReconciler) prepareSessionStatefulSet(ctx context.Context, session *kelos.Session, current *appsv1.StatefulSet) (ctrl.Result, error) {
 	workspace, agentConfig, waitingMessage, err := r.resolveSessionInputs(
 		ctx,
 		session,
-		sessionGitHubTokenMinimumValidity(session, nil),
+		sessionGitHubTokenMinimumValidity(session, current),
 	)
 	if err != nil {
 		var unavailable *agoraUnavailable
 		if errors.As(err, &unavailable) && !sessionsuspend.IsIdlePolicySuspended(session) {
-			_ = r.updateSessionStatus(ctx, session, nil, kelos.SessionPhasePending, "Waiting for Agora provisioning. Check controller credentials and service availability", "AgoraProvisioningPending")
+			_ = r.updateSessionStatus(ctx, session, nil, kelos.SessionPhasePending, agoraProvisioningMessage, "AgoraProvisioningPending")
 		}
 		if isInvalidSessionConfiguration(err) {
 			message := fmt.Sprintf("Failed to resolve Session configuration: %v", err)
@@ -828,7 +861,7 @@ func (r *SessionReconciler) createSessionStatefulSet(ctx context.Context, sessio
 	if err := r.ensureSessionPluginConfigMap(ctx, session, configMap); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.ensureSessionRuntimeAccess(ctx, session, statefulSet.Spec.Template.Spec.ServiceAccountName, nil); err != nil {
+	if err := r.ensureSessionRuntimeAccess(ctx, session, statefulSet.Spec.Template.Spec.ServiceAccountName, current); err != nil {
 		message := fmt.Sprintf("Failed to prepare Session runtime access: %v", err)
 		_ = r.updateSessionStatus(ctx, session, nil, kelos.SessionPhaseFailed, message, "RuntimeAccessFailed")
 		return ctrl.Result{}, err
@@ -838,7 +871,7 @@ func (r *SessionReconciler) createSessionStatefulSet(ctx context.Context, sessio
 		_ = r.updateSessionStatus(ctx, session, nil, kelos.SessionPhaseFailed, message, "ServiceFailed")
 		return ctrl.Result{}, err
 	}
-	created, err := r.reconcileSessionStatefulSet(ctx, session, nil, statefulSet)
+	created, err := r.reconcileSessionStatefulSet(ctx, session, current, statefulSet)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -1101,7 +1134,7 @@ func (r *SessionReconciler) deleteSessionWorkspaceForReset(ctx context.Context, 
 
 func (r *SessionReconciler) startSessionAfterReset(ctx context.Context, session *kelos.Session, statefulSet *appsv1.StatefulSet) (ctrl.Result, error) {
 	if statefulSet == nil {
-		return r.createSessionStatefulSet(ctx, session)
+		return r.prepareSessionStatefulSet(ctx, session, nil)
 	}
 	if statefulSet.DeletionTimestamp != nil {
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
@@ -1121,8 +1154,17 @@ func (r *SessionReconciler) startSessionAfterReset(ctx context.Context, session 
 		}
 		return ctrl.Result{Requeue: true}, nil
 	}
+	// A toggle during reset must reach the template before scaling up. Resolve
+	// all inputs together, including any manual MCP and mount changes.
+	if sessionTemplateUsesAgora(statefulSet) != (session.Spec.Agora != nil) {
+		return r.prepareSessionStatefulSet(ctx, session, statefulSet)
+	}
 	if session.Spec.Agora != nil {
-		if err := r.ensureAgoraMailbox(ctx, session); err != nil && !r.agoraRecheckUnavailable(ctx, session, err) {
+		err := r.ensureAgoraMailbox(ctx, session)
+		var unavailable *agoraUnavailable
+		if errors.As(err, &unavailable) {
+			r.reportAgoraRecheckFailure(ctx, session, err)
+		} else if err != nil {
 			_ = r.updateSessionStatus(ctx, session, nil, kelos.SessionPhaseFailed, "Cannot restart after reset. Check the Session's Agora Secret and controller configuration", "AgoraResetFailed")
 			return ctrl.Result{}, err
 		}

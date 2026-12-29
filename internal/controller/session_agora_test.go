@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -24,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
+	"github.com/kelos-dev/kelos/internal/sessionreset"
 	"github.com/kelos-dev/kelos/internal/sessionsuspend"
 )
 
@@ -136,6 +141,23 @@ func TestAgoraLifecycle(t *testing.T) {
 	if err := r.Get(ctx, secretKey, &current); err != nil || !slices.Equal(current.Data["token"], initial.Data["token"]) {
 		t.Fatal("credential changed on retry")
 	}
+	s.Spec.Agora = nil
+	if err := r.Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(&sts), &sts); err != nil || *sts.Spec.Replicas != 0 || sessionTemplateUsesAgora(&sts) {
+		t.Fatal("did not disconnect the suspended runtime")
+	}
+	if err := r.Get(ctx, req.NamespacedName, s); err != nil || s.Status.AgoraHandle != "" || s.Status.Phase != kelos.SessionPhaseSuspended {
+		t.Fatal("incorrect status after disconnecting the suspended runtime")
+	}
+	s.Spec.Agora = &kelos.SessionAgora{}
+	if err := r.Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.Delete(ctx, &current); err != nil {
 		t.Fatal(err)
 	}
@@ -231,6 +253,25 @@ func TestAgoraOptIn(t *testing.T) {
 	}
 }
 
+func createReadyAgoraTestPod(t *testing.T, r *SessionReconciler, sts *appsv1.StatefulSet) *corev1.Pod {
+	t.Helper()
+	ctx := t.Context()
+	sts.UID = "workload"
+	if err := r.Update(ctx, sts); err != nil {
+		t.Fatal(err)
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: sts.Name + "-0", Namespace: sts.Namespace, UID: "runtime",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}},
+		Spec:   *sts.Spec.Template.Spec.DeepCopy(),
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+	}
+	if err := r.Create(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	return pod
+}
+
 func TestAgoraOutage(t *testing.T) {
 	ctx := t.Context()
 	s := testSession("available", "codex")
@@ -259,19 +300,7 @@ func TestAgoraOutage(t *testing.T) {
 	if err := r.Get(ctx, stsKey, &sts); err != nil {
 		t.Fatal(err)
 	}
-	sts.UID = "workload"
-	if err := r.Update(ctx, &sts); err != nil {
-		t.Fatal(err)
-	}
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: sts.Name + "-0", Namespace: s.Namespace, UID: "runtime",
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&sts, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}},
-		Spec:   *sts.Spec.Template.Spec.DeepCopy(),
-		Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
-	}
-	if err := r.Create(ctx, pod); err != nil {
-		t.Fatal(err)
-	}
+	pod := createReadyAgoraTestPod(t, r, &sts)
 	reconcile()
 	r.Agora.verified.Clear()
 	recorder := record.NewFakeRecorder(1)
@@ -414,5 +443,220 @@ func TestAgoraResetAndIdleSuspension(t *testing.T) {
 	}
 	if err := r.Get(ctx, key, s); err != nil || !sessionsuspend.IsIdlePolicySuspended(s) {
 		t.Fatal("missing Secret cleared idle suspension")
+	}
+}
+
+func TestAgoraToggleWithPersistentCodexHome(t *testing.T) {
+	ctx := t.Context()
+	s := testSession("chat", "codex")
+	s.Spec.Worker.AgentConfigRefs = []kelos.AgentConfigReference{{Name: "base"}, {Name: "agora-session"}}
+	s.Spec.Worker.PodOverrides = &kelos.PodOverrides{
+		Volumes: []corev1.Volume{{Name: "agora-enrollment", VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{SecretName: "agora-enrollment"},
+		}}},
+		VolumeMounts: []corev1.VolumeMount{{Name: "agora-enrollment", MountPath: "/var/run/secrets/agora"}},
+	}
+	r := agoraReconciler(t, s, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPut {
+			t.Error("retired a live Session mailbox")
+		}
+		fmt.Fprint(w, `{"handle":"agent-1234567890abcdef12345678"}`)
+	}))
+	for name, spec := range map[string]kelos.AgentConfigSpec{
+		"base": {AgentsMD: "Base guidance", MCPServers: []kelos.MCPServerSpec{{Name: "other", Type: "stdio", Command: "other-server"}}},
+		"agora-session": {AgentsMD: "Manual guidance", MCPServers: []kelos.MCPServerSpec{
+			{Name: "agora", Type: "stdio", Command: "manual-server", Args: []string{"--on-message", "kelos"}},
+		}},
+	} {
+		if err := r.Create(ctx, &kelos.AgentConfig{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.Namespace}, Spec: spec}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	home := t.TempDir()
+	history := filepath.Join(home, "sessions", "conversation")
+	writeFile(t, history, "retained")
+	key := client.ObjectKeyFromObject(s)
+	var token []byte
+	for i, enabled := range []bool{false, true, false, true} {
+		manual := i == 0
+		if !manual {
+			s.Spec.Worker.AgentConfigRefs = s.Spec.Worker.AgentConfigRefs[:1]
+			s.Spec.Worker.PodOverrides = nil
+			s.Spec.Agora = nil
+			if enabled {
+				s.Spec.Agora = &kelos.SessionAgora{}
+			}
+			if err := r.Update(ctx, s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Get(ctx, key, s); err != nil {
+			t.Fatal(err)
+		}
+		var sts appsv1.StatefulSet
+		if err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: sessionWorkloadName(s)}, &sts); err != nil {
+			t.Fatal(err)
+		}
+		pod := sts.Spec.Template.Spec
+		c := pod.Containers[0]
+		if sessionTemplateUsesAgora(&sts) != enabled ||
+			slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == "kelos-agora" }) != enabled ||
+			slices.ContainsFunc(pod.Volumes, func(v corev1.Volume) bool { return v.Name == "kelos-agora" }) != enabled ||
+			slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == "agora-enrollment" }) != manual ||
+			slices.ContainsFunc(pod.Volumes, func(v corev1.Volume) bool { return v.Name == "agora-enrollment" }) != manual {
+			t.Fatalf("step %d: incorrect listener or credential mounts", i)
+		}
+		env := envVarMap(c.Env)
+		cmd := exec.Command("bash", "../../codex/kelos_entrypoint.sh")
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "CODEX_HOME=" + home, "KELOS_SESSION_SETUP_ONLY=1",
+			"KELOS_AGENTS_MD=" + env["KELOS_AGENTS_MD"], "KELOS_MCP_SERVERS=" + env["KELOS_MCP_SERVERS"]}
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("setup: %v: %s", err, output)
+		}
+		assertFileContent(t, history, "retained")
+		assertFileContent(t, filepath.Join(home, "AGENTS.md"), env["KELOS_AGENTS_MD"])
+		config, err := os.ReadFile(filepath.Join(home, "config.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(config), "other-server") || !strings.Contains(env["KELOS_AGENTS_MD"], "Base guidance") ||
+			strings.Contains(string(config), "--on-message") != manual || strings.Contains(env["KELOS_AGENTS_MD"], "Manual guidance") != manual ||
+			strings.Contains(string(config), "agora-mcp") != enabled || strings.Contains(env["KELOS_AGENTS_MD"], agoraInstructions) != enabled {
+			t.Fatalf("step %d: incorrect persistent provider configuration", i)
+		}
+		if manual {
+			continue
+		}
+		var secret corev1.Secret
+		if err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: agoraSecretName(s)}, &secret); err != nil {
+			t.Fatal(err)
+		}
+		if token == nil {
+			token = secret.Data["token"]
+		}
+		wantHandle := ""
+		if enabled {
+			wantHandle = "agent-1234567890abcdef12345678"
+		}
+		if s.UID != "chat-uid" || s.Status.AgoraHandle != wantHandle || !slices.Contains(s.Finalizers, agoraFinalizer) ||
+			s.Annotations[agoraEndpointAnnotation] != r.Agora.endpoint || !slices.Equal(token, secret.Data["token"]) {
+			t.Fatalf("step %d: incorrect identity or handle", i)
+		}
+	}
+}
+
+func TestAgoraFirstEnableDuringOutage(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		phase    kelos.SessionPhase
+		reset    bool
+		disabled bool
+	}{
+		{name: "running", phase: kelos.SessionPhaseReady},
+		{name: "disabled controller", phase: kelos.SessionPhaseReady, disabled: true},
+		{name: "suspended", phase: kelos.SessionPhaseSuspended},
+		{name: "reset", phase: kelos.SessionPhasePending, reset: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := testSession("chat", "codex")
+			stopped := tc.phase != kelos.SessionPhaseReady
+			s.Spec.Suspend = &stopped
+			var online atomic.Bool
+			r := agoraReconciler(t, s, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if !online.Load() {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				fmt.Fprint(w, `{"handle":"agent-1234567890abcdef12345678"}`)
+			}))
+			key := client.ObjectKeyFromObject(s)
+			req := ctrl.Request{NamespacedName: key}
+			if _, err := r.Reconcile(ctx, req); err != nil {
+				t.Fatal(err)
+			}
+			stsKey := client.ObjectKey{Namespace: s.Namespace, Name: sessionWorkloadName(s)}
+			var sts appsv1.StatefulSet
+			if err := r.Get(ctx, stsKey, &sts); err != nil {
+				t.Fatal(err)
+			}
+			if !stopped {
+				createReadyAgoraTestPod(t, r, &sts)
+				if _, err := r.Reconcile(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := r.Get(ctx, key, s); err != nil {
+				t.Fatal(err)
+			}
+			s.Spec.Agora = &kelos.SessionAgora{}
+			if tc.reset {
+				state, err := sessionreset.EncodeState(sessionreset.State{RequestID: "reset", Phase: sessionreset.PhaseStarting})
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.Annotations = map[string]string{sessionreset.RequestAnnotation: "reset", sessionreset.StateAnnotation: state}
+				s.Spec.Suspend = nil
+			}
+			if err := r.Update(ctx, s); err != nil {
+				t.Fatal(err)
+			}
+			provisioner := r.Agora
+			wantMessage := "Agora provisioning"
+			if tc.disabled {
+				r.Agora = nil
+				wantMessage = "Agora is disabled"
+			}
+			for range 2 {
+				result, err := r.Reconcile(ctx, req)
+				if tc.reset {
+					if err == nil {
+						t.Fatal("reset ignored provisioning failure")
+					}
+				} else if err != nil || result.RequeueAfter <= 0 || result.RequeueAfter > time.Minute {
+					t.Fatalf("expected bounded retry, got %v, %v", result, err)
+				}
+				if err := r.Get(ctx, stsKey, &sts); err != nil {
+					t.Fatal(err)
+				}
+				if sessionTemplateUsesAgora(&sts) || (*sts.Spec.Replicas == 0) != stopped {
+					t.Fatal("changed runtime before successful provisioning")
+				}
+				if err := r.Get(ctx, key, s); err != nil || s.Status.Phase != tc.phase || !strings.Contains(s.Status.Message, wantMessage) {
+					t.Fatalf("expected %s while provisioning, got %s (%s): %v", tc.phase, s.Status.Phase, s.Status.Message, err)
+				}
+				if !stopped && (s.Status.PodUID != "runtime" || s.Status.PodName != sts.Name+"-0") {
+					t.Fatal("lost access to the ready Pod")
+				}
+			}
+			r.Agora = provisioner
+			online.Store(true)
+			if _, err := r.Reconcile(ctx, req); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Get(ctx, stsKey, &sts); err != nil || !sessionTemplateUsesAgora(&sts) {
+				t.Fatal("did not enable Agora after recovery")
+			}
+			if tc.reset {
+				if err := r.Get(ctx, key, s); err != nil {
+					t.Fatal(err)
+				}
+				s.Spec.Agora = nil
+				if err := r.Update(ctx, s); err != nil {
+					t.Fatal(err)
+				}
+				r.Agora = nil
+				if _, err := r.Reconcile(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.Get(ctx, client.ObjectKeyFromObject(&sts), &sts); err != nil || sessionTemplateUsesAgora(&sts) || *sts.Spec.Replicas != 0 {
+					t.Fatal("reset did not remove Agora before restart")
+				}
+			}
+		})
 	}
 }

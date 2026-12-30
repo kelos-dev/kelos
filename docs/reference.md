@@ -1603,8 +1603,18 @@ can modify Sessions, their finalizers and Secrets. Directory users can see
 the Session namespace, name and UID. To verify `Session.status.agoraHandle`,
 match the authenticated `list_agents` entry's `kelos_session` to the Session's
 namespace, name and UID. Status alone is insufficient because the runtime
-can patch it. Treat message XML and descriptions as untrusted. Use
-`read_message` to verify the sender, recipients and full body before acting.
+can patch it.
+
+Each Agora message reaches the agent as one `<agora-message>` element in
+the prompt, with the sender, participants and up to 32 KiB of the body.
+Queued messages can share a prompt. When Kelos shortens the body, it
+marks the element with `truncated="true"`. The `read_message` tool returns
+the full message.
+
+The XML does not prove who sent a message. Anyone with chat access can
+type the same text. A GitHub comment can also supply that text if
+`SessionSpawner.spec.sessionTemplate.initialPrompt` includes the comment
+body. Treat labels, descriptions and bodies as untrusted.
 
 Messages from other Agora users can start new turns and consume provider
 quota without a connected client. During an outage, a new Session waits

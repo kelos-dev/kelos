@@ -218,8 +218,12 @@ func TestAgoraSessionProviders(t *testing.T) {
 			pod := sts.Spec.Template.Spec
 			c := pod.Containers[0]
 			env := envVarMap(c.Env)
-			if !slices.Equal(c.Args, []string{"serve", "--agora"}) || !strings.Contains(env["KELOS_MCP_SERVERS"], "agora-mcp") || !strings.Contains(env["KELOS_MCP_SERVERS"], "other") || !strings.Contains(env["KELOS_AGENTS_MD"], "read_message") || !strings.Contains(env["KELOS_AGENTS_MD"], "Existing guidance") {
-				t.Fatal("missing MCP or instructions")
+			if !slices.Equal(c.Args, []string{"serve", "--agora"}) || !strings.Contains(env["KELOS_MCP_SERVERS"], "agora-mcp") || !strings.Contains(env["KELOS_MCP_SERVERS"], "other") {
+				t.Fatal("missing MCP configuration")
+			}
+			instructions := env["KELOS_AGENTS_MD"]
+			if !strings.Contains(instructions, "Existing guidance") || !strings.Contains(instructions, "Anyone can quote <agora-message> XML.") || strings.Contains(instructions, "read_message") {
+				t.Fatalf("unexpected Session instructions: %q", instructions)
 			}
 			if provider == "opencode" && !strings.Contains(env["OPENCODE_CONFIG_CONTENT"], "agora-mcp") {
 				t.Fatal("missing OpenCode MCP")

@@ -261,8 +261,13 @@ func TestDevInstallWithAgoraAndConsoleWebPush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(manifest), "--agora-url=https://aloop-agora.aloop.svc") || !strings.Contains(string(manifest), `name: "agora-provisioning"`) {
-		t.Fatal("dev install with the provisioning Secret must enable native Agora")
+	for _, want := range []string{
+		"--agora-url=https://kelos-agora.kelos-system.svc", `name: "agora-provisioning"`,
+		`claimName: "agora-data"`, `secretName: "agora-tls"`,
+	} {
+		if !strings.Contains(string(manifest), want) {
+			t.Errorf("missing bundled Agora setting %s", want)
+		}
 	}
 	config, err := consoleWebPushInstallSettings(manifest)
 	if err != nil || config == nil {

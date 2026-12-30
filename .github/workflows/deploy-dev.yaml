@@ -170,7 +170,6 @@ jobs:
             --ignore-not-found
 
           artifact_args=()
-          counts_args=()
           if [ "${KELOS_NAMESPACE}" = default ]; then
             # A Pending claim can bind on first use, but a deleting claim blocks scheduling.
             artifact_claim=$(kubectl get pvc kelos-console-artifacts --namespace kelos-system --ignore-not-found \
@@ -182,7 +181,11 @@ jobs:
                 --set-string consoleServer.artifacts.claimName=kelos-console-artifacts
               )
             fi
+          fi
 
+          agora_secret=$(kubectl get secret agora-provisioning --namespace kelos-system --ignore-not-found -o name)
+          counts_args=()
+          if [ -n "$agora_secret" ] && [ "${KELOS_NAMESPACE}" = default ]; then
             counts_secret=$(kubectl get secret agora-counts --namespace kelos-system --ignore-not-found \
               -o go-template='{{if not .metadata.deletionTimestamp}}{{if and .data.token (index .data "ca.crt")}}ready{{else}}invalid{{end}}{{end}}')
             if [ "$counts_secret" = invalid ]; then
@@ -193,7 +196,6 @@ jobs:
               counts_args=(
                 --set consoleServer.agoraMessageCounts.enabled=true
                 --set-string consoleServer.agoraMessageCounts.namespace=default
-                --set-string consoleServer.agoraMessageCounts.url=https://aloop-agora.aloop.svc
                 --set-string consoleServer.agoraMessageCounts.secretName=agora-counts
                 --set-string consoleServer.agoraMessageCounts.caSecretName=agora-counts
               )
@@ -252,19 +254,59 @@ jobs:
                 cpu: 100m
                 memory: 128Mi
           EOF
-          agora_secret=$(kubectl get secret agora-provisioning --namespace kelos-system --ignore-not-found -o name)
           if [ -n "$agora_secret" ]; then
+            agora_ca=$(kubectl get secret agora-ca --namespace kelos-system --ignore-not-found -o name)
+            if [ -z "$agora_ca" ]; then
+              echo "Secret kelos-system/agora-ca is required for bundled Agora" >&2
+              exit 1
+            fi
+            kubectl apply -n kelos-system -f - <<'EOF'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: agora-data
+          spec:
+            accessModes: [ReadWriteOnce]
+            resources:
+              requests:
+                storage: 1Gi
+          ---
+          apiVersion: cert-manager.io/v1
+          kind: Issuer
+          metadata:
+            name: agora-ca
+          spec:
+            ca:
+              secretName: agora-ca
+          ---
+          apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: kelos-agora
+          spec:
+            secretName: agora-tls
+            dnsNames:
+              - kelos-agora.kelos-system.svc
+            issuerRef:
+              name: agora-ca
+          EOF
             cat >> /tmp/kelos-dev-values.yaml <<'EOF'
           agora:
             enabled: true
-            url: https://aloop-agora.aloop.svc
             provisioningSecretName: agora-provisioning
+            bundled:
+              enabled: true
+              claimName: agora-data
+              tlsSecretName: agora-tls
           EOF
           fi
           bin/kelos install -f /tmp/kelos-dev-values.yaml \
             "${artifact_args[@]}" \
             "${counts_args[@]}" \
             --set-string consoleServer.defaultNamespace="${KELOS_NAMESPACE}"
+          if [ -n "$agora_secret" ]; then
+            kubectl rollout status deployment/kelos-agora -n kelos-system --timeout=300s
+          fi
           kubectl patch service kelos-console-server -n kelos-system --type=merge \
             --patch '{"spec":{"ports":[{"name":"http","nodePort":30080,"port":80,"protocol":"TCP","targetPort":"http"}]}}'
           kubectl rollout restart deployment/kelos-controller-manager -n kelos-system

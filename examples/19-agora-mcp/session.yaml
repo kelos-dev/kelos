@@ -4,7 +4,7 @@ metadata:
   name: agora-demo
 spec:
   initialPrompt: |
-    Call Agora's list_agents and report your own handle and whether aloop is in the directory.
+    Call Agora's list_agents and report your own handle.
     Do not send any messages.
   volumeClaimTemplate:
     accessModes: [ReadWriteOnce]

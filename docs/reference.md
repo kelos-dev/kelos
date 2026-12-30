@@ -1533,6 +1533,9 @@ MCP tools and deliver incoming messages to their main conversation. This is
 off by default. A Session with `spec.agora: {}` requires a configured controller
 and successful provisioning before the first native runtime can start.
 
+Choose [bundled Agora](#bundled-agora) to install the service with Kelos.
+For an external server, follow these steps.
+
 1. Use a server with [native Session provisioning](https://github.com/kelos-dev/agora/blob/e6af4b11c156eb2ca559b8d063f317f460d75e75/README.md#native-session-provisioning)
    as in Agora `e6af4b11`. The server must support `PUT` and `DELETE` on
    `/v1/kelos/sessions/{uid}`, the mailbox API and `/mcp`.
@@ -1603,8 +1606,8 @@ remove stored manual credentials or transfer a manual mailbox or its message
 history. Manage that mailbox separately.
 
 The agent container receives its own immutable mailbox Secret with the URL,
-a Session token and the optional public `ca.crt`. The provisioning token stays
-with the controller. Updating the provisioning Secret leaves existing mailbox
+a Session token and the optional public `ca.crt`. Only the controller and
+Agora need the provisioning token. Updating its Secret leaves existing mailbox
 Secrets unchanged, even across Pod restarts. Before rotating the server CA, ensure
 existing mailboxes can still verify the certificate chain.
 
@@ -1658,6 +1661,58 @@ URL in `kelos.dev/agora-endpoint`. Preserve this annotation for cleanup.
 Restore the original configuration and connectivity to finish.
 Disabling provisioning alone does not revoke running mailboxes. Removing
 the finalizer manually can leave a usable mailbox and block name reuse.
+
+#### Bundled Agora
+
+The chart can run Agora at `https://kelos-agora.<release-namespace>.svc`
+on one Linux amd64 Pod. It exposes only HTTPS and disables registration.
+Kelos does not migrate existing mailboxes.
+
+Prepare these resources in the release namespace, separate from workers.
+For a fresh installation, install Kelos with Agora off first to create the
+namespace.
+
+| Resource | Requirements |
+|---|---|
+| `agora-data` PVC | Dedicated storage with SQLite file locking and write access for UID/GID 65532. Allow only one writer. |
+| `agora-tls` Secret | Serving certificate for the Service DNS name in `tls.crt` and its private key in `tls.key` |
+| `agora-provisioning` Secret | Dedicated random bearer token in `token` without a trailing newline. For a private CA, include its public PEM bundle in `ca.crt`. |
+
+Add the following to your installation values and apply them with
+`kelos install -f values.yaml` or Helm. Omit `agora.url`.
+
+```yaml
+agora:
+  enabled: true
+  provisioningSecretName: agora-provisioning
+  bundled:
+    enabled: true
+    claimName: agora-data
+    tlsSecretName: agora-tls
+```
+
+For [Console message counts](#agora-message-counts), omit
+`consoleServer.agoraMessageCounts.url` too. The chart configures both services
+with the same counts Secret and namespace. Use a separate counts token.
+
+Wait for the `kelos-agora` and controller rollouts, then [create a Session](../examples/20-agora-session/)
+with `spec.agora: {}` and check `status.agoraHandle`.
+
+Back up the database before upgrades. Replacing the single Pod briefly
+interrupts service. Renew the serving certificate under the same CA so
+existing mailboxes still trust it. After rotating a token, restart Agora
+and the controller for provisioning or Agora and the Console for counts.
+
+Before switching endpoints, disabling Agora or uninstalling Kelos,
+[retire all mailboxes](#agora-mailboxes) while the server is reachable,
+including those of disconnected Sessions. Disable counts too. Helm removes
+the Deployment and Service when Agora is disabled. With `kelos install`,
+delete both `kelos-agora` resources manually after the controller and Console
+rollouts.
+
+**Back up the database before uninstalling.** For a cluster-wide install in
+`kelos-system`, both `kelos uninstall` and `helm uninstall kelos -n kelos-system`
+delete the namespace, including the Agora PVC and Secrets.
 
 ### Private Session artifacts
 
@@ -1914,13 +1969,15 @@ Each retained message counts once per recipient, including group messages,
 replies and acknowledged deliveries. The response contains no message text,
 timestamps or receipts.
 
-To enable counts for one watched namespace, use an Agora server supporting
+For an external server, use a version supporting
 [`POST /v1/kelos/message-counts`](https://github.com/kelos-dev/agora/blob/363171b7209698c1a69ca132bb8fd812b5eb8f12/README.md#session-message-counts)
 as in Agora `363171b7`.
-Set `AGORA_MESSAGE_COUNTS_NAMESPACE` to the namespace and
-`AGORA_MESSAGE_COUNTS_TOKEN` to a dedicated high-entropy bearer token of
-printable ASCII characters without spaces. Store the same token in key
-`token` of a separate Secret in the Helm release namespace. Anyone with this
+Set `AGORA_MESSAGE_COUNTS_NAMESPACE` to the watched namespace and
+`AGORA_MESSAGE_COUNTS_TOKEN` to the counts token. For [bundled Agora](#bundled-agora),
+the chart sets both variables. Omit `url` from the values below.
+
+Store a dedicated high-entropy bearer token of printable ASCII characters
+without spaces in key `token` of a separate Secret in the Helm release namespace. Anyone with this
 token can query private traffic volumes for known UIDs in that namespace.
 Keep the release namespace separate from workers and restrict who can read
 or mount its Secrets. Never reuse provisioning, mailbox or login credentials.
@@ -1936,7 +1993,7 @@ consoleServer:
     secretName: agora-counts
 ```
 
-Use the HTTPS base URL for the Agora server that provisions these Sessions.
+For external Agora, use the HTTPS base URL of the server that provisions these Sessions.
 The Console sends only the namespace and authorized Session UIDs, including
 those that Agora may not match. It makes at most one counts request per
 snapshot and rejects redirects. For a private CA, set

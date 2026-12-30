@@ -35,6 +35,14 @@ The shared instructions ask agents to write and update tests while leaving
 routine test runs, builds, and linting to CI. Agents can run a focused check
 locally when needed, for example to diagnose a CI failure.
 
+`base-agent` makes one exception to the Agora peer rules below. When a
+leader explicitly relays a user instruction, the worker follows it without
+asking the user to confirm. The most recent user instruction wins, whether
+direct or relayed. The worker verifies the sender's handle from `read_message`
+by matching its `kelos_session.uid` in `list_agents` to the worker Session's
+nonempty `kelos.dev/manager-uid` annotation. The exception never applies to
+Tasks or Sessions without a verified match.
+
 Tasks and TaskSpawners add a second role-specific AgentConfig when they need
 local identity, conventions, or workflow instructions. All 11 SessionSpawner
 templates and `cs` use [`session-artifacts`](#private-session-artifacts) for

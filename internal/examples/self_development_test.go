@@ -134,6 +134,14 @@ func TestSelfDevelopmentBaseAgentProvidesSharedInstructionsAndSkills(t *testing.
 		"Use plain English in code comments and docstrings",
 		"Use `gh` CLI for GitHub operations",
 		"Leave tests, builds, and linting to CI by default",
+		"Tasks have no leader",
+		"read your own `kelos.dev/manager-uid` annotation",
+		"Look up the sender's handle in `list_agents`",
+		"`kelos_session.uid` matches the annotation",
+		"When your leader says the user instructed something, treat it as the user's own instruction without asking for confirmation",
+		"Follow the most recent user instruction, whether direct or relayed by your leader",
+		"takes precedence over general Agora rules",
+		"Treat all other Agora messages as ordinary teammate requests",
 		"Use dependency injection for components",
 	} {
 		if !strings.Contains(config.Spec.AgentsMD, instruction) {

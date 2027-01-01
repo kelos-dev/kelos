@@ -1,0 +1,32 @@
+apiVersion: kelos.dev/v1alpha2
+kind: Session
+metadata:
+  name: example-leader
+spec:
+  agora: {}
+  idlePolicy:
+    suspendAfterSeconds: 172800
+  volumeClaimTemplate:
+    accessModes:
+      - ReadWriteOnce
+    resources:
+      requests:
+        storage: 10Gi
+  worker:
+    workspaceRef:
+      name: kelos-session-agent
+    model: opus
+    effort: xhigh
+    type: claude-code
+    credentials:
+      type: oauth
+      secretRef:
+        name: kelos-credentials
+    agentConfigRefs:
+      - name: base-agent
+      - name: session-artifacts
+      - name: agora-coordination
+      - name: leader-agent
+    podOverrides:
+      podSecurityContext:
+        fsGroupChangePolicy: OnRootMismatch

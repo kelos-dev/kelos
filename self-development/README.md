@@ -487,6 +487,55 @@ cs my-session
 The script fails if the name already exists and prints the namespaced
 `kelos session connect` command after creation.
 
+## Independent leader Sessions
+
+The [leader template](sessions/leader.yaml) is opt-in. Dev releases skip
+`sessions/`. Each named Claude Code leader gets its own 10Gi workspace and native
+Agora mailbox, starts without an initial task and suspends after 48 idle
+hours. Connecting resumes it. Deleting the Session deletes its workspace.
+
+First enable [native Agora provisioning](../docs/reference.md#agora-mailboxes)
+on a cluster with a default StorageClass. The namespace needs the
+[`kelos-session-agent` Workspace](session-workspaces.yaml), `personal-github-token`
+(`GITHUB_TOKEN`), `kelos-credentials` (`CLAUDE_CODE_OAUTH_TOKEN` for OAuth),
+[`base-agent`](base-agent.yaml) and [`session-artifacts`](session-artifacts.yaml).
+Apply the two instruction sets once per namespace. Skip manual enrollment.
+
+```sh
+ns=default
+kubectl -n "$ns" apply -f self-development/agora-coordination.yaml \
+  -f self-development/sessions/leader-agent.yaml
+```
+
+Choose an unused name and save a separate file outside the repo for each
+leader. Use `create` first so a name collision leaves the existing Session
+untouched. If creation fails, the example removes the copy it just wrote.
+
+```sh
+name=docs-lead
+file="$HOME/$name.yaml"
+(
+  set -C
+  sed "s/example-leader/$name/" < self-development/sessions/leader.yaml > "$file" || exit 1
+  kubectl -n "$ns" create --save-config -f "$file" || {
+    rm "$file"
+    exit 1
+  }
+) && kelos -n "$ns" session connect "$name"
+```
+
+To update that leader, edit a [mutable field](../docs/reference.md#session)
+such as `spec.idlePolicy.suspendAfterSeconds` in its saved copy, keep the
+same name and namespace, then run `kubectl -n "$ns" apply -f "$file"`.
+Reconnect with `kelos -n "$ns" session connect "$name"`. For a different
+workspace or effort, create another leader under a fresh name.
+
+Give the leader its scope in chat. Its managed role covers its own Session.
+Unless the leader already has access, an operator must create or verify
+separate native worker Sessions in the same namespace and set each worker's
+[`kelos.dev/manager-uid`](../docs/reference.md#session) annotation to the
+leader's UID. The graph link grants no access. Leave leaders unannotated.
+
 ## Private Session artifacts
 
 [`session-artifacts`](session-artifacts.yaml) supplies instructions only.

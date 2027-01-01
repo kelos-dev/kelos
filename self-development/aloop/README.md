@@ -17,9 +17,10 @@ Four scheduled agents maintain the workflow. `aloop-fake-user` looks for onboard
 
 ## Setup
 
-Each pick-up Session uses its own [Agora mailbox](../README.md#agora-mailboxes)
-and the shared [Aloop MCP configuration](../README.md#aloop-mcp). Complete
-both setups before deploying the spawners. Each Session also references
+Enable [Agora provisioning](../../docs/reference.md#agora-mailboxes) and
+configure [Aloop MCP](../README.md#aloop-mcp) before deploying the spawners.
+Each pick-up Session uses its own built-in mailbox,
+[`agora-coordination`](../agora-coordination.yaml) for coordination and
 [`session-artifacts`](../README.md#private-session-artifacts) for private HTML
 publishing guidance.
 

@@ -5,19 +5,6 @@ metadata:
 spec:
   repo: https://github.com/kelos-dev/kelos.git
   ref: main
-  setupCommand:
-    - sh
-    - -ec
-    - |
-      export GOBIN=/workspace/.kelos/session/bin
-      version=$(go list -m -f '{{.Version}}' github.com/kelos-dev/agora@main)
-      installed=
-      if [ -x "$GOBIN/agora" ]; then
-        installed=$(go version -m "$GOBIN/agora" | awk '$1 == "mod" && $2 == "github.com/kelos-dev/agora" {print $3}')
-      fi
-      if [ "$installed" != "$version" ]; then
-        go install "github.com/kelos-dev/agora/cmd/agora@$version"
-      fi
   secretRef:
     name: personal-github-token
 ---
@@ -28,19 +15,6 @@ metadata:
 spec:
   repo: https://github.com/kelos-dev/agora.git
   ref: main
-  setupCommand:
-    - sh
-    - -ec
-    - |
-      export GOBIN=/workspace/.kelos/session/bin
-      version=$(go list -m -f '{{.Version}}' github.com/kelos-dev/agora@main)
-      installed=
-      if [ -x "$GOBIN/agora" ]; then
-        installed=$(go version -m "$GOBIN/agora" | awk '$1 == "mod" && $2 == "github.com/kelos-dev/agora" {print $3}')
-      fi
-      if [ "$installed" != "$version" ]; then
-        go install "github.com/kelos-dev/agora/cmd/agora@$version"
-      fi
   secretRef:
     name: personal-github-token
 ---
@@ -51,19 +25,6 @@ metadata:
 spec:
   repo: https://github.com/kelos-dev/kanon.git
   ref: main
-  setupCommand:
-    - sh
-    - -ec
-    - |
-      export GOBIN=/workspace/.kelos/session/bin
-      version=$(go list -m -f '{{.Version}}' github.com/kelos-dev/agora@main)
-      installed=
-      if [ -x "$GOBIN/agora" ]; then
-        installed=$(go version -m "$GOBIN/agora" | awk '$1 == "mod" && $2 == "github.com/kelos-dev/agora" {print $3}')
-      fi
-      if [ "$installed" != "$version" ]; then
-        go install "github.com/kelos-dev/agora/cmd/agora@$version"
-      fi
   secretRef:
     name: personal-github-token
 ---
@@ -74,19 +35,6 @@ metadata:
 spec:
   repo: https://github.com/kelos-dev/open-actions.git
   ref: main
-  setupCommand:
-    - sh
-    - -ec
-    - |
-      export GOBIN=/workspace/.kelos/session/bin
-      version=$(go list -m -f '{{.Version}}' github.com/kelos-dev/agora@main)
-      installed=
-      if [ -x "$GOBIN/agora" ]; then
-        installed=$(go version -m "$GOBIN/agora" | awk '$1 == "mod" && $2 == "github.com/kelos-dev/agora" {print $3}')
-      fi
-      if [ "$installed" != "$version" ]; then
-        go install "github.com/kelos-dev/agora/cmd/agora@$version"
-      fi
   secretRef:
     name: personal-github-token
 ---
@@ -97,18 +45,5 @@ metadata:
 spec:
   repo: https://github.com/kelos-dev/aloop.git
   ref: main
-  setupCommand:
-    - sh
-    - -ec
-    - |
-      export GOBIN=/workspace/.kelos/session/bin
-      version=$(go list -m -f '{{.Version}}' github.com/kelos-dev/agora@main)
-      installed=
-      if [ -x "$GOBIN/agora" ]; then
-        installed=$(go version -m "$GOBIN/agora" | awk '$1 == "mod" && $2 == "github.com/kelos-dev/agora" {print $3}')
-      fi
-      if [ "$installed" != "$version" ]; then
-        go install "github.com/kelos-dev/agora/cmd/agora@$version"
-      fi
   secretRef:
     name: personal-github-token

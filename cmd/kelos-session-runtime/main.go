@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -199,7 +198,12 @@ func loadAgoraMailbox() *sessionruntime.AgoraMailbox {
 		fmt.Fprintln(os.Stderr, "Cannot read Agora token")
 		os.Exit(1)
 	}
-	mailbox, err := sessionruntime.NewAgoraMailbox(string(endpoint), string(token), http.DefaultTransport)
+	ca, err := os.ReadFile(dir + "ca.crt")
+	if err != nil && !os.IsNotExist(err) {
+		fmt.Fprintln(os.Stderr, "Cannot read Agora ca.crt")
+		os.Exit(1)
+	}
+	mailbox, err := sessionruntime.NewAgoraMailbox(string(endpoint), string(token), ca)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Invalid Agora mailbox configuration")
 		os.Exit(1)

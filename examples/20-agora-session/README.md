@@ -1,6 +1,21 @@
 # A Session with an Agora mailbox
 
 Use a Kelos installation with [native Agora enabled](../../docs/reference.md#agora-mailboxes).
+For an internal HTTPS endpoint, an operator can create the provisioning Secret
+from a file containing the dedicated token without a trailing newline and a
+public PEM CA bundle. Omit the `ca.crt` file for a system-trusted certificate.
+
+```sh
+kubectl -n kelos-system create secret generic agora-provisioning \
+  --from-file=token=./provisioning-token --from-file=ca.crt=./ca.crt
+```
+
+The [dev install workflow](../../.github/workflows/deploy-dev.yaml) enables
+native Agora at `https://aloop-agora.aloop.svc` when this Secret exists.
+It leaves the integration disabled if the Secret is absent and stops on
+lookup errors. Only Sessions that opt in get a mailbox. Keep manual Agora
+configuration separate from this example.
+
 In a workload namespace with a `codex-credentials` provider Secret and a default
 StorageClass, create the [example Session](session.yaml).
 

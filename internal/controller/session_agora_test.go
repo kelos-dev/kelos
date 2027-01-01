@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -34,14 +35,17 @@ import (
 
 func TestAgoraProvisionerConfiguration(t *testing.T) {
 	for _, endpoint := range []string{"", "http://mail.test", "https://", "https://user@mail.test", "https://mail.test?q", "https://mail.test/#fragment"} {
-		if _, err := NewAgoraProvisioner(endpoint, "synthetic"); err == nil {
+		if _, err := NewAgoraProvisioner(endpoint, "synthetic", nil); err == nil {
 			t.Errorf("accepted %q", endpoint)
 		}
 	}
 	for _, token := range []string{"", "has spaces", "trailing\n"} {
-		if _, err := NewAgoraProvisioner("https://mail.test", token); err == nil {
+		if _, err := NewAgoraProvisioner("https://mail.test", token, nil); err == nil {
 			t.Error("accepted invalid token")
 		}
+	}
+	if _, err := NewAgoraProvisioner("https://mail.test", "synthetic", []byte{}); err == nil {
+		t.Error("accepted empty ca.crt")
 	}
 }
 
@@ -58,11 +62,11 @@ func agoraReconciler(t *testing.T, s *kelos.Session, handler http.Handler) *Sess
 	ts := httptest.NewTLSServer(handler)
 	t.Cleanup(ts.Close)
 	var err error
-	r.Agora, err = NewAgoraProvisioner(ts.URL+"/proxy/", "synthetic-provision")
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw})
+	r.Agora, err = NewAgoraProvisioner(ts.URL+"/proxy/", "synthetic-provision", ca)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Agora.client.Transport = ts.Client().Transport
 	return r
 }
 
@@ -121,6 +125,10 @@ func TestAgoraLifecycle(t *testing.T) {
 	if err := r.Get(ctx, secretKey, &initial); err != nil {
 		t.Fatal(err)
 	}
+	if len(initial.Data) != 3 || !slices.Equal(initial.Data["ca.crt"], r.Agora.ca) ||
+		string(initial.Data["url"]) != r.Agora.endpoint || string(initial.Data["token"]) == r.Agora.token {
+		t.Fatal("expected only the public CA, endpoint and a distinct mailbox credential")
+	}
 	if err := reconcile(); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +183,7 @@ func TestAgoraLifecycle(t *testing.T) {
 	if err := reconcile(); err == nil {
 		t.Fatal("removed finalizer while disabled")
 	}
-	r.Agora, _ = NewAgoraProvisioner("https://other.test", "synthetic")
+	r.Agora, _ = NewAgoraProvisioner("https://other.test", "synthetic", nil)
 	if err := reconcile(); err == nil || !strings.Contains(err.Error(), "original") {
 		t.Fatal("accepted a different authority")
 	}
@@ -188,6 +196,42 @@ func TestAgoraLifecycle(t *testing.T) {
 	}
 	if err := r.Get(ctx, req.NamespacedName, s); !apierrors.IsNotFound(err) || deletes.Load() != 2 {
 		t.Fatal("cleanup did not finish")
+	}
+}
+
+func TestAgoraExistingSecretWithoutCA(t *testing.T) {
+	s := testSession("chat", "codex")
+	s.Spec.Agora = &kelos.SessionAgora{}
+	r := agoraReconciler(t, s, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"handle":"agent-1234567890abcdef12345678"}`)
+	}))
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: agoraSecretName(s), Namespace: s.Namespace,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(s, kelos.GroupVersion.WithKind("Session"))},
+		},
+		Immutable: new(true),
+		Data:      map[string][]byte{"url": []byte(r.Agora.endpoint), "token": []byte("synthetic-mailbox")},
+	}
+	ctx := t.Context()
+	if err := r.Create(ctx, secret); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(s), s); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ensureAgoraMailbox(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Status.AgoraHandle != "agent-1234567890abcdef12345678" {
+		t.Fatal("existing mailbox was not verified")
+	}
+	var stored corev1.Secret
+	if err := r.Get(ctx, client.ObjectKeyFromObject(secret), &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.ResourceVersion != secret.ResourceVersion || len(stored.Data) != 2 || string(stored.Data["token"]) != "synthetic-mailbox" {
+		t.Fatal("modified an existing immutable mailbox")
 	}
 }
 
@@ -347,7 +391,7 @@ func (t *agoraTimeoutTransport) RoundTrip(*http.Request) (*http.Response, error)
 }
 
 func TestAgoraTimeout(t *testing.T) {
-	p, err := NewAgoraProvisioner("https://mail.test", "synthetic")
+	p, err := NewAgoraProvisioner("https://mail.test", "synthetic", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

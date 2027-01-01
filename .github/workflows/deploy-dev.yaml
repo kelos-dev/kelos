@@ -252,6 +252,15 @@ jobs:
                 cpu: 100m
                 memory: 128Mi
           EOF
+          agora_secret=$(kubectl get secret agora-provisioning --namespace kelos-system --ignore-not-found -o name)
+          if [ -n "$agora_secret" ]; then
+            cat >> /tmp/kelos-dev-values.yaml <<'EOF'
+          agora:
+            enabled: true
+            url: https://aloop-agora.aloop.svc
+            provisioningSecretName: agora-provisioning
+          EOF
+          fi
           bin/kelos install -f /tmp/kelos-dev-values.yaml \
             "${artifact_args[@]}" \
             "${counts_args[@]}" \

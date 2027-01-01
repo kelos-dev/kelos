@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
+	"github.com/kelos-dev/kelos/internal/agoratls"
 )
 
 const (
@@ -51,12 +52,13 @@ var agoraHandle = regexp.MustCompile(`^agent-[0-9a-f]{24}$`)
 type AgoraProvisioner struct {
 	endpoint string
 	token    string
+	ca       []byte
 	client   http.Client
 	verified *lru.Cache
 	retryAt  atomic.Int64
 }
 
-func NewAgoraProvisioner(endpoint, token string) (*AgoraProvisioner, error) {
+func NewAgoraProvisioner(endpoint, token string, ca []byte) (*AgoraProvisioner, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(endpoint, "?#$") {
 		return nil, errors.New("Agora requires an HTTPS base URL without credentials, query or fragment")
@@ -64,12 +66,17 @@ func NewAgoraProvisioner(endpoint, token string) (*AgoraProvisioner, error) {
 	if token == "" || strings.IndexFunc(token, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
 		return nil, errors.New("a valid Agora provisioning token is required")
 	}
+	transport, err := agoratls.NewTransport(ca)
+	if err != nil {
+		return nil, err
+	}
 	endpoint = strings.TrimRight(endpoint, "/")
 	return &AgoraProvisioner{
 		endpoint: endpoint,
 		token:    token,
+		ca:       ca,
 		verified: lru.New(1024),
-		client:   http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		client:   http.Client{Timeout: 5 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}, nil
 }
 
@@ -209,6 +216,9 @@ func (r *SessionReconciler) ensureAgoraMailbox(ctx context.Context, s *kelos.Ses
 		secret.ObjectMeta = metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}
 		secret.Immutable = new(true)
 		secret.Data = map[string][]byte{"token": []byte(rand.Text()), "url": []byte(p.endpoint)}
+		if p.ca != nil {
+			secret.Data["ca.crt"] = p.ca
+		}
 		if err := controllerutil.SetControllerReference(s, &secret, r.Scheme, controllerutil.WithBlockOwnerDeletion(false)); err != nil {
 			return err
 		}

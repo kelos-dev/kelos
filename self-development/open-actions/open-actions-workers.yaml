@@ -20,6 +20,7 @@ spec:
           state: open
           author: gjkim42
   sessionTemplate:
+    agora: {}
     promptSuggestions: true
     volumeClaimTemplate:
       accessModes:
@@ -40,14 +41,6 @@ spec:
       podOverrides:
         podSecurityContext:
           fsGroupChangePolicy: OnRootMismatch
-        volumes:
-          - name: agora-enrollment
-            secret:
-              secretName: agora-enrollment
-        volumeMounts:
-          - name: agora-enrollment
-            mountPath: /var/run/secrets/agora
-            readOnly: true
         resources:
           requests:
             cpu: "250m"
@@ -67,7 +60,7 @@ spec:
       agentConfigRefs:
         - name: base-agent
         - name: session-artifacts
-        - name: agora-session
+        - name: agora-coordination
         - name: aloop-session
     initialBranch: "open-actions-task-{{.Number}}"
     initialPrompt: |

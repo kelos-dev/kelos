@@ -41,6 +41,7 @@ kind: Session
 metadata:
   name: ${name}
 spec:
+  agora: {}
   volumeClaimTemplate:
     accessModes:
       - ReadWriteOnce
@@ -51,7 +52,7 @@ spec:
     agentConfigRefs:
       - name: base-agent
       - name: session-artifacts
-      - name: agora-session
+      - name: agora-coordination
 ${aloop_ref}
     workspaceRef:
       name: kelos-session-agent
@@ -65,14 +66,6 @@ ${aloop_ref}
     podOverrides:
       podSecurityContext:
         fsGroupChangePolicy: OnRootMismatch
-      volumes:
-        - name: agora-enrollment
-          secret:
-            secretName: agora-enrollment
-      volumeMounts:
-        - name: agora-enrollment
-          mountPath: /var/run/secrets/agora
-          readOnly: true
       env:
         - name: GIT_AUTHOR_NAME
           value: "Gunju Kim"

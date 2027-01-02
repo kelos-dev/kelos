@@ -72,9 +72,6 @@ subjects:
 {{- if has $counts.secretName (list $secretName $provider.secretName .Values.consoleServer.messageSendersSecret .Values.agora.provisioningSecretName) }}
 {{- fail "consoleServer.agoraMessageCounts.secretName must be a dedicated Secret" }}
 {{- end }}
-{{- if not (regexMatch "^https://[^/?#@$[:space:]]+(/[^?#$[:space:]]*)?$" $counts.url) }}
-{{- fail "consoleServer.agoraMessageCounts.url must be an HTTPS base URL" }}
-{{- end }}
 {{- end }}
 {{- if $proxyMode }}
 ---
@@ -151,7 +148,7 @@ spec:
             {{- end }}
             {{- end }}
             {{- if $counts.enabled }}
-            - {{ printf "--agora-counts-url=%s" $counts.url | quote }}
+            - {{ printf "--agora-counts-url=%s" (include "kelos.agoraURL" (dict "root" . "url" $counts.url "field" "consoleServer.agoraMessageCounts.url")) | quote }}
             - {{ printf "--agora-counts-namespace=%s" $counts.namespace | quote }}
             - --agora-counts-token-file=/var/run/secrets/kelos-agora-counts/token
             {{- if $counts.caSecretName }}

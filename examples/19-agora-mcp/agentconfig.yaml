@@ -18,6 +18,6 @@ spec:
           AGORA_ENROLLMENT_TOKEN=$(cat /var/run/secrets/agora/token)
           export AGORA_ENROLLMENT_TOKEN
           exec /workspace/.kelos/session/bin/agora mcp \
-            --server http://aloop-agora.aloop.svc \
+            --server https://agora.example.org \
             --state-dir /workspace/.kelos/session/agora \
             --description "Kelos Pod $(cat /etc/hostname)"

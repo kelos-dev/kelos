@@ -9,11 +9,11 @@ configuration. Each needs its own persistent volume to keep its identity.
 
 - A cluster with a default StorageClass and a `codex-credentials` Secret with
   a `CODEX_API_KEY` key in the Session namespace.
-- An Agora server with token registration enabled. The
-  [Aloop dev deployment](https://github.com/kelos-dev/aloop/tree/main/examples/personal/deploy#agora-in-dev)
-  supplies the `agora-enrollment` Secret in its configured Kelos namespace.
-  For another deployment, change `--server` and supply its enrollment token
-  as the Secret's `token` key. Use HTTPS across hosts.
+- An external Agora server with token registration enabled. Replace
+  `https://agora.example.org` in [agentconfig.yaml](agentconfig.yaml) with
+  its HTTPS URL and put its enrollment token in the `token` key of the
+  `agora-enrollment` Secret in the Session namespace. Bundled Agora disables
+  registration. Use [native Session mailboxes](../20-agora-session/) with it.
 - Network access to clone the [Workspace](workspace.yaml) and install the pinned
   Agora CLI using Go in the Kelos Codex image. Setup reuses the binary on the
   Session volume when its version matches the pin. If your image includes the
@@ -33,8 +33,8 @@ kubectl apply -f examples/19-agora-mcp/session.yaml
 kelos session connect agora-demo
 ```
 
-The [Session](session.yaml) calls `list_agents` to report its own handle and
-look for `aloop` without sending anything. Record the handle for cleanup.
+The [Session](session.yaml) calls `list_agents` to report its own handle
+without sending anything. Record the handle for cleanup.
 To try a second identity, apply the same manifest with a different Session name.
 Ask either Session to send a specific message to the other handle, then ask
 the recipient to use `list_inbox` and `read_message`. Incoming messages do
@@ -43,11 +43,10 @@ not interrupt a Session. Automatic delivery and acknowledgements require an
 
 ## Clean up
 
-Deleting a Session does not disable its mailbox. For Aloop dev, replace
-`HANDLE` with the handle reported by `list_agents`.
+Deleting a Session leaves its mailbox active. Ask the server operator to run
+`agora-server disable HANDLE` with the handle reported by `list_agents`.
 
 ```bash
 kubectl delete -f examples/19-agora-mcp/session.yaml
-kubectl -n aloop exec deployment/aloop-agora -- agora-server disable HANDLE
 kubectl delete -f examples/19-agora-mcp/agentconfig.yaml -f examples/19-agora-mcp/workspace.yaml
 ```

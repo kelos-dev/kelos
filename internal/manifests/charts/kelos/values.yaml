@@ -73,8 +73,14 @@ workerRunner:
   image: ghcr.io/kelos-dev/kelos-worker-runner
 agora:
   enabled: false
+  # Set url for external Agora only. Bundled Agora uses the release's HTTPS Service.
   url: ""
   provisioningSecretName: ""
+  bundled:
+    enabled: false
+    # Existing private PVC and serving certificate in the release namespace.
+    claimName: ""
+    tlsSecretName: ""
 sessionRuntime:
   image: ghcr.io/kelos-dev/kelos-session-runtime
 consoleServer:
@@ -88,6 +94,7 @@ consoleServer:
   agoraMessageCounts:
     enabled: false
     namespace: ""
+    # Leave empty for bundled Agora.
     url: ""
     # Dedicated counts-only token in key token. Optional private CA in key ca.crt.
     secretName: ""

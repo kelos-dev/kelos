@@ -1,0 +1,152 @@
+{{- $agora := .Values.agora }}
+{{- $bundled := $agora.bundled | default dict }}
+{{- if $bundled.enabled }}
+{{- if not $agora.enabled }}
+{{- fail "agora.bundled.enabled requires agora.enabled" }}
+{{- end }}
+{{- $claim := required "agora.bundled.claimName is required" $bundled.claimName }}
+{{- $tls := required "agora.bundled.tlsSecretName is required" $bundled.tlsSecretName }}
+{{- $console := .Values.consoleServer }}
+{{- $counts := $console.agoraMessageCounts | default dict }}
+{{- if eq $claim $console.artifacts.claimName }}
+{{- fail "agora.bundled.claimName must be separate from consoleServer.artifacts.claimName" }}
+{{- end }}
+{{- if and $counts.enabled (not $console.enabled) }}
+{{- fail "bundled Agora message counts require consoleServer.enabled" }}
+{{- end }}
+{{- $provider := get $console.auth $console.auth.mode | default dict }}
+{{- $consoleSecrets := list $console.secretName $provider.secretName $console.messageSendersSecret $counts.secretName $counts.caSecretName }}
+{{- if has $agora.provisioningSecretName $consoleSecrets }}
+{{- fail "agora.provisioningSecretName must be a dedicated Secret" }}
+{{- end }}
+{{- if or (eq $tls $agora.provisioningSecretName) (has $tls $consoleSecrets) }}
+{{- fail "agora.bundled.tlsSecretName must be a dedicated Secret" }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kelos-agora
+  namespace: {{ .Release.Namespace }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: kelos
+    app.kubernetes.io/component: agora
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kelos-agora
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: kelos
+    app.kubernetes.io/component: agora
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kelos
+      app.kubernetes.io/component: agora
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kelos
+        app.kubernetes.io/component: agora
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agora
+          image: ghcr.io/kelos-dev/agora@sha256:f11568975df3ffa10f962eecaab5ecf198b0aa195be89fd3333e9ba1704317b6
+          env:
+            - name: AGORA_ADDR
+              value: 127.0.0.1:8080
+            - name: AGORA_DATA
+              value: /data/agora.db
+            # SQLite needs a writable directory when large counts queries spill to disk.
+            - name: SQLITE_TMPDIR
+              value: /data
+            - name: AGORA_REGISTRATION
+              value: disabled
+            - name: AGORA_KELOS_PROVISIONING_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $agora.provisioningSecretName | quote }}
+                  key: token
+            {{- if $counts.enabled }}
+            - name: AGORA_MESSAGE_COUNTS_NAMESPACE
+              value: {{ $counts.namespace | quote }}
+            - name: AGORA_MESSAGE_COUNTS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $counts.secretName | quote }}
+                  key: token
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+        - name: tls
+          image: ghostunnel/ghostunnel:v1.12.1-distroless@sha256:7e7bb3177fb734bcab67f3926f857dd5ea8b8e09236ba383b20c9151c3e62668
+          args:
+            - server
+            - --listen=:8443
+            - --target=127.0.0.1:8080
+            - --cert=/tls/tls.crt
+            - --key=/tls/tls.key
+            # Agora authenticates bearer tokens. Clients use server-only TLS.
+            - --disable-authentication
+            - --quiet=conns
+            - --timed-reload=5m
+          ports:
+            - name: https
+              containerPort: 8443
+          readinessProbe:
+            httpGet:
+              scheme: HTTPS
+              path: /healthz
+              port: https
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $claim | quote }}
+        - name: tls
+          secret:
+            secretName: {{ $tls | quote }}
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+{{- end }}

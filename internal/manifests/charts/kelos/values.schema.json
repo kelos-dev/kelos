@@ -24,7 +24,16 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "url": { "type": "string" },
-        "provisioningSecretName": { "type": "string" }
+        "provisioningSecretName": { "type": "string" },
+        "bundled": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "claimName": { "type": "string" },
+            "tlsSecretName": { "type": "string" }
+          }
+        }
       }
     },
     "controller": {

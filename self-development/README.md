@@ -72,18 +72,23 @@ Enable [Agora provisioning](../docs/reference.md#agora-mailboxes) on the
 controller. All SessionSpawner templates and `cs` set `agora: {}` in every
 namespace so each Session gets its own built-in mailbox.
 
-### Dev Console message counts
+[Deploy to Dev](../.github/workflows/deploy-dev.yaml) enables [bundled Agora](../docs/reference.md#bundled-agora)
+when `agora-provisioning` exists. Provide these Secrets in `kelos-system`.
 
-When `KELOS_NAMESPACE` is `default`, [Deploy to Dev](../.github/workflows/deploy-dev.yaml)
-enables Agora message counts if the operator provides `kelos-system/agora-counts`.
-This Secret must contain the dedicated counts token for `default` in `token`
-and the PEM CA bundle for `https://aloop-agora.aloop.svc` in `ca.crt`.
-Keep the counts token separate from login and provisioning credentials.
-A missing or deleting Secret leaves counts off. A failed lookup or a missing
-or empty key stops installation.
+| Secret | Contents |
+|---|---|
+| `agora-provisioning` | Dedicated provisioning `token` and public PEM CA certificate in `ca.crt` |
+| `agora-ca` | `kubernetes.io/tls` Secret with the matching CA certificate and signing key |
+| `agora-counts` (optional) | Separate counts `token` for `default` and the same `ca.crt` |
 
-Everyone signed in with the shared dev Console token can see traffic counts
-between verified Session mailboxes in `default`. Counts do not include message text.
+The workflow applies the `agora-data` claim and configures cert-manager to
+issue and renew `agora-tls` for `kelos-agora.kelos-system.svc`. Keep `agora-ca`
+stable. Immutable mailbox Secrets retain the CA they were created with.
+
+When `KELOS_NAMESPACE` is `default`, a missing or deleting `agora-counts`
+leaves counts off. A failed lookup or an empty or missing key stops the install.
+With counts enabled, everyone signed in with the shared dev Console token can
+see counts between verified Session mailboxes in `default`, without message text.
 
 ## Spawners
 

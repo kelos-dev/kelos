@@ -10,11 +10,9 @@ kubectl -n kelos-system create secret generic agora-provisioning \
   --from-file=token=./provisioning-token --from-file=ca.crt=./ca.crt
 ```
 
-The [dev install workflow](../../.github/workflows/deploy-dev.yaml) enables
-native Agora at `https://aloop-agora.aloop.svc` when this Secret exists.
-It leaves the integration disabled if the Secret is absent and stops on
-lookup errors. Only Sessions that opt in get a mailbox. Keep manual Agora
-configuration separate from this example.
+The [dev installation](../../self-development/README.md#agora-mailboxes)
+uses bundled Agora at `https://kelos-agora.kelos-system.svc`. Only Sessions
+that opt in get a mailbox. Keep manual Agora configuration separate.
 
 In a workload namespace with a `codex-credentials` provider Secret and a default
 StorageClass, create the [example Session](session.yaml).

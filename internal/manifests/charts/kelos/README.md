@@ -374,16 +374,21 @@ If `CODEX_AUTH_JSON` does not include `client_id` (top-level or `tokens.client_i
 
 ## Agora mailboxes
 
-To allow Sessions to opt in with `spec.agora: {}`, set `agora.enabled: true`,
-`agora.url` to the HTTPS base URL, and `agora.provisioningSecretName` to a
-Secret in the release namespace. Its `token` key must match the Agora server's
-dedicated `AGORA_KELOS_PROVISIONING_TOKEN`. For a private CA, add the public
-PEM CA bundle as `ca.crt` in that Secret. The controller and newly provisioned
-mailboxes use it for Agora HTTPS only. Omit the key for system trust.
-Keep workers outside the release namespace. Provisioning defaults to disabled.
-Delete opted-in Sessions while Agora remains reachable before disabling the
-integration or uninstalling.
-See [setup and recovery](https://github.com/kelos-dev/kelos/blob/main/docs/reference.md#agora-mailboxes).
+Set `agora.enabled: true` to let Sessions opt in with `spec.agora: {}`.
+Set `agora.provisioningSecretName` to a dedicated Secret in the release
+namespace with the provisioning `token` and, for a private CA, its public
+PEM bundle in `ca.crt`. Keep workers outside this namespace.
+
+For external Agora, set `agora.url` to the HTTPS base URL and match the
+token to the server's `AGORA_KELOS_PROVISIONING_TOKEN`. [Retire mailboxes](https://github.com/kelos-dev/kelos/blob/main/docs/reference.md#agora-mailboxes)
+before changing endpoints, disabling Agora or uninstalling.
+
+### Bundled Agora
+
+Set `agora.bundled.enabled: true` and omit `agora.url`. Provide an existing
+private PVC in `agora.bundled.claimName` and a TLS Secret for
+`kelos-agora.<release-namespace>.svc` in `agora.bundled.tlsSecretName`.
+See [setup and removal](https://github.com/kelos-dev/kelos/blob/main/docs/reference.md#bundled-agora).
 
 ## Kelos Console
 
@@ -462,7 +467,8 @@ shared token can see the same counts. With OIDC or GitHub, each viewer needs
 Session list access and chat access to both ends of each flow.
 
 Under `consoleServer.agoraMessageCounts`, provide a watched `namespace`
-separate from the release namespace, the Agora HTTPS base `url` and a dedicated
+separate from the release namespace, the HTTPS base `url` for external Agora
+(omit for [bundled Agora](#bundled-agora)) and a dedicated
 `secretName` with the counts-only `token`. Keep this Secret separate from
 Console login, send-only and Agora provisioning credentials. The optional
 `caSecretName` can reference the same counts Secret or another Secret containing

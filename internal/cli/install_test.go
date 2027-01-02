@@ -529,6 +529,32 @@ func TestInstallCommand_DryRunOmitsCRDs(t *testing.T) {
 	}
 }
 
+func TestInstallCommand_BundledAgora(t *testing.T) {
+	cmd := NewRootCommand()
+	cmd.SetArgs([]string{"install", "--dry-run", "-f", "-", "--version", "v1.2.3"})
+	cmd.SetIn(strings.NewReader(`agora:
+  enabled: true
+  provisioningSecretName: mail-provisioner
+  bundled:
+    enabled: true
+    claimName: mail-data
+    tlsSecretName: mail-tls
+`))
+	output := captureStdout(t, func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, want := range []string{
+		"--agora-url=https://kelos-agora.kelos-system.svc", "image: ghcr.io/kelos-dev/agora@sha256:",
+		`claimName: "mail-data"`, `secretName: "mail-tls"`, `name: "mail-provisioner"`,
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}
+
 func TestInstallCommand_VersionFlag(t *testing.T) {
 	cmd := NewRootCommand()
 	cmd.SetArgs([]string{"install", "--dry-run", "--version", "v0.5.0"})

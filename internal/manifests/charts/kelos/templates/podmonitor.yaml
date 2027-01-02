@@ -1,10 +1,5 @@
 {{- if .Values.podMonitor.enabled }}
 ---
-# PodMonitor for the Kelos control-plane pods (controller manager, webhook
-# servers, slack server). They all carry app.kubernetes.io/name: kelos and
-# expose the metrics port (8080). console-server is explicitly excluded: it
-# shares the app.kubernetes.io/name: kelos label but its 8080 port serves the
-# web app (named "http"), not Prometheus metrics.
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
@@ -28,12 +23,14 @@ spec:
     matchLabels:
       app.kubernetes.io/name: kelos
     matchExpressions:
-      # Exclude the console-server web app, which shares the name label but does
-      # not expose a Prometheus metrics port.
+      # Console and Agora share the name label but expose no metrics port.
       - key: app.kubernetes.io/component
         operator: NotIn
         values:
           - console-server
+          {{- if (.Values.agora.bundled | default dict).enabled }}
+          - agora
+          {{- end }}
   podMetricsEndpoints:
     - port: metrics
       interval: {{ .Values.podMonitor.interval }}

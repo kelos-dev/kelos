@@ -161,8 +161,8 @@ func TestTaskPipelineReconcilePassesStageResults(t *testing.T) {
 		t.Fatalf("completed pipeline status = %#v", updated.Status)
 	}
 	succeeded := apiMeta.FindStatusCondition(updated.Status.Conditions, kelos.TaskPipelineConditionSucceeded)
-	if succeeded == nil || succeeded.Status != metav1.ConditionTrue {
-		t.Fatalf("Succeeded condition = %#v, want True", succeeded)
+	if succeeded == nil || succeeded.Status != metav1.ConditionTrue || succeeded.Message != "All pipeline stages succeeded" {
+		t.Fatalf("Succeeded condition = %#v, want True with every stage succeeded", succeeded)
 	}
 }
 

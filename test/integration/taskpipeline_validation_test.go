@@ -1,11 +1,16 @@
 package integration
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
 )
@@ -83,6 +88,119 @@ var _ = Describe("TaskPipeline API validation", func() {
 			{"focus": "tests"},
 		}}
 		Expect(k8sClient.Create(ctx, pipeline, client.DryRunAll)).NotTo(Succeed())
+	})
+
+	It("accepts stage when expressions", func() {
+		pipeline := validPipeline("when-expressions")
+		pipeline.Spec.Stages[1].When = []kelos.PipelineWhenExpression{
+			{
+				Input:    `{{index .Stages "plan" 0 "Results" "route"}}`,
+				Operator: kelos.PipelineWhenOperatorIn,
+				Values:   []string{"implement"},
+			},
+			{
+				Input:    `{{index .Stages "plan" 0 "Results" "risk"}}`,
+				Operator: kelos.PipelineWhenOperatorNotIn,
+				Values:   []string{"high", "needs review", "a"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, pipeline, client.DryRunAll)).To(Succeed())
+	})
+
+	It("rejects an unknown when expression operator", func() {
+		pipeline := validPipeline("unknown-when-operator")
+		pipeline.Spec.Stages[1].When = []kelos.PipelineWhenExpression{{
+			Input:    "value",
+			Operator: "Equals",
+			Values:   []string{"value"},
+		}}
+		err := k8sClient.Create(ctx, pipeline, client.DryRunAll)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("spec.stages[1].when[0].operator"))
+	})
+
+	It("rejects a when expression without values", func() {
+		pipeline := validPipeline("when-without-values")
+		pipeline.Spec.Stages[1].When = []kelos.PipelineWhenExpression{{
+			Input:    "value",
+			Operator: kelos.PipelineWhenOperatorIn,
+		}}
+		err := k8sClient.Create(ctx, pipeline, client.DryRunAll)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("spec.stages[1].when[0].values"))
+	})
+
+	It("rejects a when expression with an empty input", func() {
+		pipeline := validPipeline("when-empty-input")
+		pipeline.Spec.Stages[1].When = []kelos.PipelineWhenExpression{{
+			Operator: kelos.PipelineWhenOperatorIn,
+			Values:   []string{"value"},
+		}}
+		err := k8sClient.Create(ctx, pipeline, client.DryRunAll)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("spec.stages[1].when[0].input"))
+	})
+
+	It("rejects more than eight when expressions on a stage", func() {
+		pipeline := validPipeline("too-many-when-expressions")
+		for i := 0; i < 9; i++ {
+			pipeline.Spec.Stages[1].When = append(pipeline.Spec.Stages[1].When, kelos.PipelineWhenExpression{
+				Input:    "value",
+				Operator: kelos.PipelineWhenOperatorIn,
+				Values:   []string{"value"},
+			})
+		}
+		err := k8sClient.Create(ctx, pipeline, client.DryRunAll)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("spec.stages[1].when: Too many"))
+	})
+
+	It("rejects more than 32 when expression values", func() {
+		pipeline := validPipeline("too-many-when-values")
+		values := make([]string, 33)
+		for i := range values {
+			values[i] = fmt.Sprintf("value-%d", i)
+		}
+		pipeline.Spec.Stages[1].When = []kelos.PipelineWhenExpression{{
+			Input:    "value",
+			Operator: kelos.PipelineWhenOperatorIn,
+			Values:   values,
+		}}
+		err := k8sClient.Create(ctx, pipeline, client.DryRunAll)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("spec.stages[1].when[0].values: Too many"))
+	})
+
+	DescribeTable("rejects when expression values with surrounding whitespace",
+		func(name, value string) {
+			pipeline := validPipeline("when-padded-" + name)
+			pipeline.Spec.Stages[1].When = []kelos.PipelineWhenExpression{{
+				Input:    "value",
+				Operator: kelos.PipelineWhenOperatorIn,
+				Values:   []string{"docs", value},
+			}}
+			err := k8sClient.Create(ctx, pipeline, client.DryRunAll)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.stages[1].when[0].values[1]"))
+			Expect(err.Error()).To(ContainSubstring("should match"))
+		},
+		Entry("trailing newline", "newline", "incident\n"),
+		Entry("leading space", "space", " incident"),
+		Entry("trailing vertical tab", "vtab", "incident\v"),
+		Entry("trailing next line", "nel", "incident\u0085"),
+		Entry("trailing no-break space", "nbsp", "incident\u00a0"),
+		Entry("leading line separator", "lsep", "\u2028incident"),
+		Entry("whitespace only", "blank", " "),
+	)
+
+	It("accepts the conditional pipeline example", func() {
+		data, err := os.ReadFile(filepath.Join("..", "..", "examples", "07-task-pipeline", "conditional-pipeline.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		pipeline := &kelos.TaskPipeline{}
+		Expect(yaml.UnmarshalStrict(data, pipeline)).To(Succeed())
+		pipeline.Namespace = ns
+		Expect(pipeline.Spec.Stages[1].When).NotTo(BeEmpty())
+		Expect(k8sClient.Create(ctx, pipeline, client.DryRunAll)).To(Succeed())
 	})
 
 	It("rejects multiple execution sources", func() {

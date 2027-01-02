@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -24,6 +25,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	restfake "k8s.io/client-go/rest/fake"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -199,6 +201,7 @@ func TestResolveGitHubAppToken_EnterpriseURL(t *testing.T) {
 		name        string
 		repoURL     string
 		enterprise  bool
+		mode        kelos.WorkspaceAgentGitHubToken
 		wantAPIPath string
 	}{
 		{
@@ -211,6 +214,12 @@ func TestResolveGitHubAppToken_EnterpriseURL(t *testing.T) {
 			enterprise:  true,
 			wantAPIPath: "/api/v3/app/installations/67890/access_tokens",
 		},
+		{
+			name:        "read-only enterprise token",
+			enterprise:  true,
+			mode:        kelos.WorkspaceAgentGitHubTokenReadOnly,
+			wantAPIPath: "/api/v3/app/installations/67890/access_tokens",
+		},
 	}
 
 	for _, tt := range tests {
@@ -218,10 +227,14 @@ func TestResolveGitHubAppToken_EnterpriseURL(t *testing.T) {
 			var receivedPath string
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				receivedPath = r.URL.Path
+				if (r.ContentLength > 0) != (tt.mode == kelos.WorkspaceAgentGitHubTokenReadOnly) {
+					t.Errorf("unexpected request length %d for mode %q", r.ContentLength, tt.mode)
+				}
 				w.WriteHeader(http.StatusCreated)
 				json.NewEncoder(w).Encode(map[string]interface{}{
-					"token":      "ghs_test_token",
-					"expires_at": time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339),
+					"token":       "ghs_test_token",
+					"permissions": map[string]string{"contents": "read", "pull_requests": "read"},
+					"expires_at":  time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339),
 				})
 			}))
 			defer server.Close()
@@ -278,7 +291,8 @@ func TestResolveGitHubAppToken_EnterpriseURL(t *testing.T) {
 			}
 
 			workspace := &kelos.WorkspaceSpec{
-				Repo: repoURL,
+				Repo:             repoURL,
+				AgentGitHubToken: tt.mode,
 				SecretRef: &kelos.SecretReference{
 					Name: "github-app-creds",
 				},
@@ -381,11 +395,13 @@ func TestRefreshGitHubAppTokenIfNeeded_NoTokenSecret(t *testing.T) {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(kelos.AddToScheme(scheme))
 
-	cl := fake.NewClientBuilder().WithScheme(scheme).Build()
+	workspace := &kelos.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: "default"}}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
 	r := &TaskReconciler{Client: cl, Scheme: scheme}
 
 	task := &kelos.Task{
 		ObjectMeta: metav1.ObjectMeta{Name: "test-task", Namespace: "default"},
+		Spec:       kelos.TaskSpec{WorkspaceRef: &kelos.WorkspaceReference{Name: workspace.Name}},
 	}
 	next, err := r.refreshGitHubAppTokenIfNeeded(context.Background(), task)
 	if err != nil {
@@ -401,18 +417,24 @@ func TestRefreshGitHubAppTokenIfNeeded_SkipsWhenNotApp(t *testing.T) {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(kelos.AddToScheme(scheme))
 
+	workspace := &kelos.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: "default"}}
+	task := &kelos.Task{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-task", Namespace: "default"},
+		Spec:       kelos.TaskSpec{WorkspaceRef: &kelos.WorkspaceReference{Name: workspace.Name}},
+	}
+
 	// Token secret without the App annotation (PAT-derived).
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-task-github-token",
-			Namespace: "default",
+			Name:            "test-task-github-token",
+			Namespace:       "default",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(task, kelos.GroupVersion.WithKind("Task"))},
 		},
 		Data: map[string][]byte{"GITHUB_TOKEN": []byte("ghp_test")},
 	}
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, secret).Build()
 	r := &TaskReconciler{Client: cl, Scheme: scheme}
 
-	task := &kelos.Task{ObjectMeta: metav1.ObjectMeta{Name: "test-task", Namespace: "default"}}
 	next, err := r.refreshGitHubAppTokenIfNeeded(context.Background(), task)
 	if err != nil {
 		t.Fatalf("refreshGitHubAppTokenIfNeeded() error: %v", err)
@@ -427,11 +449,18 @@ func TestRefreshGitHubAppTokenIfNeeded_SkipsWhenStillFresh(t *testing.T) {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(kelos.AddToScheme(scheme))
 
+	workspace := &kelos.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: "default"}}
+	task := &kelos.Task{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-task", Namespace: "default"},
+		Spec:       kelos.TaskSpec{WorkspaceRef: &kelos.WorkspaceReference{Name: workspace.Name}},
+	}
+
 	expires := time.Now().Add(45 * time.Minute).UTC()
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-task-github-token",
-			Namespace: "default",
+			Name:            "test-task-github-token",
+			Namespace:       "default",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(task, kelos.GroupVersion.WithKind("Task"))},
 			Annotations: map[string]string{
 				githubAppSecretAnnotation: "github-app-creds",
 				tokenExpiresAtAnnotation:  expires.Format(time.RFC3339),
@@ -439,10 +468,9 @@ func TestRefreshGitHubAppTokenIfNeeded_SkipsWhenStillFresh(t *testing.T) {
 		},
 		Data: map[string][]byte{"GITHUB_TOKEN": []byte("ghs_existing")},
 	}
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, secret).Build()
 	r := &TaskReconciler{Client: cl, Scheme: scheme}
 
-	task := &kelos.Task{ObjectMeta: metav1.ObjectMeta{Name: "test-task", Namespace: "default"}}
 	next, err := r.refreshGitHubAppTokenIfNeeded(context.Background(), task)
 	if err != nil {
 		t.Fatalf("refreshGitHubAppTokenIfNeeded() error: %v", err)
@@ -461,6 +489,29 @@ func TestRefreshGitHubAppTokenIfNeeded_SkipsWhenStillFresh(t *testing.T) {
 	}
 }
 
+func TestRefreshGitHubAppTokenIfNeeded_SkipsUnownedSecret(t *testing.T) {
+	workspace := &kelos.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: "default"},
+		Spec:       kelos.WorkspaceSpec{AgentGitHubToken: kelos.WorkspaceAgentGitHubTokenReadOnly},
+	}
+	task := &kelos.Task{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-task", Namespace: "default", UID: "task-uid"},
+		Spec:       kelos.TaskSpec{WorkspaceRef: &kelos.WorkspaceReference{Name: workspace.Name}},
+	}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        githubTokenSecretName(task.Name),
+			Namespace:   task.Namespace,
+			Annotations: map[string]string{githubAppSecretAnnotation: "app"},
+		},
+	}
+	r := newReconcilerWithFakeClient(workspace, secret)
+
+	next, err := r.refreshGitHubAppTokenIfNeeded(context.Background(), task)
+	require.NoError(t, err)
+	require.Zero(t, next)
+}
+
 func TestReconcile_RequeuesSoonAfterTokenRefreshFailure(t *testing.T) {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
@@ -474,8 +525,9 @@ func TestReconcile_RequeuesSoonAfterTokenRefreshFailure(t *testing.T) {
 			Finalizers: []string{taskFinalizer},
 		},
 		Spec: kelos.TaskSpec{
-			Type:   AgentTypeCodex,
-			Prompt: "test",
+			Type:         AgentTypeCodex,
+			Prompt:       "test",
+			WorkspaceRef: &kelos.WorkspaceReference{Name: "ws"},
 		},
 	}
 	job := &batchv1.Job{
@@ -487,8 +539,9 @@ func TestReconcile_RequeuesSoonAfterTokenRefreshFailure(t *testing.T) {
 	}
 	tokenSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-task-github-token",
-			Namespace: "default",
+			Name:            "test-task-github-token",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(task, kelos.GroupVersion.WithKind("Task"))},
+			Namespace:       "default",
 			Annotations: map[string]string{
 				githubAppSecretAnnotation: "github-app-creds",
 				tokenExpiresAtAnnotation:  expires.Format(time.RFC3339),
@@ -497,10 +550,11 @@ func TestReconcile_RequeuesSoonAfterTokenRefreshFailure(t *testing.T) {
 		Data: map[string][]byte{"GITHUB_TOKEN": []byte("ghs_old")},
 	}
 
+	workspace := &kelos.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: "default"}}
 	cl := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(task).
-		WithObjects(task, job, tokenSecret).
+		WithObjects(task, job, tokenSecret, workspace).
 		Build()
 
 	r := &TaskReconciler{
@@ -712,12 +766,20 @@ func TestRefreshGitHubAppTokenIfNeeded_RemintsExpiringToken(t *testing.T) {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(kelos.AddToScheme(scheme))
 
+	task := &kelos.Task{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-task", Namespace: "default"},
+		Spec: kelos.TaskSpec{
+			WorkspaceRef: &kelos.WorkspaceReference{Name: "ws"},
+		},
+	}
+
 	// Token expires in 1 minute, which is inside the 5-minute refresh margin.
 	expires := time.Now().Add(1 * time.Minute).UTC()
 	tokenSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-task-github-token",
-			Namespace: "default",
+			Name:            "test-task-github-token",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(task, kelos.GroupVersion.WithKind("Task"))},
+			Namespace:       "default",
 			Annotations: map[string]string{
 				githubAppSecretAnnotation: "github-app-creds",
 				tokenExpiresAtAnnotation:  expires.Format(time.RFC3339),
@@ -758,13 +820,6 @@ func TestRefreshGitHubAppTokenIfNeeded_RemintsExpiringToken(t *testing.T) {
 		},
 	}
 
-	task := &kelos.Task{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-task", Namespace: "default"},
-		Spec: kelos.TaskSpec{
-			WorkspaceRef: &kelos.WorkspaceReference{Name: "ws"},
-		},
-	}
-
 	next, err := r.refreshGitHubAppTokenIfNeeded(context.Background(), task)
 	if err != nil {
 		t.Fatalf("refreshGitHubAppTokenIfNeeded() error: %v", err)
@@ -798,6 +853,100 @@ func TestRefreshGitHubAppTokenIfNeeded_RemintsExpiringToken(t *testing.T) {
 	if !gotExpires.Equal(newExpiry) {
 		t.Errorf("refreshed expiry = %v, want %v", gotExpires, newExpiry)
 	}
+}
+
+func testWorkspaceTokenClient(t *testing.T, requests *[]bool) *githubapp.TokenClient {
+	t.Helper()
+	httpClient := restfake.CreateHTTPClient(func(req *http.Request) (*http.Response, error) {
+		var body struct {
+			Permissions map[string]string `json:"permissions"`
+		}
+		token := "ghs_default"
+		if req.Body != nil {
+			defer req.Body.Close()
+			require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+			require.Equal(t, map[string]string{"contents": "read", "pull_requests": "read"}, body.Permissions)
+			token = "ghs_restricted"
+		}
+		*requests = append(*requests, body.Permissions != nil)
+
+		w := httptest.NewRecorder()
+		w.WriteHeader(http.StatusCreated)
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+			"token":       token,
+			"expires_at":  time.Now().Add(time.Hour),
+			"permissions": body.Permissions,
+		}))
+
+		return w.Result(), nil
+	})
+
+	return &githubapp.TokenClient{Client: httpClient}
+}
+
+func TestTaskGitHubTokenPermissionChange(t *testing.T) {
+	ctx := context.Background()
+	source := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default"},
+		Data:       testGitHubAppSecretData(t),
+	}
+	ws := &kelos.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: "default"},
+		Spec:       kelos.WorkspaceSpec{Repo: "https://github.com/org/repo", SecretRef: &kelos.SecretReference{Name: source.Name}},
+	}
+	task := &kelos.Task{
+		ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default", UID: "task-uid"},
+		Spec:       kelos.TaskSpec{Worker: &kelos.WorkerSpec{WorkspaceRef: &kelos.WorkspaceReference{Name: ws.Name}}},
+	}
+
+	var requests []bool
+	r := newReconcilerWithFakeClient(source, ws, task)
+	r.TokenClient = testWorkspaceTokenClient(t, &requests)
+	refresh := func() {
+		t.Helper()
+		_, err := r.refreshGitHubAppTokenIfNeeded(ctx, task)
+		require.NoError(t, err)
+	}
+
+	resolved, err := r.resolveGitHubAppToken(ctx, task, &ws.Spec)
+	require.NoError(t, err)
+	require.Equal(t, []bool{false}, requests)
+
+	ws.Spec.AgentGitHubToken = kelos.WorkspaceAgentGitHubTokenReadOnly
+	require.NoError(t, r.Update(ctx, ws))
+	require.Equal(t, []ctrl.Request{{NamespacedName: client.ObjectKeyFromObject(task)}}, r.enqueueTasksForWorkspace(ctx, ws))
+	refresh()
+
+	var secret corev1.Secret
+	key := client.ObjectKey{Namespace: task.Namespace, Name: resolved.SecretRef.Name}
+	require.NoError(t, r.Get(ctx, key, &secret))
+	require.Equal(t, "true", secret.Annotations[githubTokenReadOnlyAnnotation])
+	require.Equal(t, "ghs_restricted", secret.StringData[GitHubTokenSecretKey])
+
+	refresh()
+	require.Equal(t, []bool{false, true}, requests)
+
+	secret.Annotations[tokenExpiresAtAnnotation] = time.Now().Format(time.RFC3339)
+	require.NoError(t, r.Update(ctx, &secret))
+	refresh()
+	require.Equal(t, []bool{false, true, true}, requests)
+
+	ws.Spec.AgentGitHubToken = kelos.WorkspaceAgentGitHubTokenNone
+	require.NoError(t, r.Update(ctx, ws))
+	refresh()
+	require.Len(t, requests, 3)
+
+	ws.Spec.AgentGitHubToken = kelos.WorkspaceAgentGitHubTokenToken
+	require.NoError(t, r.Update(ctx, ws))
+	refresh()
+	require.Equal(t, []bool{false, true, true, false}, requests)
+	require.NoError(t, r.Get(ctx, key, &secret))
+	require.NotContains(t, secret.Annotations, githubTokenReadOnlyAnnotation)
+
+	require.NoError(t, r.Delete(ctx, ws))
+	_, err = r.refreshGitHubAppTokenIfNeeded(ctx, task)
+	require.ErrorContains(t, err, "fetching Workspace")
+	require.Len(t, requests, 4)
 }
 
 func TestResolveGitHubAppToken_PATSecret(t *testing.T) {
@@ -848,6 +997,10 @@ func TestResolveGitHubAppToken_PATSecret(t *testing.T) {
 	if result.SecretRef.Name != "pat-secret" {
 		t.Errorf("secret name = %q, want %q (should be unchanged for PAT)", result.SecretRef.Name, "pat-secret")
 	}
+
+	workspace.AgentGitHubToken = kelos.WorkspaceAgentGitHubTokenReadOnly
+	_, err = r.resolveGitHubAppToken(context.Background(), task, workspace)
+	require.ErrorContains(t, err, "ReadOnly requires GitHub App credentials")
 }
 
 func newReconcilerWithFakeClient(objs ...runtime.Object) *TaskReconciler {

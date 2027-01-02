@@ -9,6 +9,7 @@ import (
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -143,6 +144,19 @@ var _ = Describe("Workspace restricted checkout", func() {
 			Expect(err.Error()).To(ContainSubstring("ghproxy cannot be set when agentGitHubToken is None"))
 		})
 
+		It("requires secretRef and disallows ghproxy for ReadOnly", func() {
+			ws := workspace("read-only", nil)
+			ws.Spec.AgentGitHubToken = kelos.WorkspaceAgentGitHubTokenReadOnly
+			Expect(k8sClient.Create(ctx, ws)).To(MatchError(ContainSubstring("ReadOnly requires a GitHub App secretRef")))
+
+			ws.Spec.SecretRef = &kelos.SecretReference{Name: "github-app"}
+			ws.Spec.GHProxy = &kelos.WorkspaceGHProxy{}
+			Expect(k8sClient.Create(ctx, ws)).To(MatchError(ContainSubstring("ghproxy cannot be set when agentGitHubToken is ReadOnly")))
+
+			ws.Spec.GHProxy = nil
+			Expect(k8sClient.Create(ctx, ws)).To(Succeed())
+		})
+
 		It("accepts ghproxy with agentGitHubToken Token", func() {
 			ws := workspace("ghproxy-token", nil)
 			ws.Spec.SecretRef = &kelos.SecretReference{Name: "github-token"}
@@ -153,7 +167,7 @@ var _ = Describe("Workspace restricted checkout", func() {
 	})
 
 	Context("Task Jobs", func() {
-		createTaskInputs := func(ns string, clone *kelos.WorkspaceClone) {
+		createTaskInputs := func(ns string, mode kelos.WorkspaceAgentGitHubToken, clone *kelos.WorkspaceClone) {
 			createNamespace(ns)
 			Expect(k8sClient.Create(ctx, &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Name: "anthropic-api-key", Namespace: ns},
@@ -170,7 +184,7 @@ var _ = Describe("Workspace restricted checkout", func() {
 					Ref:              "main",
 					SecretRef:        &kelos.SecretReference{Name: "github-token"},
 					Clone:            clone,
-					AgentGitHubToken: kelos.WorkspaceAgentGitHubTokenNone,
+					AgentGitHubToken: mode,
 				},
 			})).Should(Succeed())
 		}
@@ -193,7 +207,7 @@ var _ = Describe("Workspace restricted checkout", func() {
 
 		It("creates a Job whose agent gets the restricted checkout and no GitHub token", func() {
 			const ns = "test-workspace-checkout-job"
-			createTaskInputs(ns, &kelos.WorkspaceClone{Paths: []string{"docs"}, GitDir: kelos.WorkspaceGitDirRemove})
+			createTaskInputs(ns, kelos.WorkspaceAgentGitHubTokenNone, &kelos.WorkspaceClone{Paths: []string{"docs"}, GitDir: kelos.WorkspaceGitDirRemove})
 			Expect(k8sClient.Create(ctx, newTask(ns, "restricted-task", ""))).Should(Succeed())
 
 			job := &batchv1.Job{}
@@ -225,9 +239,24 @@ var _ = Describe("Workspace restricted checkout", func() {
 			}
 		})
 
+		It("rejects a PAT for a read-only Task before creating its Job", func() {
+			const ns = "test-workspace-read-only-pat"
+			createTaskInputs(ns, kelos.WorkspaceAgentGitHubTokenReadOnly, nil)
+			task := newTask(ns, "read-only", "")
+			Expect(k8sClient.Create(ctx, task)).To(Succeed())
+
+			key := types.NamespacedName{Namespace: ns, Name: task.Name}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, key, task)).To(Succeed())
+				g.Expect(task.Status.Phase).To(Equal(kelos.TaskPhaseFailed))
+				g.Expect(task.Status.Message).To(ContainSubstring("ReadOnly requires GitHub App credentials"))
+			}, timeout, interval).Should(Succeed())
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &batchv1.Job{}))).To(BeTrue())
+		})
+
 		It("fails a Task that combines gitDir Remove with a branch", func() {
 			const ns = "test-workspace-checkout-branch"
-			createTaskInputs(ns, &kelos.WorkspaceClone{GitDir: kelos.WorkspaceGitDirRemove})
+			createTaskInputs(ns, kelos.WorkspaceAgentGitHubTokenNone, &kelos.WorkspaceClone{GitDir: kelos.WorkspaceGitDirRemove})
 			Expect(k8sClient.Create(ctx, newTask(ns, "branch-task", "feature-x"))).Should(Succeed())
 
 			task := &kelos.Task{}

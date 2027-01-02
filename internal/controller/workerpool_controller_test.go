@@ -1821,6 +1821,11 @@ func TestWorkerPoolReconciler_RejectsRestrictedWorkspace(t *testing.T) {
 			wantErr: "workspace agentGitHubToken None is not supported by WorkerPools",
 		},
 		{
+			name:    "agentGitHubToken ReadOnly",
+			mutate:  func(ws *kelos.WorkspaceSpec) { ws.AgentGitHubToken = kelos.WorkspaceAgentGitHubTokenReadOnly },
+			wantErr: "workspace agentGitHubToken ReadOnly is not supported by WorkerPools",
+		},
+		{
 			name:   "agentGitHubToken Token",
 			mutate: func(ws *kelos.WorkspaceSpec) { ws.AgentGitHubToken = kelos.WorkspaceAgentGitHubTokenToken },
 		},
@@ -1885,6 +1890,7 @@ func TestWorkerPoolReconciler_AssignTaskChecksWorkspaceRestrictions(t *testing.T
 	}{
 		{name: "existing workers keep serving an unrestricted Workspace", agentGitHubToken: kelos.WorkspaceAgentGitHubTokenToken, wantPhase: kelos.TaskPhasePending, wantPod: "wp-my-pool-0", wantRequeueAfter: 10 * time.Second},
 		{name: "existing workers stop taking Tasks once the Workspace is restricted", agentGitHubToken: kelos.WorkspaceAgentGitHubTokenNone, wantPhase: kelos.TaskPhaseFailed},
+		{name: "existing workers reject a read-only Workspace", agentGitHubToken: kelos.WorkspaceAgentGitHubTokenReadOnly, wantPhase: kelos.TaskPhaseFailed},
 		{name: "existing workers wait while the Workspace is missing", workspaceMissing: true, wantRequeueAfter: 5 * time.Second},
 	}
 	for _, tt := range tests {
@@ -1935,7 +1941,7 @@ func TestWorkerPoolReconciler_AssignTaskChecksWorkspaceRestrictions(t *testing.T
 			}
 			assert.Equal(t, wantAssignment, updatedPod.Annotations[kelos.AnnotationWorkerAssignedTask])
 			if tt.wantPhase == kelos.TaskPhaseFailed {
-				assert.Equal(t, "WorkerPool my-pool cannot run Tasks: Workspace test-workspace: workspace agentGitHubToken None is not supported by WorkerPools", updatedTask.Status.Message)
+				assert.Equal(t, "WorkerPool my-pool cannot run Tasks: Workspace test-workspace: workspace agentGitHubToken "+string(tt.agentGitHubToken)+" is not supported by WorkerPools", updatedTask.Status.Message)
 			}
 		})
 	}

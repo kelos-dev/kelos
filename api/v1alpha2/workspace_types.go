@@ -74,7 +74,7 @@ type WorkspaceClone struct {
 	// the clone. Keep leaves it in place. Remove deletes it, leaving only the
 	// checked-out files, so git commands no longer work in the checkout and
 	// git there cannot fetch paths outside Paths. Remove does not keep the
-	// GitHub token from the agent: with AgentGitHubToken Token the agent can
+	// GitHub token from the agent: with Token or ReadOnly the agent can
 	// still clone the full repository elsewhere, so set AgentGitHubToken to
 	// None as well to keep the rest of the repository out of reach.
 	// Remove cannot be combined with Workspace.spec.remotes, and a Task with
@@ -125,15 +125,16 @@ const (
 	WorkspaceGitDirRemove WorkspaceGitDir = "Remove"
 )
 
-// WorkspaceAgentGitHubToken selects whether the agent container receives the
-// GitHub token from a Workspace's secretRef.
-// +kubebuilder:validation:Enum=Token;None
+// WorkspaceAgentGitHubToken controls the agent's access to the Workspace GitHub token.
+// +kubebuilder:validation:Enum=Token;ReadOnly;None
 type WorkspaceAgentGitHubToken string
 
 const (
 	// WorkspaceAgentGitHubTokenToken gives the agent container the GitHub
 	// token.
 	WorkspaceAgentGitHubTokenToken WorkspaceAgentGitHubToken = "Token"
+	// WorkspaceAgentGitHubTokenReadOnly requests read access to contents and pull requests.
+	WorkspaceAgentGitHubTokenReadOnly WorkspaceAgentGitHubToken = "ReadOnly"
 	// WorkspaceAgentGitHubTokenNone keeps the GitHub token out of the agent
 	// container.
 	WorkspaceAgentGitHubTokenNone WorkspaceAgentGitHubToken = "None"
@@ -142,6 +143,8 @@ const (
 // WorkspaceSpec defines the desired state of Workspace.
 // +kubebuilder:validation:XValidation:rule="!has(self.clone) || !has(self.clone.gitDir) || self.clone.gitDir != 'Remove' || !has(self.remotes) || size(self.remotes) == 0",message="remotes cannot be set when clone.gitDir is Remove"
 // +kubebuilder:validation:XValidation:rule="!has(self.agentGitHubToken) || self.agentGitHubToken != 'None' || !has(self.ghproxy)",message="ghproxy cannot be set when agentGitHubToken is None: the workspace ghproxy forwards agent requests with the secretRef token"
+// +kubebuilder:validation:XValidation:rule="!has(self.agentGitHubToken) || self.agentGitHubToken != 'ReadOnly' || has(self.secretRef)",message="agentGitHubToken ReadOnly requires a GitHub App secretRef"
+// +kubebuilder:validation:XValidation:rule="!has(self.agentGitHubToken) || self.agentGitHubToken != 'ReadOnly' || !has(self.ghproxy)",message="ghproxy cannot be set when agentGitHubToken is ReadOnly"
 type WorkspaceSpec struct {
 	// Repo is the git repository URL to clone.
 	// +kubebuilder:validation:Required
@@ -162,14 +165,13 @@ type WorkspaceSpec struct {
 	// +optional
 	SecretRef *SecretReference `json:"secretRef,omitempty"`
 
-	// AgentGitHubToken selects whether the agent container receives the
-	// GitHub token from SecretRef. Token gives it the token for git and the
-	// GitHub CLI (gh). None uses the token only to clone the repository and
-	// set up the Task or Session branch; the agent container gets no GitHub
-	// token from Kelos. None cannot be combined with GHProxy, which forwards
-	// requests from agent pods with the token. None does not otherwise
-	// restrict the agent's network access. WorkerPools do not support None.
-	// Omit to use Token.
+	// AgentGitHubToken controls the token provided by SecretRef for git and
+	// the GitHub CLI (gh). Token (default) retains the credential's permissions.
+	// ReadOnly requires a GitHub App Secret and requests read access to repository
+	// contents and pull requests. None uses the token only to clone and set up
+	// the Task or Session branch, withholding it from the agent container.
+	// ReadOnly and None cannot be combined with GHProxy or used with WorkerPools.
+	// This setting does not restrict network access or other credentials.
 	// +optional
 	AgentGitHubToken WorkspaceAgentGitHubToken `json:"agentGitHubToken,omitempty"`
 

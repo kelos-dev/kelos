@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -489,7 +491,7 @@ func TestSessionReconcilerKeepsReadyRuntimeAvailableWhenTokenRefreshFails(t *tes
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(session, kelos.GroupVersion.WithKind("Session"))},
 			Annotations: map[string]string{
 				githubAppSecretAnnotation:         source.Name,
-				sessionTokenFingerprintAnnotation: sessionGitHubTokenMintFingerprint(source, server.URL),
+				sessionTokenFingerprintAnnotation: sessionGitHubTokenMintFingerprint(source, server.URL, githubapp.TokenOptions{}),
 				tokenExpiresAtAnnotation:          time.Now().Add(tokenRefreshMargin / 2).UTC().Format(time.RFC3339),
 			},
 		},
@@ -2299,6 +2301,158 @@ func TestSessionGitHubTokenReuseTracksMintInputs(t *testing.T) {
 			if err != nil || !time.Now().Before(remintedExpiry.Add(-tokenRefreshMargin)) {
 				t.Fatalf("re-minted token expiration = %q, err = %v", tokenSecret.Annotations[tokenExpiresAtAnnotation], err)
 			}
+		})
+	}
+}
+
+func TestSessionReadOnlyTokenLifecycle(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, kelos.AddToScheme(scheme))
+
+	session := testSession("permissions", "codex")
+	session.Spec.Worker.WorkspaceRef = &kelos.WorkspaceReference{Name: "ws"}
+	source := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: session.Namespace},
+		Data:       testGitHubAppSecretData(t),
+	}
+	ws := &kelos.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: session.Namespace},
+		Spec:       kelos.WorkspaceSpec{Repo: "https://github.com/org/repo", SecretRef: &kelos.SecretReference{Name: source.Name}},
+	}
+
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(source, ws).Build()
+	var requests []bool
+	r := testSessionReconciler(cl, scheme)
+	r.TokenClient = testWorkspaceTokenClient(t, &requests)
+	resolve := func() *appsv1.StatefulSet {
+		t.Helper()
+		resolved, err := r.resolveSessionGitHubAppToken(ctx, session, &ws.Spec, tokenRefreshMargin)
+		require.NoError(t, err)
+		sts, _, err := r.buildSessionStatefulSet(session, resolved, nil)
+		require.NoError(t, err)
+
+		return sts
+	}
+
+	initial := resolve()
+	require.NotContains(t, initial.Spec.Template.Annotations, githubTokenReadOnlyAnnotation)
+	require.NoError(t, cl.Create(ctx, initial))
+
+	ws.Spec.AgentGitHubToken = kelos.WorkspaceAgentGitHubTokenReadOnly
+	require.NoError(t, cl.Update(ctx, ws))
+	require.NoError(t, r.prepareReadOnlySessionReset(ctx, session, initial))
+	restricted := resolve()
+	require.Equal(t, restricted.Spec.Template, initial.Spec.Template)
+	require.Equal(t, "true", restricted.Spec.Template.Annotations[githubTokenReadOnlyAnnotation])
+	require.Equal(t, restricted.Spec.Template, resolve().Spec.Template)
+	require.Equal(t, []bool{false, true}, requests)
+
+	var secret corev1.Secret
+	key := client.ObjectKey{Namespace: session.Namespace, Name: sessionGitHubTokenSecretName(session.Name)}
+	require.NoError(t, cl.Get(ctx, key, &secret))
+	require.Equal(t, "ghs_restricted", string(secret.Data[GitHubTokenSecretKey]))
+
+	secret.Annotations[tokenExpiresAtAnnotation] = time.Now().Format(time.RFC3339)
+	require.NoError(t, cl.Update(ctx, &secret))
+	_, err := r.refreshSessionGitHubAppTokenIfNeeded(ctx, session, &restricted.Spec.Template.Spec)
+	require.NoError(t, err)
+	require.Equal(t, []bool{false, true, true}, requests)
+
+	require.NoError(t, cl.Delete(ctx, &secret))
+	_, err = r.refreshSessionGitHubAppTokenIfNeeded(ctx, session, &restricted.Spec.Template.Spec)
+	require.NoError(t, err)
+	require.Equal(t, []bool{false, true, true, true}, requests)
+
+	// A draining Pod can still read its mounted Secret after switching to None.
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Namespace: session.Namespace, Name: sessionWorkloadName(session) + "-0",
+		Annotations: restricted.Spec.Template.Annotations,
+	}}
+	require.NoError(t, cl.Create(ctx, pod))
+	ws.Spec.AgentGitHubToken = kelos.WorkspaceAgentGitHubTokenNone
+	resolve()
+	require.Len(t, requests, 4)
+
+	require.NoError(t, cl.Delete(ctx, pod))
+	resolve()
+	require.Equal(t, []bool{false, true, true, true, false}, requests)
+
+	ws.Spec.AgentGitHubToken = kelos.WorkspaceAgentGitHubTokenReadOnly
+	source.Data = map[string][]byte{GitHubTokenSecretKey: []byte("pat")}
+	require.NoError(t, cl.Update(ctx, source))
+	_, err = r.resolveSessionGitHubAppToken(ctx, session, &ws.Spec, tokenRefreshMargin)
+	require.ErrorContains(t, err, "ReadOnly requires GitHub App credentials")
+	require.True(t, isInvalidSessionConfiguration(err))
+}
+
+func TestSessionResetLeavingReadOnly(t *testing.T) {
+	ctx := context.Background()
+	scheme := newTestScheme()
+	state, err := sessionreset.EncodeState(sessionreset.State{RequestID: "reset-1", Phase: sessionreset.PhaseStarting})
+	require.NoError(t, err)
+
+	for _, mode := range []kelos.WorkspaceAgentGitHubToken{kelos.WorkspaceAgentGitHubTokenNone, kelos.WorkspaceAgentGitHubTokenToken} {
+		t.Run(string(mode), func(t *testing.T) {
+			session := testSession("reset-permissions", "codex")
+			session.Annotations = map[string]string{sessionreset.RequestAnnotation: "reset-1", sessionreset.StateAnnotation: state}
+			session.Spec.Worker.WorkspaceRef = &kelos.WorkspaceReference{Name: "ws"}
+			source := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: session.Namespace},
+				Data:       testGitHubAppSecretData(t),
+			}
+			ws := &kelos.Workspace{
+				ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: session.Namespace},
+				Spec: kelos.WorkspaceSpec{
+					Repo:             "https://github.com/org/repo",
+					SecretRef:        &kelos.SecretReference{Name: source.Name},
+					AgentGitHubToken: mode,
+				},
+			}
+
+			cl := fake.NewClientBuilder().WithScheme(scheme).
+				WithStatusSubresource(&kelos.Session{}).
+				WithObjects(session, ws, source).Build()
+			r := testSessionReconciler(cl, scheme)
+			var requests []bool
+			r.TokenClient = testWorkspaceTokenClient(t, &requests)
+
+			// The old Pod and token Secret are gone, but the scaled-down template still exposes the token.
+			previous := ws.Spec.DeepCopy()
+			previous.AgentGitHubToken = kelos.WorkspaceAgentGitHubTokenReadOnly
+			previous.SecretRef.Name = sessionGitHubTokenSecretName(session.Name)
+			sts, _, err := r.buildSessionStatefulSet(session, previous, nil)
+			require.NoError(t, err)
+			sts.Spec.Replicas = ptr.To(int32(0))
+			sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(session, kelos.GroupVersion.WithKind("Session"))}
+			require.NoError(t, cl.Create(ctx, sts))
+
+			_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(session)})
+			require.NoError(t, err)
+			require.Equal(t, []bool{false}, requests)
+
+			var updated appsv1.StatefulSet
+			require.NoError(t, cl.Get(ctx, client.ObjectKeyFromObject(sts), &updated))
+			require.Equal(t, ptr.To(int32(1)), updated.Spec.Replicas)
+
+			spec := &updated.Spec.Template.Spec
+			require.True(t, sessionPodSpecUsesSecret(spec, previous.SecretRef.Name))
+			require.True(t, slices.ContainsFunc(spec.InitContainers, func(c corev1.Container) bool {
+				return c.Name == "git-clone" && containsVolumeMount(c.VolumeMounts, GitHubTokenVolumeName, GitHubTokenMountPath)
+			}), "git-clone needs the token after reset")
+
+			agent := spec.Containers[0]
+			require.Equal(t, kelos.AgentContainerName, agent.Name)
+			wantToken := mode == kelos.WorkspaceAgentGitHubTokenToken
+			require.Equal(t, wantToken, containsVolumeMount(agent.VolumeMounts, GitHubTokenVolumeName, GitHubTokenMountPath), "agent token mount")
+			env := envVarMap(agent.Env)
+			for _, name := range []string{"GITHUB_TOKEN", "GH_TOKEN", "KELOS_GITHUB_TOKEN_FILE"} {
+				_, present := env[name]
+				require.Equal(t, wantToken, present, name)
+			}
+			require.NotContains(t, updated.Spec.Template.Annotations, githubTokenReadOnlyAnnotation)
 		})
 	}
 }

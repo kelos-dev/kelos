@@ -336,7 +336,7 @@ func (r *WorkerPoolReconciler) ensureGitHubAppToken(ctx context.Context, pool *k
 		if err != nil {
 			return nil, 0, fmt.Errorf("workerpool %s: parsing GitHub App credentials: %w", pool.Name, err)
 		}
-		if _, err := mintGitHubAppTokenSecret(ctx, r.Client, r.Scheme, r.TokenClient, pool, tokenSecretName, workspace.SecretRef.Name, workspace.Repo, creds); err != nil {
+		if _, err := mintGitHubAppTokenSecret(ctx, r.Client, r.Scheme, r.TokenClient, pool, tokenSecretName, workspace, creds); err != nil {
 			return nil, 0, fmt.Errorf("workerpool %s: %w", pool.Name, err)
 		}
 	case !metav1.IsControlledBy(&derived, pool):
@@ -360,12 +360,12 @@ func (r *WorkerPoolReconciler) ensureGitHubAppToken(ctx context.Context, pool *k
 		if err != nil {
 			return nil, 0, fmt.Errorf("workerpool %s: parsing GitHub App credentials: %w", pool.Name, err)
 		}
-		if _, err := mintGitHubAppTokenSecret(ctx, r.Client, r.Scheme, r.TokenClient, pool, tokenSecretName, workspace.SecretRef.Name, workspace.Repo, creds); err != nil {
+		if _, err := mintGitHubAppTokenSecret(ctx, r.Client, r.Scheme, r.TokenClient, pool, tokenSecretName, workspace, creds); err != nil {
 			return nil, 0, fmt.Errorf("workerpool %s: %w", pool.Name, err)
 		}
 	}
 
-	next, expiresAt, refreshed, refreshErr := refreshGitHubAppTokenSecret(ctx, r.Client, r.TokenClient, pool.Namespace, tokenSecretName, workspace.Repo)
+	next, expiresAt, refreshed, refreshErr := refreshGitHubAppTokenSecret(ctx, r.Client, r.TokenClient, pool, workspace)
 	if refreshErr != nil {
 		// Non-fatal: the token Secret exists and may still be valid. Log,
 		// emit an event, and requeue to retry before expiry.
@@ -2083,8 +2083,9 @@ func validateWorkerPoolWorkspace(workspace *kelos.WorkspaceSpec) error {
 	if workspaceRemovesGitDir(workspace) {
 		return fmt.Errorf("workspace clone.gitDir Remove is not supported by WorkerPools")
 	}
-	if workspace.AgentGitHubToken == kelos.WorkspaceAgentGitHubTokenNone {
-		return fmt.Errorf("workspace agentGitHubToken None is not supported by WorkerPools")
+	switch workspace.AgentGitHubToken {
+	case kelos.WorkspaceAgentGitHubTokenNone, kelos.WorkspaceAgentGitHubTokenReadOnly:
+		return fmt.Errorf("workspace agentGitHubToken %s is not supported by WorkerPools", workspace.AgentGitHubToken)
 	}
 	return nil
 }

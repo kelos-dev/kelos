@@ -142,6 +142,11 @@ function handleControlResponse(message) {
 
 function handleControlRequest(message) {
   if (message.request?.subtype !== 'interrupt') return;
+  if (pending?.kind === 'question') {
+    // Tini signals both processes during Pod replacement. Exit on stdin EOF
+    // so the runtime starts shutting down before it sees the provider exit.
+    process.on('SIGTERM', () => {});
+  }
   send({
     type: 'control_response',
     response: {

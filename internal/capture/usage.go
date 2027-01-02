@@ -23,20 +23,26 @@ type usageAccumulator interface {
 
 // newUsageAccumulator returns the accumulator for the given agent type, or
 // nil if the type is empty or unknown.
-func newUsageAccumulator(agentType string) usageAccumulator {
+func newUsageAccumulator(agentType string, includeResponse bool) usageAccumulator {
+	response := func(extract func(map[string]any) string) func(map[string]any) string {
+		if !includeResponse {
+			return nil
+		}
+		return extract
+	}
 	switch agentType {
 	case "claude-code":
-		return &lastResultAccumulator{extract: extractClaudeCode}
+		return &lastResultAccumulator{extract: extractClaudeCode, includeFinalText: includeResponse}
 	case "codex":
-		return &sumAccumulator{event: "turn.completed", extract: extractCodexUsage, extractResponse: extractCodexResponse}
+		return &sumAccumulator{event: "turn.completed", extract: extractCodexUsage, extractResponse: response(extractCodexResponse)}
 	case "gemini":
-		return &lastResultAccumulator{extract: extractGemini, extractResponse: extractGeminiResponse}
+		return &lastResultAccumulator{extract: extractGemini, extractResponse: response(extractGeminiResponse)}
 	case "opencode":
-		return &sumAccumulator{event: "step_finish", extract: extractOpencodeUsage, extractResponse: extractOpencodeResponse}
+		return &sumAccumulator{event: "step_finish", extract: extractOpencodeUsage, extractResponse: response(extractOpencodeResponse)}
 	case "copilot":
-		return &sumAccumulator{event: "kelos.usage", extract: extractCopilotUsage, extractResponse: extractCopilotResponse}
+		return &sumAccumulator{event: "kelos.usage", extract: extractCopilotUsage, extractResponse: response(extractCopilotResponse)}
 	case "cursor":
-		return &lastResultAccumulator{extract: extractCursor}
+		return &lastResultAccumulator{extract: extractCursor, includeFinalText: includeResponse}
 	default:
 		return nil
 	}
@@ -49,7 +55,11 @@ func newUsageAccumulator(agentType string) usageAccumulator {
 // When detectDegenerateOutput is enabled, a completed Claude Code run that
 // meets the short-response thresholds also returns an error and a "degenerate" marker.
 func StreamUsage(agentType string, detectDegenerateOutput bool, r io.Reader, w io.Writer) (usage map[string]string, err error) {
-	acc := newUsageAccumulator(agentType)
+	return streamUsage(agentType, detectDegenerateOutput, r, w, true)
+}
+
+func streamUsage(agentType string, detectDegenerateOutput bool, r io.Reader, w io.Writer, includeResponse bool) (usage map[string]string, err error) {
+	acc := newUsageAccumulator(agentType, includeResponse)
 	bw := bufio.NewWriter(w)
 	defer func() {
 		if ferr := bw.Flush(); err == nil {
@@ -120,10 +130,11 @@ func StreamUsage(agentType string, detectDegenerateOutput bool, r io.Reader, w i
 type lastResultAccumulator struct {
 	initialPermissionMode string
 
-	last            map[string]any
-	extract         func(map[string]any) map[string]string
-	extractResponse func(map[string]any) string
-	response        string
+	last             map[string]any
+	includeFinalText bool
+	extract          func(map[string]any) map[string]string
+	extractResponse  func(map[string]any) string
+	response         string
 }
 
 func (a *lastResultAccumulator) addLine(line []byte) {
@@ -148,22 +159,15 @@ func (a *lastResultAccumulator) addLine(line []byte) {
 }
 
 func (a *lastResultAccumulator) result() map[string]string {
-	if a.last == nil && a.response == "" {
-		return nil
-	}
-	var r map[string]string
+	var usage map[string]string
 	if a.last != nil {
-		r = a.extract(a.last)
-	}
-	if a.response != "" {
-		if r == nil {
-			r = make(map[string]string)
-		}
-		if _, ok := r["response"]; !ok {
-			r["response"] = base64.StdEncoding.EncodeToString([]byte(a.response))
+		usage = a.extract(a.last)
+		if a.includeFinalText {
+			a.response, _ = a.last["result"].(string)
 		}
 	}
-	return r
+
+	return withResponse(usage, a.response)
 }
 
 // sumAccumulator adds per-event input/output token counts as the stream is
@@ -194,17 +198,23 @@ func (a *sumAccumulator) addLine(line []byte) {
 }
 
 func (a *sumAccumulator) result() map[string]string {
-	r := tokenResult(a.in, a.out)
-	if a.response != "" {
-		if r == nil {
-			r = make(map[string]string)
-		}
-		r["response"] = base64.StdEncoding.EncodeToString([]byte(a.response))
-	}
-	return r
+	return withResponse(tokenResult(a.in, a.out), a.response)
 }
 
-// extractClaudeCode reads cost, token counts, and the agent response from a claude-code
+func withResponse(usage map[string]string, response string) map[string]string {
+	if response == "" {
+		return usage
+	}
+
+	if usage == nil {
+		usage = make(map[string]string)
+	}
+	usage["response"] = base64.StdEncoding.EncodeToString([]byte(response))
+
+	return usage
+}
+
+// extractClaudeCode reads cost and token counts from a claude-code
 // {"type":"result","total_cost_usd":N,"usage":{"input_tokens":N,"output_tokens":N},"result":"..."} line.
 func extractClaudeCode(m map[string]any) map[string]string {
 	result := make(map[string]string)
@@ -218,9 +228,6 @@ func extractClaudeCode(m map[string]any) map[string]string {
 		if v, ok := usage["output_tokens"]; ok {
 			result["output-tokens"] = formatNumber(v)
 		}
-	}
-	if resp, ok := m["result"].(string); ok && resp != "" {
-		result["response"] = base64.StdEncoding.EncodeToString([]byte(resp))
 	}
 	if len(result) == 0 {
 		return nil
@@ -244,7 +251,7 @@ func extractClaudeCodeCompletion(m map[string]any) claudecode.Result {
 	}
 }
 
-// extractCursor reads token counts and the agent response from a cursor
+// extractCursor reads token counts from a cursor
 // {"type":"result","usage":{"inputTokens":N,"outputTokens":N},"result":"..."} line.
 // Cursor uses camelCase field names instead of claude-code's snake_case.
 func extractCursor(m map[string]any) map[string]string {
@@ -256,9 +263,6 @@ func extractCursor(m map[string]any) map[string]string {
 		if v, ok := usage["outputTokens"]; ok {
 			result["output-tokens"] = formatNumber(v)
 		}
-	}
-	if resp, ok := m["result"].(string); ok && resp != "" {
-		result["response"] = base64.StdEncoding.EncodeToString([]byte(resp))
 	}
 	if len(result) == 0 {
 		return nil

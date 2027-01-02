@@ -1,5 +1,8 @@
 # Empty watches all namespaces. A list installs Roles in each selected namespace.
 watchNamespaces: []
+resultsStorage:
+  backends: []
+controllerServiceAccountAnnotations: {}
 admissionWebhooks:
   enabled: true
 

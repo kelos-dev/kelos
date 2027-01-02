@@ -1,0 +1,41 @@
+apiVersion: kelos.dev/v1alpha2
+kind: TaskPipeline
+metadata:
+  name: file-review
+spec:
+  resultsStorageRef:
+    name: default-gcs
+  stages:
+    - name: review
+      matrix:
+        items:
+          - component: api
+          - component: controller
+      taskTemplate:
+        worker:
+          type: claude-code
+          credentials:
+            type: oauth
+            secretRef:
+              name: claude-credentials
+          workspaceRef:
+            name: my-workspace
+        prompt: |
+          Review the {{.Matrix.component}} component without changing the repository.
+          Save a JSON array of findings as findings.json and evidence as evidence.md.
+    - name: summarize
+      taskTemplate:
+        worker:
+          type: claude-code
+          credentials:
+            type: oauth
+            secretRef:
+              name: claude-credentials
+          workspaceRef:
+            name: my-workspace
+        prompt: |
+          Read findings.json for each component using these results keys.
+          {{range index .Stages "review" -}}
+          {{.Matrix.component}} = {{index .Results "results-key"}}
+          {{end}}
+          Read evidence.md if needed. Save a prioritized report as report.md.

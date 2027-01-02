@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kelos-dev/kelos/internal/results"
 )
 
 const (
@@ -20,10 +22,10 @@ const (
 	commandTimeout            = 30 * time.Second
 )
 
-// Run forwards the agent's JSON stream to stdout and appends captured Task
-// outputs between markers. It returns non-zero on stream errors, a Claude Code
-// startup permission mode mismatch, an unsuccessful Claude Code result, or a
-// failed opt-in short-response check.
+// Run forwards the agent's JSON stream to stdout and records Task outputs
+// in a receipt for external storage or between markers on stdout.
+// It returns non-zero on stream errors, a Claude Code startup permission mode
+// mismatch, an unsuccessful Claude Code result, or a failed opt-in short-response check.
 func Run() int {
 	return run(os.Getenv("KELOS_AGENT_TYPE"), os.Getenv(detectDegenerateOutputEnv), os.Stdin, os.Stdout, os.Stderr, realRunner{})
 }
@@ -38,13 +40,22 @@ func run(agentType, detectDegenerateOutputValue string, input io.Reader, stdout,
 			return 1
 		}
 	}
-	usage, err := StreamUsage(agentType, detectDegenerateOutput, input, stdout)
+	external := os.Getenv(results.DirectoryEnv) != ""
+	usage, err := streamUsage(agentType, detectDegenerateOutput, input, stdout, !external)
 	exitCode := 0
 	if err != nil {
 		fmt.Fprintf(stderr, "kelos-capture: %v\n", err)
 		exitCode = 1
 	}
 	outputs := captureOutputs(commandRunner, usage)
+	if external {
+		receipt := results.Receipt{UID: os.Getenv(results.TaskUIDEnv), Outputs: outputs}
+		if err := receipt.Write(); err != nil {
+			fmt.Fprintf(stderr, "kelos-capture: %v\n", err)
+			return 1
+		}
+		return exitCode
+	}
 	if len(outputs) == 0 {
 		return exitCode
 	}

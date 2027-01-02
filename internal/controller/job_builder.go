@@ -14,6 +14,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
+	"github.com/kelos-dev/kelos/internal/results"
 	"github.com/kelos-dev/kelos/internal/taskbuilder"
 )
 
@@ -134,6 +135,10 @@ const (
 // because doing so would amount to executing arbitrary commands or code
 // inside the agent container before the user-supplied agent process runs.
 var reservedEnvNames = map[string]struct{}{
+	results.DirectoryEnv:       {},
+	results.TaskUIDEnv:         {},
+	results.ReceiptEnv:         {},
+	results.WorkerEnv:          {},
 	"KELOS_SETUP_COMMAND":      {},
 	"KELOS_SESSION_SETUP_ONLY": {},
 }
@@ -1051,7 +1056,35 @@ fi`,
 		},
 	}
 
+	if task.Spec.ResultsStorageRef != nil {
+		configureJobResults(&job.Spec.Template.Spec, task)
+	}
 	return job, nil
+}
+
+func configureJobResults(pod *corev1.PodSpec, task *kelos.Task) {
+	const volume = "kelos-results"
+	const dir = "/" + volume
+
+	pod.AutomountServiceAccountToken = ptr.To(false)
+	pod.Volumes = append(pod.Volumes,
+		corev1.Volume{Name: volume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		corev1.Volume{Name: results.SecretVolume, VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{SecretName: jobResultsSecret(task)},
+		}},
+	)
+
+	agent := &pod.Containers[0]
+	agent.Args[0] += results.Instructions
+	agent.Env = append(agent.Env,
+		corev1.EnvVar{Name: results.DirectoryEnv, Value: dir},
+		corev1.EnvVar{Name: results.TaskUIDEnv, Value: string(task.UID)},
+		corev1.EnvVar{Name: results.ReceiptEnv, Value: corev1.TerminationMessagePathDefault},
+	)
+	agent.VolumeMounts = append(agent.VolumeMounts,
+		corev1.VolumeMount{Name: volume, MountPath: dir},
+		corev1.VolumeMount{Name: results.SecretVolume, MountPath: results.MountPath, ReadOnly: true},
+	)
 }
 
 func buildWorkspaceFileInjectionScript(files []kelos.WorkspaceFile) (string, error) {

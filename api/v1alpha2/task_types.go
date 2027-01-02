@@ -293,6 +293,10 @@ type WorkerSpec struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.workerPoolRef) || !has(self.podFailurePolicy)",message="podFailurePolicy is not supported with workerPoolRef"
 // +kubebuilder:validation:XValidation:rule="!has(self.workerPoolRef) || !has(self.podOverrides)",message="podOverrides is not supported with workerPoolRef"
 type TaskSpec struct {
+	// ResultsStorageRef selects a named external backend. Omit to keep results in Task status.
+	// +optional
+	ResultsStorageRef *ResultsStorageReference `json:"resultsStorageRef,omitempty"`
+
 	// Worker defines the execution environment for this Task.
 	// Mutually exclusive with workerPoolRef.
 	// +optional
@@ -416,8 +420,32 @@ type TaskSpec struct {
 	PodOverrides *PodOverrides `json:"podOverrides,omitempty"`
 }
 
+// ResultsStorageReference identifies an operator-configured results backend.
+type ResultsStorageReference struct {
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+}
+
+// ResultsStorage is the resolved location of a collection of result files.
+type ResultsStorage struct {
+	// +kubebuilder:validation:Enum=gcs
+	Type string            `json:"type"`
+	GCS  GCSResultsStorage `json:"gcs"`
+}
+
+// GCSResultsStorage locates results in Google Cloud Storage.
+type GCSResultsStorage struct {
+	// +kubebuilder:validation:MinLength=1
+	Bucket string `json:"bucket"`
+}
+
 // TaskStatus defines the observed state of Task.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.resultsStorage) || (has(self.resultsStorage) && self.resultsStorage == oldSelf.resultsStorage)",message="Resolved results storage is immutable"
 type TaskStatus struct {
+	// ResultsStorage is the pinned location of external results. It contains no credentials.
+	// +optional
+	ResultsStorage *ResultsStorage `json:"resultsStorage,omitempty"`
+
 	// Phase represents the current phase of the Task.
 	// +optional
 	Phase TaskPhase `json:"phase,omitempty"`

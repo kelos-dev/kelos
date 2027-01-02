@@ -23,6 +23,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ import (
 	"time"
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
+	"github.com/kelos-dev/kelos/internal/results"
 	kelosclientset "github.com/kelos-dev/kelos/pkg/generated/clientset/versioned"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -102,10 +104,13 @@ func ConfigFromEnv() (Config, error) {
 // entrypoint. It runs inside the agent container image (injected via init
 // container) so it has direct access to /kelos_entrypoint.sh and all tools.
 type Runner struct {
-	cfg          Config
-	kubeClient   kubernetes.Interface
-	kelosClient  kelosclientset.Interface
-	runAgentFunc func(ctx context.Context, task *kelos.Task) error
+	// Only the serial assignment loop accesses these fields.
+	receipt       string
+	cleanupFailed bool
+	cfg           Config
+	kubeClient    kubernetes.Interface
+	kelosClient   kelosclientset.Interface
+	runAgentFunc  func(ctx context.Context, task *kelos.Task) error
 }
 
 // NewRunner creates a new worker runner using in-cluster configuration.
@@ -189,6 +194,9 @@ func (r *Runner) Run(ctx context.Context) error {
 			log.Printf("Task %s failed: %v", taskName, err)
 		}
 
+		if r.cleanupFailed {
+			return errors.New("worker cleanup failed")
+		}
 		tasksCompleted++
 		if err := r.waitForAssignmentRelease(ctx, taskName); err != nil {
 			return fmt.Errorf("waiting for assignment release: %w", err)
@@ -209,10 +217,19 @@ func (r *Runner) getAssignedTask(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("getting pod %s/%s: %w", r.cfg.PodNamespace, r.cfg.PodName, err)
 	}
 
+	// A container restart can happen after the receipt is durable but
+	// before the controller has released the Pod. Never replay that work.
+	if pod.Annotations[results.AssignmentAnnotation] != "" {
+		switch pod.Annotations[kelos.AnnotationWorkerTaskStatus] {
+		case "succeeded", "failed":
+			return "", nil
+		}
+	}
 	return pod.Annotations[kelos.AnnotationWorkerAssignedTask], nil
 }
 
 func (r *Runner) executeTask(ctx context.Context, taskName string) error {
+	r.receipt = ""
 	if err := r.setTaskStatus(ctx, taskName, "running", ""); err != nil {
 		if errors.Is(err, errAssignmentChanged) {
 			log.Printf("Skipping task %s because assignment changed", taskName)
@@ -274,22 +291,81 @@ func (r *Runner) executeTask(ctx context.Context, taskName string) error {
 // executes inside the agent container image so /kelos_entrypoint.sh and
 // all agent tooling are directly available on the filesystem.
 func (r *Runner) runAgent(ctx context.Context, task *kelos.Task) error {
+	external := task.Spec.ResultsStorageRef != nil
+	managed := external || os.Getenv(results.WorkerEnv) == "true"
+	if managed {
+		if err := waitForProjection(ctx, task, results.ReadCredentials); err != nil {
+			return err
+		}
+	}
+
+	var dir string
+	if external {
+		var err error
+		dir, err = os.MkdirTemp("/tmp", "kelos-results-")
+		if err != nil {
+			return err
+		}
+		defer r.removeResultsDir(dir)
+
+		if err := os.Mkdir(filepath.Join(dir, "files"), 0700); err != nil {
+			return err
+		}
+		task = task.DeepCopy()
+		task.Spec.Prompt += results.Instructions
+	}
+
 	cmd := exec.CommandContext(ctx, "/kelos_entrypoint.sh", task.Spec.Prompt)
 	configureTaskProcessGroupCancellation(cmd)
 	cmd.Dir = "/workspace/repo"
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-
 	cmd.Env = taskAgentEnv(os.Environ(), task)
+	if external {
+		cmd.Env = append(cmd.Env,
+			results.DirectoryEnv+"="+filepath.Join(dir, "files"),
+			results.ReceiptEnv+"="+filepath.Join(dir, "receipt"),
+			results.TaskUIDEnv+"="+string(task.UID),
+		)
+	}
 
 	err := cmd.Run()
-	if ctx.Err() != nil {
-		// The process group is gone by now, but agent tooling that put itself
-		// in a new session or process group survives that signal. Sweep them
-		// before the runner picks up the next task.
-		killSurvivingTaskProcesses()
+	// Agent tooling can outlive its process group. Sweep on cancellation
+	// and before a results worker can receive another Task's credentials.
+	if managed || ctx.Err() != nil {
+		if !killSurvivingTaskProcesses() && managed {
+			r.cleanupFailed = true
+			return errors.New("failed to clean up worker processes")
+		}
+	}
+
+	if external {
+		return r.collectReceipt(dir, string(task.UID), err)
 	}
 	return err
+}
+
+func (r *Runner) removeResultsDir(dir string) {
+	if err := os.RemoveAll(dir); err != nil {
+		r.cleanupFailed = true
+	}
+}
+
+func (r *Runner) collectReceipt(dir, uid string, agentErr error) error {
+	data, readErr := os.ReadFile(filepath.Join(dir, "receipt"))
+	receipt, parseErr := results.ParseReceipt(string(data), uid)
+	if readErr == nil && parseErr == nil {
+		// Failed agents may still have usage metadata.
+		r.receipt = string(data)
+	}
+
+	if agentErr != nil {
+		return agentErr
+	}
+	if readErr != nil || parseErr != nil || receipt.Key == "" {
+		return errors.New("missing or invalid publication receipt")
+	}
+	return nil
 }
 
 // configureTaskProcessGroupCancellation prevents a cancelled task from
@@ -346,13 +422,13 @@ const (
 // (a developer machine, a test binary) the runner is not PID 1 and cleanup
 // stays limited to the task's process group, so the sweep can never kill
 // unrelated processes.
-func killSurvivingTaskProcesses() {
-	sweepSurvivingTaskProcesses(os.Getpid(), procRoot, syscall.Kill, reapAdoptedChildren, taskSweepTimeout)
+func killSurvivingTaskProcesses() bool {
+	return sweepSurvivingTaskProcesses(os.Getpid(), procRoot, syscall.Kill, reapAdoptedChildren, taskSweepTimeout)
 }
 
-func sweepSurvivingTaskProcesses(self int, procRoot string, kill func(pid int, sig syscall.Signal) error, reap func(), timeout time.Duration) {
+func sweepSurvivingTaskProcesses(self int, procRoot string, kill func(pid int, sig syscall.Signal) error, reap func(), timeout time.Duration) bool {
 	if self != 1 {
-		return
+		return true
 	}
 	deadline := time.Now().Add(timeout)
 	for {
@@ -363,14 +439,14 @@ func sweepSurvivingTaskProcesses(self int, procRoot string, kill func(pid int, s
 		remaining, err := killProcessesExcept(procRoot, self, kill)
 		if err != nil {
 			log.Printf("Error sweeping surviving task processes: %v", err)
-			return
+			return false
 		}
 		if remaining == 0 {
-			return
+			return true
 		}
 		if time.Now().After(deadline) {
 			log.Printf("Giving up on surviving task process sweep with %d processes remaining after %s", remaining, timeout)
-			return
+			return false
 		}
 		time.Sleep(taskSweepPollInterval)
 	}
@@ -553,6 +629,12 @@ func (r *Runner) setTaskStatus(ctx context.Context, taskName, status, failureRea
 			return errAssignmentChanged
 		}
 
+		if r.receipt != "" {
+			if _, err := results.ParseReceipt(r.receipt, pod.Annotations[results.AssignmentAnnotation]); err != nil {
+				return errAssignmentChanged
+			}
+			pod.Annotations[results.ReceiptAnnotation] = r.receipt
+		}
 		pod.Annotations[kelos.AnnotationWorkerTaskStatus] = status
 		if failureReason != "" {
 			pod.Annotations[kelos.AnnotationWorkerTaskFailReason] = failureReason
@@ -594,5 +676,34 @@ func sleepWithContext(ctx context.Context, d time.Duration) {
 	select {
 	case <-ctx.Done():
 	case <-timer.C:
+	}
+}
+
+// An optional Secret volume updates asynchronously. Wait for the current Task
+// UID, or for the previous credentials to disappear before an inline assignment.
+func waitForProjection(ctx context.Context, task *kelos.Task, read func() (results.Credentials, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	for {
+		c, err := read()
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			if task.Spec.ResultsStorageRef == nil {
+				return nil
+			}
+		case err != nil:
+			return fmt.Errorf("reading results credentials for Task %q: %w", task.Name, err)
+		case task.Spec.ResultsStorageRef != nil && c.MatchesTask(string(task.UID)):
+			if !c.HasTaskToken() {
+				return fmt.Errorf("no valid results token for Task %q", task.Name)
+			}
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for results credentials for Task %q: %w", task.Name, ctx.Err())
+		case <-time.After(time.Second):
+		}
 	}
 }

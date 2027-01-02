@@ -66,6 +66,11 @@ spec:
           spec:
             description: WorkerPoolSpec defines the desired state of WorkerPool.
             properties:
+              enableExternalResults:
+                description: |-
+                  EnableExternalResults permits use of Task.spec.resultsStorageRef on this pool.
+                  Requires a configured results backend and admission webhooks.
+                type: boolean
               persistentVolumeClaimRetentionPolicy:
                 description: |-
                   PersistentVolumeClaimRetentionPolicy controls whether the worker PVCs

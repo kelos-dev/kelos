@@ -51,6 +51,43 @@ var _ = Describe("TaskPipeline API validation", func() {
 		Expect(k8sClient.Create(ctx, validPipeline("valid"), client.DryRunAll)).To(Succeed())
 	})
 
+	It("keeps results references and resolved locations immutable", func() {
+		for _, external := range []bool{false, true} {
+			name := "storage-inline"
+			if external {
+				name = "storage-external"
+			}
+			p := validPipeline(name)
+			ref := &kelos.ResultsStorageReference{Name: "managed"}
+			if external {
+				p.Spec.ResultsStorageRef = ref
+			}
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, p))).To(Succeed()) })
+			key := client.ObjectKeyFromObject(p)
+			Eventually(func(g Gomega) {
+				current := &kelos.TaskPipeline{}
+				g.Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+				if external {
+					current.Spec.ResultsStorageRef = nil
+				} else {
+					current.Spec.ResultsStorageRef = ref
+				}
+				g.Expect(k8sClient.Update(ctx, current, client.DryRunAll)).To(MatchError(ContainSubstring("resultsStorageRef is immutable")))
+			}).Should(Succeed())
+			if external {
+				Eventually(func(g Gomega) {
+					current := &kelos.TaskPipeline{}
+					g.Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+					current.Status.ResultsStorage = &kelos.ResultsStorage{Type: "gcs", GCS: kelos.GCSResultsStorage{Bucket: "example-results"}}
+					g.Expect(k8sClient.Status().Update(ctx, current)).To(Succeed())
+					current.Status.ResultsStorage.GCS.Bucket = "changed"
+					g.Expect(k8sClient.Status().Update(ctx, current, client.DryRunAll)).To(MatchError(ContainSubstring("Resolved results storage is immutable")))
+				}).Should(Succeed())
+			}
+		}
+	})
+
 	It("rejects missing stages", func() {
 		pipeline := &kelos.TaskPipeline{ObjectMeta: metav1.ObjectMeta{Name: "missing-stages", Namespace: ns}}
 		Expect(k8sClient.Create(ctx, pipeline, client.DryRunAll)).NotTo(Succeed())

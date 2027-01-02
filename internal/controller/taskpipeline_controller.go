@@ -37,7 +37,8 @@ const (
 // TaskPipelineReconciler creates and observes the Tasks in a TaskPipeline.
 type TaskPipelineReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	ResultsBackends *ResultsBackends
+	Scheme          *runtime.Scheme
 }
 
 // +kubebuilder:rbac:groups=kelos.dev,resources=taskpipelines,verbs=get;list;watch
@@ -57,7 +58,16 @@ func (r *TaskPipelineReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, r.failInvalidPipeline(ctx, &pipeline, err)
 	}
 
-	tasksByStage, err := r.listPipelineTasks(ctx, &pipeline)
+	if ref := pipeline.Spec.ResultsStorageRef; ref != nil && !isTerminalTaskPipelinePhase(pipeline.Status.Phase) && pipeline.Status.ResultsStorage == nil {
+		location, err := r.ResultsBackends.resolve(ref, nil)
+		if err != nil {
+			return ctrl.Result{}, r.failInvalidPipeline(ctx, &pipeline, err)
+		}
+		pipeline.Status.ResultsStorage = location
+		return ctrl.Result{Requeue: true}, r.Status().Update(ctx, &pipeline)
+	}
+
+	tasksByStage, err := listPipelineTasks(ctx, r.Client, &pipeline)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -155,9 +165,9 @@ func (r *TaskPipelineReconciler) failInvalidPipeline(ctx context.Context, pipeli
 	return nil
 }
 
-func (r *TaskPipelineReconciler) listPipelineTasks(ctx context.Context, pipeline *kelos.TaskPipeline) (map[string][]*kelos.Task, error) {
+func listPipelineTasks(ctx context.Context, reader client.Reader, pipeline *kelos.TaskPipeline) (map[string][]*kelos.Task, error) {
 	var taskList kelos.TaskList
-	if err := r.List(ctx, &taskList,
+	if err := reader.List(ctx, &taskList,
 		client.InNamespace(pipeline.Namespace),
 		client.MatchingLabels{taskPipelineLabel: pipelineLabelValue(pipeline.Name)},
 	); err != nil {
@@ -391,9 +401,10 @@ func buildPipelineTask(
 			},
 		},
 		Spec: kelos.TaskSpec{
-			Prompt:      prompt,
-			Branch:      branch,
-			Concurrency: concurrency,
+			ResultsStorageRef: pipeline.Spec.ResultsStorageRef.DeepCopy(),
+			Prompt:            prompt,
+			Branch:            branch,
+			Concurrency:       concurrency,
 		},
 	}
 	if stage.TaskTemplate.Worker != nil {

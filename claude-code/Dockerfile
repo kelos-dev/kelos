@@ -41,6 +41,7 @@ RUN chmod +x /usr/local/bin/gh
 
 ARG TARGETARCH
 COPY bin/kelos-capture-linux-${TARGETARCH} /kelos/kelos-capture
+COPY bin/kelos-results-linux-${TARGETARCH} /usr/local/bin/kelos-results
 
 RUN useradd -u 61100 -m -s /bin/bash claude \
     && echo 'claude ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/claude \

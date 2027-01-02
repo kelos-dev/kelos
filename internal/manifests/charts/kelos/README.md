@@ -74,7 +74,7 @@ The settings are independent.
   this list. Polling and cron TaskSpawners remain available.
 - `admissionWebhooks.enabled` defaults to `true`. Admission requires a
   cluster-scoped ValidatingWebhookConfiguration. With a namespace list, the
-  chart names this configuration using the release namespace and sends only
+  chart names this configuration using the release namespace and sends
   TaskBudget writes in watched namespaces to the webhook. Use separate release
   namespaces and disjoint watch lists for multiple installations. Disabling
   admission skips the webhook and the live CRD lookup. An invalid TaskBudget
@@ -1103,3 +1103,42 @@ Kelos webhook servers can be exposed via the Kubernetes Gateway API instead of a
 ### Concurrency Behavior
 
 For webhook-driven TaskSpawners, see `examples/webhook-concurrency.md` for how `maxConcurrency` enforcement works (events accepted with HTTP 200 and skipped when at the limit), monitoring tips, and troubleshooting guidance.
+
+## External results storage
+
+Create the bucket and configure Google Application Default Credentials for
+the controller. With GKE Workload Identity, use a Google service account with
+object read and create permissions on the bucket. When linking accounts, grant
+the controller's Kubernetes service account permission to use that identity.
+Keep the source identity separate from worker identities. Enable uniform bucket-level
+access for [Credential Access Boundaries](https://docs.cloud.google.com/iam/docs/downscoping-short-lived-credentials).
+
+```yaml
+controllerServiceAccountAnnotations:
+  iam.gke.io/gcp-service-account: kelos-controller@example.iam.gserviceaccount.com
+resultsStorage:
+  backends:
+    - name: default-gcs
+      type: gcs
+      gcs:
+        bucket: kelos-results
+```
+
+All Task authors in watched namespaces can select a configured backend.
+Controller access to Google STS and worker access to the Cloud Storage API
+are required. Set bucket lifecycle policies for published and abandoned files.
+Kelos needs no object delete permissions.
+
+External results on WorkerPools require `admissionWebhooks.enabled: true`
+and `WorkerPool.spec.enableExternalResults: true` on each participating pool.
+With backends configured, the chart installs a MutatingWebhookConfiguration
+for opted-in worker Pods in watched namespaces. Enabling external results on
+a pool changes its Pod template. Allow existing work to finish before rollout.
+Each opted-in worker receives a separate Secret mount. Its shared service account does
+not need Secret read permission. Use a pool only within a single trust domain.
+Workers reuse their workspace and a copied bearer token can still be used
+until expiry. Restrict Pod creation, Secret access and workload overrides
+appropriately in each namespace.
+
+See [external results storage](../../../../docs/reference.md#external-results-storage)
+for selection, result retrieval and changes to configured backends.

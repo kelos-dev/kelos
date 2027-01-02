@@ -64,6 +64,9 @@ spec:
             {{- if .Values.agora.enabled }}
             - {{ printf "--agora-url=%s" .Values.agora.url | quote }}
             {{- end }}
+            {{- with .Values.resultsStorage.backends }}
+            - {{ printf "--results-backends=%s" (toJson .) | quote }}
+            {{- end }}
             {{- with .Values.watchNamespaces }}
             - --watch-namespaces={{ join "," . }}
             {{- end }}

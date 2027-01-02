@@ -42,6 +42,7 @@ RUN chmod +x /usr/local/bin/gh
 
 ARG TARGETARCH
 COPY bin/kelos-capture-linux-${TARGETARCH} /kelos/kelos-capture
+COPY bin/kelos-results-linux-${TARGETARCH} /usr/local/bin/kelos-results
 COPY bin/kelos-codex-auth-refresh-linux-${TARGETARCH} /kelos/kelos-codex-auth-refresh
 RUN chmod +x /kelos_entrypoint.sh /kelos/kelos-codex-auth-refresh
 

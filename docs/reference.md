@@ -13,6 +13,7 @@ Exactly one execution source is required: `spec.worker` (preferred), `spec.worke
 |-------|-------------|----------|
 | `spec.worker` | Execution environment (see [WorkerSpec](#workerspec) below). Creates a Job. Mutually exclusive with `workerPoolRef` | One of worker, workerPoolRef, or type+credentials |
 | `spec.workerPoolRef.name` | Name of a WorkerPool resource. Task is dispatched to a pre-warmed worker pod instead of creating a Job | One of worker, workerPoolRef, or type+credentials |
+| `spec.resultsStorageRef.name` | Immutable name of an [external results backend](#external-results-storage). Omit for built-in Kubernetes storage | No |
 | `spec.prompt` | Task prompt for the agent | Yes |
 | `spec.type` | **(Deprecated)** Agent type — use `spec.worker.type` instead | Legacy |
 | `spec.credentials.type` | **(Deprecated)** Credential type — use `spec.worker.credentials` instead | Legacy |
@@ -302,6 +303,8 @@ TaskPipeline is available only in `kelos.dev/v1alpha2`.
 
 | Field | Description | Required |
 |-------|-------------|----------|
+| `spec.resultsStorageRef.name` | Immutable [results backend](#external-results-storage) inherited by every stage | No |
+| `status.resultsStorage` | Resolved storage type and bucket shared by all child Tasks | Output |
 | `spec.stages` | Ordered pipeline stages (1–64). Stage names must be unique | Yes |
 | `spec.stages[].name` | DNS-label name that identifies the stage within the pipeline | Yes |
 | `spec.stages[].taskTemplate.worker` | Inline execution environment; uses the same `WorkerSpec` as Task | One of worker or workerPoolRef |
@@ -386,7 +389,7 @@ spec:
           {{end}}
 ```
 
-Agent final responses are stored in `Task.status.results.response` as base64.
+By default, agent final responses are stored in `Task.status.results.response` as base64.
 Downstream agents that consume this result should decode it before use.
 
 `status.stageStatuses` reports expected, active, successful, and failed Task
@@ -2099,6 +2102,7 @@ keep repository access without restarting (see [Workspace authentication](#works
 | `spec.worker.image` | Custom agent image | No |
 | `spec.worker.agentConfigRefs[].name` | AgentConfig references | No |
 | `spec.worker.podOverrides` | Pod customization for worker pods | No |
+| `spec.enableExternalResults` | Allow Tasks to use [external results storage](#external-results-storage) on this pool. Requires admission webhooks. Defaults to false | No |
 | `spec.replicas` | Number of persistent worker pods (defaults to 1) | No |
 | `spec.volumeClaimTemplate` | PersistentVolumeClaimSpec for each worker pod's storage | Yes |
 | `spec.persistentVolumeClaimRetentionPolicy.whenDeleted` | `Retain` or `Delete`. Whether worker PVCs are deleted when the WorkerPool is deleted (defaults to `Retain`) | No |
@@ -2824,6 +2828,75 @@ Several distinct "gateway" concepts coexist:
 | `Gateway` (gateway.networking.k8s.io) | The Gateway-API ingress object that fronts the webhook server; created by the chart as `kelos-webhook-gateway` when `webhookServer.gateway.enabled`. |
 | `webhookServer.gateway*` (Helm values) | `webhookServer.gateway` configures the Gateway-API `Gateway`/`HTTPRoute`; `webhookServer.gatewayServer` enables the gateway-mode webhook server that serves `WebhookGateway` paths. |
 
+## External results storage
+
+By default, Kelos stores the final response in Kubernetes. To exchange files,
+configure a named Google Cloud Storage backend in the [Helm chart](../internal/manifests/charts/kelos/README.md#external-results-storage).
+
+```yaml
+resultsStorage:
+  backends:
+    - name: default-gcs
+      type: gcs
+      gcs:
+        bucket: kelos-results
+```
+
+Select the backend on a Task or TaskPipeline. The [matrix example](../examples/07-task-pipeline/file-results.yaml)
+shows how to pass results between stages. For pooled Tasks, also set
+`WorkerPool.spec.enableExternalResults: true`. An opted-in pool reports `Failed`
+if no backend is configured or admission webhooks are disabled. A Task selecting
+external storage fails before assignment if the pool has not enabled it.
+
+```yaml
+apiVersion: kelos.dev/v1alpha2
+kind: Task
+metadata:
+  name: analyze
+spec:
+  resultsStorageRef:
+    name: default-gcs
+  worker:
+    type: claude-code
+    credentials:
+      type: oauth
+      secretRef:
+        name: claude-credentials
+  prompt: Write a JSON array of findings to findings.json.
+```
+
+Kelos tells the agent to write files under `$KELOS_RESULTS_DIR`. Only regular
+files are supported, including binary files and nested directories. The final
+response stays in execution logs. Git and usage metadata remain in Task status.
+On success, `Task.status.results["results-key"]` identifies the published
+collection, even when empty. A failed upload fails the attempt and can trigger
+the usual Job retry, including rerunning the agent. Only a committed collection
+is visible through the CLI.
+
+Use `{{index .Deps "analyze" "Results" "results-key"}}` in a dependent Task
+prompt or `{{index .Stages "analyze" 0 "Results" "results-key"}}` in a pipeline.
+Treat the key as opaque. Within the agent container, run
+
+```sh
+kelos-results list "$key"
+kelos-results read "$key" findings.json
+kelos-results download "$key" ./findings
+```
+
+A Task can create objects only under its own key. Pipeline Tasks can read files
+across the pipeline execution. Standalone Tasks can read their own results and
+the external results of declared dependencies. External producers and consumers
+must select the same backend name and pinned location. A different name pointing
+to the same bucket fails this check. Inline Tasks receive no storage credentials.
+
+An unknown reference fails before execution. Kelos records the resolved location
+before scheduling a Task or creating pipeline children. The reference and
+location remain fixed across retries and controller restarts. Removing the name
+or pointing it at a different bucket stops further issuance and refresh. Issued
+credentials can remain valid until expiry. Deleting a Task or pipeline leaves
+objects in the bucket. The storage administrator manages retention, including
+files left by failed attempts.
+
 ## Task Status
 
 | Field | Description |
@@ -2835,6 +2908,7 @@ Several distinct "gateway" concepts coexist:
 | `status.completionTime` | When the Task completed |
 | `status.message` | Additional information about the current status |
 | `status.outputs` | Automatically captured outputs: `branch`, `commit`, `base-branch`, `pr`, `cost-usd`, `input-tokens`, `output-tokens` |
+| `status.resultsStorage` | Pinned external storage type and bucket, when selected |
 | `status.results` | Parsed key-value map from outputs (e.g., `results.branch`, `results.commit`, `results.pr`, `results.input-tokens`) |
 | `status.usage.costUSD` | Reported agent cost in USD (non-negative `resource.Quantity`). Parsed from `results["cost-usd"]` |
 | `status.usage.inputTokens` | Number of input tokens consumed (non-negative integer). Parsed from `results["input-tokens"]` |

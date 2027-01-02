@@ -113,4 +113,8 @@ codes=("${PIPESTATUS[@]}")
 if [ "${codes[0]}" -ne 0 ]; then
   exit "${codes[0]}"
 fi
+if [ -n "${KELOS_RESULTS_DIR:-}" ] && [ "${codes[1]}" -eq 0 ]; then
+  /kelos/kelos-capture publish
+  exit $?
+fi
 exit "${codes[1]}"

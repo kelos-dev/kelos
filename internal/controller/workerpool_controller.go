@@ -52,6 +52,7 @@ import (
 
 	kelos "github.com/kelos-dev/kelos/api/v1alpha2"
 	"github.com/kelos-dev/kelos/internal/githubapp"
+	"github.com/kelos-dev/kelos/internal/results"
 )
 
 const (
@@ -74,6 +75,7 @@ const (
 // WorkerPoolReconciler reconciles WorkerPool objects and assigns Tasks to worker pods.
 type WorkerPoolReconciler struct {
 	client.Client
+	ResultsBackends             *ResultsBackends
 	NamespacedRBAC              bool
 	Scheme                      *runtime.Scheme
 	Recorder                    record.EventRecorder
@@ -180,6 +182,14 @@ func (r *WorkerPoolReconciler) reconcilePool(ctx context.Context, pool *kelos.Wo
 
 	if err := validateWorkerCredentials(pool.Spec.Worker.Credentials); err != nil {
 		return ctrl.Result{}, r.setPoolFailed(ctx, pool, err.Error())
+	}
+	if pool.Spec.EnableExternalResults {
+		if r.ResultsBackends == nil || len(r.ResultsBackends.locations) == 0 {
+			return ctrl.Result{}, r.setPoolFailed(ctx, pool, "External results on WorkerPools require a configured results backend")
+		}
+		if !r.ResultsBackends.workers {
+			return ctrl.Result{}, r.setPoolFailed(ctx, pool, "External results on WorkerPools require admission webhooks")
+		}
 	}
 	if err := r.ensureWorkerRBAC(ctx, pool.Namespace); err != nil {
 		logger.Error(err, "Unable to ensure worker RBAC", "workerpool", pool.Name)
@@ -561,7 +571,8 @@ func (r *WorkerPoolReconciler) buildStatefulSet(pool *kelos.WorkerPool, stsName,
 	if customAgentImage {
 		agentImage = pool.Spec.Worker.Image
 	}
-	useTini := !customAgentImage && isBundledAgentImage(agentImage)
+	// The results runner must own PID 1 to reap descendants between assignments.
+	useTini := !customAgentImage && isBundledAgentImage(agentImage) && !pool.Spec.EnableExternalResults
 
 	envVars := []corev1.EnvVar{
 		{
@@ -1109,6 +1120,9 @@ func (r *WorkerPoolReconciler) buildStatefulSet(pool *kelos.WorkerPool, stsName,
 		},
 	}
 
+	if pool.Spec.EnableExternalResults {
+		configureResultsWorker(&sts.Spec.Template)
+	}
 	return sts, nil
 }
 
@@ -1217,9 +1231,37 @@ func (r *WorkerPoolReconciler) reconcileTask(ctx context.Context, task *kelos.Ta
 func (r *WorkerPoolReconciler) assignTask(ctx context.Context, task *kelos.Task, poolName string) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
+	if task.Spec.ResultsStorageRef != nil {
+		if !controllerutil.ContainsFinalizer(task, taskFinalizer) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		pinned, err := r.ResultsBackends.pin(ctx, r.Client, task)
+		if pinned {
+			return ctrl.Result{Requeue: true}, err
+		}
+		if retryResultsSetup(err) {
+			return ctrl.Result{}, err
+		}
+		if err != nil {
+			return ctrl.Result{}, r.completeTask(ctx, task, kelos.TaskPhaseFailed, err.Error())
+		}
+		if !r.ResultsBackends.workers {
+			return ctrl.Result{}, r.completeTask(ctx, task, kelos.TaskPhaseFailed, "External results on WorkerPools require admission webhooks")
+		}
+	}
+
+	var pool kelos.WorkerPool
+	if err := r.Get(ctx, types.NamespacedName{Namespace: task.Namespace, Name: poolName}, &pool); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("workerpool %s: fetching WorkerPool: %w", poolName, err)
+		}
+	} else if task.Spec.ResultsStorageRef != nil && !pool.Spec.EnableExternalResults {
+		return ctrl.Result{}, r.completeTask(ctx, task, kelos.TaskPhaseFailed, fmt.Sprintf("WorkerPool %s requires spec.enableExternalResults for external results", poolName))
+	}
+
 	// Worker pods built before the pool's Workspace was restricted still carry
 	// the full checkout and the GitHub token, so they must not take new Tasks.
-	reason, workspaceMissing, err := r.unsupportedPoolWorkspace(ctx, task.Namespace, poolName)
+	reason, workspaceMissing, err := r.unsupportedPoolWorkspace(ctx, &pool)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -1253,11 +1295,38 @@ func (r *WorkerPoolReconciler) assignTask(ctx context.Context, task *kelos.Task,
 		return ctrl.Result{}, fmt.Errorf("workerpool %s: listing worker pods: %w", poolName, err)
 	}
 
+	// Recover a claim made immediately before a controller restart.
+	// The runner cannot launch this Task until the claim is recorded
+	// in status and the matching credentials are mounted.
+	if task.Spec.ResultsStorageRef != nil {
+		for i := range podList.Items {
+			pod := &podList.Items[i]
+			if !matchesResultsAssignment(pod, task) {
+				continue
+			}
+			if err := r.verifyWorker(ctx, task, pod); err != nil {
+				return ctrl.Result{}, err
+			}
+			return r.recordWorkerAssignment(ctx, task, pod)
+		}
+	}
+
 	var availablePod *corev1.Pod
 	for i := range podList.Items {
 		pod := &podList.Items[i]
 		if !isPodAvailable(pod) {
 			continue
+		}
+		if task.Spec.ResultsStorageRef != nil {
+			if pod.Labels[results.WorkerLabel] != "true" {
+				continue
+			}
+			if err := r.verifyWorker(ctx, task, pod); err != nil {
+				if retryResultsSetup(err) {
+					return ctrl.Result{}, err
+				}
+				return ctrl.Result{}, r.completeTask(ctx, task, kelos.TaskPhaseFailed, err.Error())
+			}
 		}
 		availablePod = pod
 		break
@@ -1276,11 +1345,18 @@ func (r *WorkerPoolReconciler) assignTask(ctx context.Context, task *kelos.Task,
 		return ctrl.Result{}, fmt.Errorf("workerpool %s: re-fetching pod %s before annotation: %w", poolName, availablePod.Name, err)
 	}
 
+	if !isPodAvailable(availablePod) {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
 	podPatch := client.MergeFromWithOptions(availablePod.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	if availablePod.Annotations == nil {
 		availablePod.Annotations = make(map[string]string)
 	}
 	availablePod.Annotations[kelos.AnnotationWorkerAssignedTask] = task.Name
+	delete(availablePod.Annotations, results.ReceiptAnnotation)
+	if task.Spec.ResultsStorageRef != nil {
+		availablePod.Annotations[results.AssignmentAnnotation] = string(task.UID)
+	}
 	delete(availablePod.Annotations, kelos.AnnotationWorkerTaskStatus)
 	delete(availablePod.Annotations, kelos.AnnotationWorkerTaskFailReason)
 	delete(availablePod.Annotations, kelos.AnnotationWorkerCancelTask)
@@ -1289,6 +1365,13 @@ func (r *WorkerPoolReconciler) assignTask(ctx context.Context, task *kelos.Task,
 		logger.Error(err, "Failed to annotate pod for task assignment", "pod", availablePod.Name, "task", task.Name)
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 	}
+
+	return r.recordWorkerAssignment(ctx, task, availablePod)
+}
+
+func (r *WorkerPoolReconciler) recordWorkerAssignment(ctx context.Context, task *kelos.Task, availablePod *corev1.Pod) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+	poolName := task.Spec.WorkerPoolRef.Name
 
 	// Update task status to record the assignment.
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -1329,6 +1412,20 @@ func (r *WorkerPoolReconciler) monitorTaskCompletion(ctx context.Context, task *
 	}
 
 	taskStatus := pod.Annotations[kelos.AnnotationWorkerTaskStatus]
+	if task.Spec.ResultsStorageRef != nil {
+		if !matchesResultsAssignment(&pod, task) {
+			return ctrl.Result{}, r.completeTask(ctx, task, kelos.TaskPhaseFailed, "Worker results assignment changed")
+		}
+		if (taskStatus == "" || taskStatus == "running") && pod.Annotations[kelos.AnnotationWorkerCancelTask] == "" {
+			if err := r.verifyWorker(ctx, task, &pod); err != nil {
+				return ctrl.Result{}, err
+			}
+			if next, err := r.ResultsBackends.ensureCredentials(ctx, r.Client, task, &pod, workerResultsSecret(&pod)); err != nil {
+				r.recordEvent(task, corev1.EventTypeWarning, "ResultsCredentialsFailed", "Unable to issue results credentials: %v", err)
+				return ctrl.Result{RequeueAfter: next}, nil
+			}
+		}
+	}
 	switch taskStatus {
 	case "succeeded":
 		if err := r.completeTask(ctx, task, kelos.TaskPhaseSucceeded, ""); err != nil {
@@ -1373,7 +1470,24 @@ func (r *WorkerPoolReconciler) monitorTaskCompletion(ctx context.Context, task *
 }
 
 func (r *WorkerPoolReconciler) completeTask(ctx context.Context, task *kelos.Task, phase kelos.TaskPhase, message string) error {
-	outputs, results := r.readPodOutputs(ctx, task.Namespace, task.Status.PodName, task.Name)
+	var outputs []string
+	var metadata map[string]string
+	if task.Spec.ResultsStorageRef == nil {
+		outputs, metadata = r.readPodOutputs(ctx, task.Namespace, task.Status.PodName, task.Name)
+	} else if task.Status.PodName != "" {
+		var pod corev1.Pod
+		err := r.Get(ctx, client.ObjectKey{Namespace: task.Namespace, Name: task.Status.PodName}, &pod)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+		success := phase == kelos.TaskPhaseSucceeded
+		outputs, metadata, err = completionResults(task, pod.Annotations[results.ReceiptAnnotation], success)
+		if success && err != nil {
+			phase = kelos.TaskPhaseFailed
+			message = err.Error()
+		}
+	}
+
 	// completeTask can run for a Task that is already terminal: the phase switch
 	// in Reconcile routes on a possibly-stale cached copy, while the Get below
 	// refreshes from the API server. Capture the phase actually found there so
@@ -1398,9 +1512,9 @@ func (r *WorkerPoolReconciler) completeTask(ctx context.Context, task *kelos.Tas
 		if outputs != nil {
 			task.Status.Outputs = outputs
 		}
-		if results != nil {
-			task.Status.Results = results
-			task.Status.Usage = usageFromResults(results)
+		if metadata != nil {
+			task.Status.Results = metadata
+			task.Status.Usage = usageFromResults(metadata)
 		}
 		return r.Status().Update(ctx, task)
 	}); err != nil {
@@ -1414,8 +1528,8 @@ func (r *WorkerPoolReconciler) completeTask(ctx context.Context, task *kelos.Tas
 		}
 	}
 
-	if results != nil {
-		RecordCostTokenMetrics(task, results)
+	if metadata != nil {
+		RecordCostTokenMetrics(task, metadata)
 	}
 	return nil
 }
@@ -1458,6 +1572,9 @@ func (r *WorkerPoolReconciler) retryWorkerTaskOutputs(ctx context.Context, task 
 }
 
 func workerTaskOutputRetryAfter(task *kelos.Task, now time.Time) time.Duration {
+	if task.Spec.ResultsStorageRef != nil {
+		return 0
+	}
 	if task.Status.Phase != kelos.TaskPhaseSucceeded ||
 		len(task.Status.Outputs) > 0 || len(task.Status.Results) > 0 ||
 		task.Status.CompletionTime == nil {
@@ -1493,6 +1610,9 @@ func (r *WorkerPoolReconciler) clearTaskPodAssignmentIfStillAssigned(ctx context
 			return nil
 		}
 		return fmt.Errorf("workerpool: fetching worker pod %s for terminal task %s: %w", task.Status.PodName, task.Name, err)
+	}
+	if task.Spec.ResultsStorageRef != nil && pod.Annotations[results.AssignmentAnnotation] != string(task.UID) {
+		return nil
 	}
 	if pod.Annotations[kelos.AnnotationWorkerAssignedTask] != task.Name {
 		return nil
@@ -1542,7 +1662,10 @@ func (r *WorkerPoolReconciler) clearPodAssignment(ctx context.Context, pod *core
 }
 
 func clearWorkerPodTaskAnnotations(ctx context.Context, cl client.Client, pod *corev1.Pod) error {
-	podPatch := client.MergeFrom(pod.DeepCopy())
+	if err := clearWorkerCredentials(ctx, cl, pod); err != nil {
+		return err
+	}
+	podPatch := client.MergeFromWithOptions(pod.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	// Increment tasks completed counter
 	completed := 0
 	if pod.Annotations == nil {
@@ -1553,6 +1676,8 @@ func clearWorkerPodTaskAnnotations(ctx context.Context, cl client.Client, pod *c
 	}
 	completed++
 
+	delete(pod.Annotations, results.AssignmentAnnotation)
+	delete(pod.Annotations, results.ReceiptAnnotation)
 	delete(pod.Annotations, kelos.AnnotationWorkerAssignedTask)
 	delete(pod.Annotations, kelos.AnnotationWorkerTaskStatus)
 	delete(pod.Annotations, kelos.AnnotationWorkerTaskFailReason)
@@ -2044,28 +2169,20 @@ func truncateResourceNameTo(name string, maxLength int) string {
 // unsupportedPoolWorkspace returns why the pool's Workspace cannot run Tasks
 // on worker pods, or "" when it can. workspaceMissing reports that the
 // referenced Workspace does not exist, in which case nothing is known about
-// what the worker pods carry. A missing pool returns neither: it has no pods
-// to assign.
-func (r *WorkerPoolReconciler) unsupportedPoolWorkspace(ctx context.Context, namespace, poolName string) (reason string, workspaceMissing bool, err error) {
-	var pool kelos.WorkerPool
-	if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: poolName}, &pool); err != nil {
-		if apierrors.IsNotFound(err) {
-			return "", false, nil
-		}
-		return "", false, fmt.Errorf("workerpool %s: fetching WorkerPool: %w", poolName, err)
-	}
+// what the worker pods carry.
+func (r *WorkerPoolReconciler) unsupportedPoolWorkspace(ctx context.Context, pool *kelos.WorkerPool) (reason string, workspaceMissing bool, err error) {
 	if pool.Spec.Worker.WorkspaceRef == nil {
 		return "", false, nil
 	}
 	var ws kelos.Workspace
-	if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: pool.Spec.Worker.WorkspaceRef.Name}, &ws); err != nil {
+	if err := r.Get(ctx, types.NamespacedName{Namespace: pool.Namespace, Name: pool.Spec.Worker.WorkspaceRef.Name}, &ws); err != nil {
 		if apierrors.IsNotFound(err) {
 			return "", true, nil
 		}
-		return "", false, fmt.Errorf("workerpool %s: fetching Workspace %q: %w", poolName, pool.Spec.Worker.WorkspaceRef.Name, err)
+		return "", false, fmt.Errorf("workerpool %s: fetching Workspace %q: %w", pool.Name, pool.Spec.Worker.WorkspaceRef.Name, err)
 	}
 	if err := validateWorkerPoolWorkspace(&ws.Spec); err != nil {
-		return fmt.Sprintf("WorkerPool %s cannot run Tasks: Workspace %s: %v", poolName, ws.Name, err), false, nil
+		return fmt.Sprintf("WorkerPool %s cannot run Tasks: Workspace %s: %v", pool.Name, ws.Name, err), false, nil
 	}
 	return "", false, nil
 }

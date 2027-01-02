@@ -51,6 +51,16 @@ spec:
           spec:
             description: TaskPipelineSpec defines an ordered sequence of stages.
             properties:
+              resultsStorageRef:
+                description: ResultsStorageRef selects a named external backend. Omit
+                  to keep results in Task status.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
               stages:
                 description: Stages execute in order. Tasks within a matrix stage
                   execute in parallel.
@@ -7220,6 +7230,9 @@ spec:
                 == stage.name))
             - message: TaskPipeline stages are immutable after creation
               rule: self.stages == oldSelf.stages
+            - message: TaskPipeline resultsStorageRef is immutable after creation
+              rule: has(self.resultsStorageRef) == has(oldSelf.resultsStorageRef)
+                && (!has(self.resultsStorageRef) || self.resultsStorageRef == oldSelf.resultsStorageRef)
           status:
             description: TaskPipelineStatus defines the observed state of a TaskPipeline.
             properties:
@@ -7291,6 +7304,28 @@ spec:
               phase:
                 description: Phase represents the current phase of the pipeline.
                 type: string
+              resultsStorage:
+                description: ResultsStorage is the pinned location of external results.
+                  It contains no credentials.
+                properties:
+                  gcs:
+                    description: GCSResultsStorage locates results in Google Cloud
+                      Storage.
+                    properties:
+                      bucket:
+                        minLength: 1
+                        type: string
+                    required:
+                    - bucket
+                    type: object
+                  type:
+                    enum:
+                    - gcs
+                    type: string
+                required:
+                - gcs
+                - type
+                type: object
               stageStatuses:
                 description: StageStatuses contains aggregate status for every pipeline
                   stage.
@@ -7335,6 +7370,10 @@ spec:
                 - name
                 x-kubernetes-list-type: map
             type: object
+            x-kubernetes-validations:
+            - message: Resolved results storage is immutable
+              rule: '!has(oldSelf.resultsStorage) || (has(self.resultsStorage) &&
+                self.resultsStorage == oldSelf.resultsStorage)'
         required:
         - spec
         type: object

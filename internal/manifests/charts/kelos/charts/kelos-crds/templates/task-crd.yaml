@@ -7084,6 +7084,16 @@ spec:
               prompt:
                 description: Prompt is the task prompt to send to the agent.
                 type: string
+              resultsStorageRef:
+                description: ResultsStorageRef selects a named external backend. Omit
+                  to keep results in Task status.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
               ttlSecondsAfterFinished:
                 description: |-
                   TTLSecondsAfterFinished limits the lifetime of a Task that has finished
@@ -14173,6 +14183,28 @@ spec:
                 description: Results contains structured key-value outputs produced
                   by the agent.
                 type: object
+              resultsStorage:
+                description: ResultsStorage is the pinned location of external results.
+                  It contains no credentials.
+                properties:
+                  gcs:
+                    description: GCSResultsStorage locates results in Google Cloud
+                      Storage.
+                    properties:
+                      bucket:
+                        minLength: 1
+                        type: string
+                    required:
+                    - bucket
+                    type: object
+                  type:
+                    enum:
+                    - gcs
+                    type: string
+                required:
+                - gcs
+                - type
+                type: object
               startTime:
                 description: StartTime is when the Task started running.
                 format: date-time
@@ -14204,6 +14236,10 @@ spec:
                     type: integer
                 type: object
             type: object
+            x-kubernetes-validations:
+            - message: Resolved results storage is immutable
+              rule: '!has(oldSelf.resultsStorage) || (has(self.resultsStorage) &&
+                self.resultsStorage == oldSelf.resultsStorage)'
         type: object
     served: true
     storage: true

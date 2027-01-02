@@ -20,6 +20,19 @@ The pipeline status summarizes progress with bounded per-stage counts.
 | `pipeline.yaml` | TaskPipeline | Three-stage feature development workflow |
 | `matrix-pipeline.yaml` | TaskPipeline | Matrix fan-out followed by a summary stage |
 
+## File results
+
+With the [default-gcs backend configured](../../docs/reference.md#external-results-storage),
+apply [file-results.yaml](file-results.yaml) after creating the workspace and
+credentials. Each review publishes findings and evidence separately. The summary
+agent reads the selected files using the results keys in its prompt.
+
+```sh
+kubectl apply -f file-results.yaml
+kubectl get tasks -l kelos.dev/taskpipeline=file-review
+kubectl get task file-review-summarize -o jsonpath='{.status.results.results-key}'
+```
+
 ## Sequential Pipeline
 
 ```text
